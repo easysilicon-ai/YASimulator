@@ -162,7 +162,16 @@ EvalLoop createEvalLoop(
             AstNodeExpr* const lhsp = new AstVarRef{flp, executeFlagp, VAccess::WRITE};
             // If using explicit condition, that directly determines whether to execute,
             // otherwise check if any triggers are fired
-            AstNodeExpr* const rhsp = condp ? condp : trigKit.newAnySetCall(trigp);
+            AstNodeExpr* const triggerp = condp ? condp : trigKit.newAnySetCall(trigp);
+            // A task or function can return early after requesting $finish, before this phase
+            // clears its trigger vector. Do not execute stale region work while outer regions
+            // unwind toward the model's top-level finish handling.
+            AstNodeExpr* const notFinishp = new AstCExpr{
+                flp,
+                "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
+                "!vlSymsp->_vm_contextp__->finishPending())",
+                1};
+            AstNodeExpr* const rhsp = new AstLogAnd{flp, notFinishp, triggerp};
             phaseFuncp->addStmtsp(new AstAssign{flp, lhsp, rhsp});
 
             // Add the work
@@ -675,6 +684,8 @@ void createEval(AstNetlist* netlistp,  //
                 const EvalKit& nbaKit,  //
                 const EvalKit& obsKit,  //
                 const EvalKit& reactKit,  //
+                AstVarScope* processSchedulerp,  // Active process scheduler, if any
+                AstVarScope* reactiveSchedulerp,  // Program-block Reactive scheduler, if any
                 AstCFunc* postponedFuncp,  //
                 TimingKit& timingKit  //
 ) {
@@ -687,11 +698,24 @@ void createEval(AstNetlist* netlistp,  //
     AstCCall* const timingReadyp = timingKit.createReady(netlistp);
     AstCCall* const timingResumep = timingKit.createResume(netlistp);
 
+    AstNodeExpr* actCondp = nullptr;
+    if (processSchedulerp) {
+        AstCExpr* const awaitingp = new AstCExpr{flp, AstCExpr::Pure{}};
+        awaitingp->add(new AstVarRef{flp, processSchedulerp, VAccess::READ});
+        awaitingp->add(".awaiting()");
+        awaitingp->dtypeSetBit();
+        actCondp = awaitingp;
+    }
+    if (actKit.m_vscp) {
+        AstNodeExpr* const triggerp = trigKit.newAnySetCall(actKit.m_vscp);
+        actCondp = actCondp ? new AstLogOr{flp, triggerp, actCondp} : triggerp;
+    }
+
     // Create the active eval loop
     EvalLoop topLoop = createEvalLoop(  //
         netlistp, "act", "Active", /* slow: */ false, trigKit,
-        // Use trigger
-        actKit.m_vscp, nullptr,
+        // Run for region triggers or deferred module/interface processes.
+        nullptr, actCondp,
         // Inner loop statements
         nullptr,
         // Prep statements
@@ -722,10 +746,32 @@ void createEval(AstNetlist* netlistp,  //
                 cCallp->dtypeSetVoid();
                 workp = AstNode::addNext(workp, cCallp->makeStmt());
             }
+            // Resume deferred processes after clearing the accumulator so any triggers they
+            // produce remain visible to the next Active iteration.
+            if (processSchedulerp) {
+                AstCStmt* const resumep = new AstCStmt{flp};
+                resumep->add(new AstVarRef{flp, processSchedulerp, VAccess::READWRITE});
+                resumep->add(".resume();");
+                workp = AstNode::addNext(workp, resumep);
+            }
+            AstNodeStmt* triggeredWorkp = nullptr;
             // Resume triggered timing schedulers
-            if (timingResumep) workp = AstNode::addNext(workp, timingResumep->makeStmt());
+            if (timingResumep) {
+                triggeredWorkp
+                    = AstNode::addNext(triggeredWorkp, timingResumep->makeStmt());
+            }
             // Invoke the 'act' function
-            workp = AstNode::addNext(workp, util::callVoidFunc(actKit.m_funcp));
+            if (actKit.m_funcp) {
+                triggeredWorkp
+                    = AstNode::addNext(triggeredWorkp, util::callVoidFunc(actKit.m_funcp));
+            }
+            if (processSchedulerp && triggeredWorkp) {
+                AstIf* const ifp
+                    = new AstIf{flp, trigKit.newAnySetCall(actKit.m_vscp), triggeredWorkp};
+                workp = AstNode::addNext(workp, ifp);
+            } else {
+                workp = AstNode::addNext(workp, triggeredWorkp);
+            }
             //
             return workp;
         }());
@@ -845,22 +891,46 @@ void createEval(AstNetlist* netlistp,  //
             }());
     }
 
-    if (!reactKit.empty()) {
+    if (!reactKit.empty() || reactiveSchedulerp) {
+        AstNodeExpr* reactCondp = nullptr;
+        if (reactiveSchedulerp) {
+            AstCExpr* const awaitingp = new AstCExpr{flp, AstCExpr::Pure{}};
+            awaitingp->add(new AstVarRef{flp, reactiveSchedulerp, VAccess::READ});
+            awaitingp->add(".awaiting()");
+            awaitingp->dtypeSetBit();
+            reactCondp = awaitingp;
+        }
+        if (!reactKit.empty()) {
+            AstNodeExpr* const triggerp = trigKit.newAnySetCall(reactKit.m_vscp);
+            reactCondp = reactCondp ? new AstLogOr{flp, triggerp, reactCondp} : triggerp;
+        }
         // Create the Reactive eval loop, which becomes the top level loop.
         topLoop = createEvalLoop(  //
             netlistp, "react", "Reactive", /* slow: */ false, trigKit,
-            // Use trigger
-            reactKit.m_vscp, nullptr,
+            // Run for region triggers or deferred program processes.
+            nullptr, reactCondp,
             // Inner loop statements
             topLoop.stmtsp,
             // Prep statements
             nullptr,
             // Work statements
             [&]() {
+                // Resume program-block processes before other Reactive region work.
+                AstNodeStmt* workp = nullptr;
+                if (reactiveSchedulerp) {
+                    AstCStmt* const resumep = new AstCStmt{flp};
+                    resumep->add(new AstVarRef{flp, reactiveSchedulerp, VAccess::READWRITE});
+                    resumep->add(".resume();");
+                    workp = resumep;
+                }
                 // Invoke the 'react' function
-                AstNodeStmt* workp = util::callVoidFunc(reactKit.m_funcp);
+                if (reactKit.m_funcp) {
+                    workp = AstNode::addNextNull(workp, util::callVoidFunc(reactKit.m_funcp));
+                }
                 // Clear the 'react' triggers
-                workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
+                if (reactKit.m_vscp) {
+                    workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
+                }
                 return workp;
             }());
     }
@@ -946,7 +1016,6 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 1. Gather and classify all logic in the design
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
-
     if (v3Global.opt.stats()) {
         V3Stats::statsStage("sched-gather");
         addSizeStat("size of class: static", logicClasses.m_static);
@@ -1162,8 +1231,11 @@ void schedule(AstNetlist* netlistp) {
     auto* const postponedFuncp = createPostponed(netlistp, logicClasses);
 
     // Step 14: Bolt it all together to create the '_eval' function
-    createEval(netlistp, icoLoopp, trigKit, actKit, nbaKit, obsKit, reactKit, postponedFuncp,
+    createEval(netlistp, icoLoopp, trigKit, actKit, nbaKit, obsKit, reactKit,
+               netlistp->processSchedulerp(), netlistp->reactiveSchedulerp(), postponedFuncp,
                timingKit);
+    netlistp->processSchedulerp(nullptr);  // References are now embedded in generated eval logic
+    netlistp->reactiveSchedulerp(nullptr);  // References are now embedded in generated eval logic
 
     // Step 15: Add neccessary evaluation before awaits
     if (AstCCall* const readyp = timingKit.createReady(netlistp)) {

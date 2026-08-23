@@ -45,6 +45,8 @@ class TaskBaseVertex VL_NOT_FINAL : public V3GraphVertex {
     VL_RTTI_IMPL(TaskBaseVertex, V3GraphVertex);
     AstNode* m_impurep = nullptr;  // Node causing impure function w/ outside references
     bool m_noInline = false;  // Marked with pragma
+    bool m_mayFinish = false;  // Function may directly or indirectly call $finish
+    bool m_processSuspend = false;  // Standard process::suspend method
 public:
     explicit TaskBaseVertex(V3Graph* graphp)
         : V3GraphVertex{graphp} {}
@@ -54,6 +56,10 @@ public:
     void impure(AstNode* nodep) { m_impurep = nodep; }
     bool noInline() const { return m_noInline; }
     void noInline(bool flag) { m_noInline = flag; }
+    bool mayFinish() const { return m_mayFinish; }
+    void mayFinish(bool flag) { m_mayFinish = flag; }
+    bool processSuspend() const { return m_processSuspend; }
+    void processSuspend(bool flag) { m_processSuspend = flag; }
 };
 
 class TaskFTaskVertex final : public TaskBaseVertex {
@@ -113,7 +119,7 @@ class TaskStateVisitor final : public VNVisitor {
     using FuncToClassMap = std::unordered_map<const AstNodeFTask*, AstClass*>;
     // MEMBERS
     VarToScopeMap m_varToScopeMap;  // Map for Var -> VarScope mappings
-    FuncToClassMap m_funcToClassMap;  // Map for ctor func -> class
+    FuncToClassMap m_funcToClassMap;  // Map for class method -> class
     AstNodeFTask* m_ctorp = nullptr;  // Class constructor
     AstClass* m_classp = nullptr;  // Current class
     V3Graph m_callGraph;  // Task call graph
@@ -150,12 +156,20 @@ public:
         UASSERT_OBJ(classp, nodep, "No class for ctor func");
         return classp;
     }
+    AstClass* findClassp(AstNodeFTask* nodep) const {
+        const auto it = m_funcToClassMap.find(nodep);
+        return it == m_funcToClassMap.end() ? nullptr : it->second;
+    }
     void remapFuncClassp(AstNodeFTask* nodep, AstNodeFTask* newp) {
         m_funcToClassMap[newp] = getClassp(nodep);
     }
     bool ftaskNoInline(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->noInline(); }
     bool ftaskNeedsNonInlineCFunc(AstNodeFTask* nodep) {
         return getFTaskVertex(nodep)->needsNonInlineCFunc();
+    }
+    bool ftaskMayFinish(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->mayFinish(); }
+    bool ftaskProcessSuspend(AstNodeFTask* nodep) {
+        return getFTaskVertex(nodep)->processSuspend();
     }
     AstCFunc* ftaskCFuncp(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->cFuncp(); }
     void ftaskCFuncp(AstNodeFTask* nodep, AstCFunc* cfuncp) {
@@ -187,6 +201,60 @@ private:
                 if (TaskFTaskVertex* const callerp = edge.fromp()->cast<TaskFTaskVertex>()) {
                     if (!callerp->pure()) continue;  // Already processed or on workList
                     callerp->impure(calleep->impureNode());
+                    workList.emplace_back(callerp);
+                }
+            }
+        }
+    }
+
+    void propagateMayFinish() {
+        std::vector<TaskFTaskVertex*> workList;
+        for (V3GraphVertex& vtx : m_callGraph.vertices()) {
+            if (TaskFTaskVertex* const ftVtxp = vtx.cast<TaskFTaskVertex>()) {
+                if (ftVtxp->mayFinish()) workList.emplace_back(ftVtxp);
+            }
+        }
+        while (!workList.empty()) {
+            TaskFTaskVertex* const calleep = workList.back();
+            workList.pop_back();
+
+            // A virtual call may dispatch to an override in the same inheritance family.
+            // Propagate both up and down that family so calls through any compatible handle
+            // receive a finish check without penalizing unrelated virtual methods.
+            AstNodeFTask* const calleeTaskp = calleep->nodep();
+            if (calleeTaskp->isVirtual()) {
+                AstClass* const calleeClassp = findClassp(calleeTaskp);
+                const auto isBaseOf = [](const AstClass* basep, const AstClass* derivedp) {
+                    for (const AstClassExtends* extendsp = derivedp->extendsp(); extendsp;
+                         extendsp = extendsp->classp()->extendsp()) {
+                        if (extendsp->classp() == basep) return true;
+                    }
+                    return false;
+                };
+                if (calleeClassp) {
+                    for (V3GraphVertex& vtx : m_callGraph.vertices()) {
+                        TaskFTaskVertex* const relativep = vtx.cast<TaskFTaskVertex>();
+                        if (!relativep || relativep->mayFinish()) continue;
+                        AstNodeFTask* const relativeTaskp = relativep->nodep();
+                        if (!relativeTaskp->isVirtual()
+                            || relativeTaskp->name() != calleeTaskp->name()) {
+                            continue;
+                        }
+                        AstClass* const relativeClassp = findClassp(relativeTaskp);
+                        if (!relativeClassp) continue;
+                        if (isBaseOf(calleeClassp, relativeClassp)
+                            || isBaseOf(relativeClassp, calleeClassp)) {
+                            relativep->mayFinish(true);
+                            workList.emplace_back(relativep);
+                        }
+                    }
+                }
+            }
+
+            for (V3GraphEdge& edge : calleep->inEdges()) {
+                if (TaskFTaskVertex* const callerp = edge.fromp()->cast<TaskFTaskVertex>()) {
+                    if (callerp->mayFinish()) continue;
+                    callerp->mayFinish(true);
                     workList.emplace_back(callerp);
                 }
             }
@@ -270,15 +338,25 @@ private:
         UINFO(9, "  TASK " << nodep);
         VL_RESTORER(m_curVxp);
         m_curVxp = getFTaskVertex(nodep);
-        if (nodep->dpiImport()) m_curVxp->noInline(true);
+        if (m_classp && nodep->classMethod()) m_funcToClassMap[nodep] = m_classp;
+        if (m_classp == v3Global.rootp()->stdPackageProcessp() && nodep->name() == "suspend") {
+            m_curVxp->processSuspend(true);
+        }
+        if (nodep->dpiImport()) {
+            m_curVxp->noInline(true);
+            m_curVxp->mayFinish(true);
+        }
         if (nodep->classMethod()) m_curVxp->noInline(true);  // Until V3Task supports it
         if (nodep->recursive()) m_curVxp->noInline(true);
         if (nodep->isConstructor()) {
             m_curVxp->noInline(true);
             m_ctorp = nodep;
             UASSERT_OBJ(m_classp, nodep, "Ctor not under class");
-            m_funcToClassMap[nodep] = m_classp;
         }
+        iterateChildren(nodep);
+    }
+    void visit(AstFinish* nodep) override {
+        m_curVxp->mayFinish(true);
         iterateChildren(nodep);
     }
     void visit(AstPragma* nodep) override {
@@ -349,6 +427,7 @@ public:
         //
         m_callGraph.removeRedundantEdgesSum(&TaskEdge::followAlwaysTrue);
         propagateImpureReason();
+        propagateMayFinish();
         decideInlining();
         if (dumpGraphLevel()) m_callGraph.dumpDotFilePrefixed("task_call");
     }
@@ -432,6 +511,7 @@ class TaskVisitor final : public VNVisitor {
     AstTopScope* const m_topScopep = v3Global.rootp()->topScopep();  // The AstTopScope
     AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
+    AstNode* m_expressionEffectStmtp = nullptr;  // Statement containing a callback expression
     bool m_inSensesp = false;  // Are we under a senitem?
     bool m_inNew = false;  // Are we under a constructor?
     int m_modNCalls = 0;  // Incrementing func # for making symbols
@@ -440,6 +520,7 @@ class TaskVisitor final : public VNVisitor {
     // STATE - across all visitors
     V3UniqueNames m_forceTmpNames;  // For generating unique force-RHS helper names
     DpiCFuncs m_dpiNames;  // Map of all created DPI functions
+    std::unordered_set<AstNode*> m_finishCheckedStmtps;  // Statements with post-expression check
     VDouble0 m_statInlines;  // Statistic tracking
     VDouble0 m_statHierDpisWithCosts;  // Statistic tracking
 
@@ -752,6 +833,7 @@ class TaskVisitor final : public VNVisitor {
         AstNode* const beginp
             = new AstComment{refp->fileline(), "Function: "s + refp->name(), true};
         AstNodeCCall* ccallp;
+        AstNodeStmt* callStmtp = nullptr;
         if (VN_IS(refp, New)) {
             AstCNew* const cnewp = new AstCNew{refp->fileline(), cfuncp};
             cnewp->dtypep(refp->dtypep());
@@ -761,11 +843,21 @@ class TaskVisitor final : public VNVisitor {
         } else if (const AstMethodCall* const mrefp = VN_CAST(refp, MethodCall)) {
             ccallp = new AstCMethodCall{refp->fileline(), mrefp->fromp()->unlinkFrBack(), cfuncp};
             ccallp->dtypeSetVoid();
-            beginp->addNext(ccallp->makeStmt());
+            callStmtp = ccallp->makeStmt();
+            beginp->addNext(callStmtp);
         } else {
             ccallp = new AstCCall{refp->fileline(), cfuncp};
             ccallp->dtypeSetVoid();
-            beginp->addNext(ccallp->makeStmt());
+            callStmtp = ccallp->makeStmt();
+            beginp->addNext(callStmtp);
+        }
+
+        if (callStmtp && m_statep->ftaskMayFinish(refp->taskp())) {
+            callStmtp->addNextHere(new AstFinishCheck{refp->fileline()});
+        }
+        if (callStmtp && m_statep->ftaskProcessSuspend(refp->taskp())) {
+            AstCExpr* const suspendp = new AstCExpr{refp->fileline(), "VlProcessSuspend{}"};
+            callStmtp->addNextHere(new AstCAwait{refp->fileline(), suspendp});
         }
 
         if (const AstFuncRef* const funcRefp = VN_CAST(refp, FuncRef)) {
@@ -1219,7 +1311,9 @@ class TaskVisitor final : public VNVisitor {
                 cfuncp->addStmtsp(cstmtp);
             } else {
                 // Othervise just call it
-                cfuncp->addStmtsp(callp->makeStmt());
+                AstNodeStmt* const callStmtp = callp->makeStmt();
+                cfuncp->addStmtsp(callStmtp);
+                callStmtp->addNextHere(new AstFinishCheck{nodep->fileline()});
             }
         }
 
@@ -1586,9 +1680,20 @@ class TaskVisitor final : public VNVisitor {
             // Make sure that the return expression is converted only once
             return;
         }
+        VL_RESTORER(m_expressionEffectStmtp);
+        if (!m_expressionEffectStmtp) m_expressionEffectStmtp = m_insStmtp;
         AstNodeExpr* const withExprp = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
         nodep->addExprp(new AstCReturn{withExprp->fileline(), withExprp});
         iterateChildren(nodep);
+        const bool mayFinish = nodep->exists([](AstFinish*) -> bool { return true; })
+                               || nodep->exists([](AstFinishCheck*) -> bool { return true; });
+        if (mayFinish) {
+            nodep->exprp()->addHereThisAsNext(new AstFinishCheck{nodep->fileline()});
+            if (m_expressionEffectStmtp
+                && m_finishCheckedStmtps.emplace(m_expressionEffectStmtp).second) {
+                m_expressionEffectStmtp->addNextHere(new AstFinishCheck{nodep->fileline()});
+            }
+        }
     }
     void visit(AstScope* nodep) override {
         VL_RESTORER(m_scopep);

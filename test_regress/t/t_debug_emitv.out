@@ -1097,11 +1097,10 @@ package Vt_debug_emitv_std;
             set_status(process::KILLED);
         endtask
         task suspend;
-            $error("std::process::suspend() not supported");
-            $stop;
+            $c(m_process->suspend(););
         endtask
         task resume;
-            set_status(process::RUNNING);
+            $c(m_process->resume(););
         endtask
         task await;
             wait(((status() == process::FINISHED) || 
@@ -1317,6 +1316,16 @@ interface Vt_debug_emitv_Iface;
         input logic ifsig
     );
 endinterface
+program Vt_debug_emitv_Pgm;
+input logic clk;
+initial begin
+    begin
+        if (clk) begin
+            $write("");
+        end
+    end
+end
+endprogram
 module Vt_debug_emitv_sub;
     input logic clk;
     task inc;

@@ -27,6 +27,15 @@
 // VlCoroutineHandle:: Methods
 
 void VlCoroutineHandle::resume() {
+    VlProcessScheduler* const schedulerp = m_process ? m_process->schedulerp() : nullptr;
+    if (schedulerp && !schedulerp->resuming()) {
+        schedulerp->schedule(std::move(*this));
+        return;
+    }
+    resumeInternal();
+}
+
+void VlCoroutineHandle::resumeInternal() {
     // Only null if we have a fork..join_any and one of the other child processes resumed the
     // main process
     if (VL_LIKELY(m_coro)) {
@@ -34,6 +43,10 @@ void VlCoroutineHandle::resume() {
         if (m_process) {  // If process state is managed with std::process
             if (m_process->state() == VlProcess::KILLED) {
                 m_coro.destroy();
+            } else if (m_process->state() == VlProcess::SUSPENDED) {
+                m_process->suspendedCoroutine(m_coro.address(), [](void* corop) {
+                    std::coroutine_handle<>::from_address(corop).destroy();
+                });
             } else {
                 m_process->state(VlProcess::RUNNING);
                 VlProcess::currentp(m_process.get());
@@ -53,6 +66,36 @@ void VlCoroutineHandle::dump() const {
     VL_PRINTF("Process waiting at %s:%d\n", m_fileline.filename(), m_fileline.lineno());
 }
 #endif
+
+//======================================================================
+// VlProcessScheduler:: Methods
+
+VlProcessScheduler::~VlProcessScheduler() {
+    // Move the map aside because killing a process releases it from this scheduler.
+    decltype(m_retainedProcesses) retainedProcesses;
+    retainedProcesses.swap(m_retainedProcesses);
+    for (const auto& process : retainedProcesses) process.second->disable();
+}
+
+void VlProcessScheduler::schedule(VlCoroutineHandle&& coroutine) {
+    m_queue.emplace_back(std::move(coroutine));
+}
+
+void VlProcessScheduler::retain(const VlProcessRef& processp) {
+    m_retainedProcesses.emplace(processp.get(), processp);
+}
+
+void VlProcessScheduler::release(VlProcess* processp) { m_retainedProcesses.erase(processp); }
+
+void VlProcessScheduler::resume() {
+    m_resuming = true;
+    std::vector<VlCoroutineHandle> coroutines;
+    coroutines.swap(m_queue);
+    VL_DEBUG_IF(VL_DBG_MSGF("         Resuming process-region queue (%zu processes)\n",
+                           coroutines.size()););
+    for (VlCoroutineHandle& coroutine : coroutines) coroutine.resumeInternal();
+    m_resuming = false;
+}
 
 //======================================================================
 // VlDelayScheduler:: Methods
@@ -231,7 +274,7 @@ bool VlDynamicTriggerScheduler::evaluate() {
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
     std::swap(m_suspended, m_evaluated);
-    for (auto& coro : m_evaluated) coro.resume();
+    for (auto& coro : m_evaluated) coro.resumeInternal();
     m_evaluated.clear();
     return m_anyTriggered;
 }
@@ -248,7 +291,7 @@ void VlDynamicTriggerScheduler::doPostUpdates() {
         m_post.clear();
         return;
     }
-    for (auto& coro : m_post) coro.resume();
+    for (auto& coro : m_post) coro.resumeInternal();
     m_post.clear();
 }
 
@@ -295,15 +338,64 @@ void VlProcess::forkSyncOnKillClear(VlForkSyncState* forkSyncp) {
     m_forkSyncOnKillDone = false;
 }
 
+void VlProcess::suspendedCoroutine(void* corop, void (*deleterp)(void*)) {
+    if (VL_UNLIKELY(m_suspendedCorop)) {
+        VL_FATAL_MT(__FILE__, __LINE__, "", "Process already owns a suspended coroutine");
+    }
+    m_suspendedCorop = corop;
+    m_suspendedDeleterp = deleterp;
+    if (m_schedulerp) m_schedulerp->retain(shared_from_this());
+}
+
+void VlProcess::foreverCoroutine(void* corop, void (*deleterp)(void*)) {
+    if (VL_UNLIKELY(m_foreverCorop)) {
+        VL_FATAL_MT(__FILE__, __LINE__, "", "Process already owns a wait(0) coroutine");
+    }
+    m_foreverCorop = corop;
+    m_foreverDeleterp = deleterp;
+    if (m_schedulerp) m_schedulerp->retain(shared_from_this());
+}
+
+void VlProcess::resume() {
+    if (m_state != SUSPENDED) return;
+    m_state = m_suspendedCorop ? WAITING : m_stateBeforeSuspend;
+    if (!m_suspendedCorop) return;
+    const std::coroutine_handle<> coro
+        = std::coroutine_handle<>::from_address(std::exchange(m_suspendedCorop, nullptr));
+    m_suspendedDeleterp = nullptr;
+    VlCoroutineHandle handle{coro, shared_from_this(), VlFileLineDebug{}};
+    if (m_schedulerp) m_schedulerp->release(this);
+    if (VL_LIKELY(m_schedulerp)) {
+        m_schedulerp->schedule(std::move(handle));
+    } else {
+        // Processes with timing controls are assigned a region scheduler by generated code.
+        // Keep this fallback for hand-written users of the public runtime API.
+        handle.resumeInternal();
+    }
+}
+
 void VlProcess::state(int s) {
     if (s == KILLED && m_state != KILLED && m_state != FINISHED && m_forkSyncOnKillp
         && !m_forkSyncOnKillDone) {
         m_forkSyncOnKillDone = true;
         m_state = s;
         m_forkSyncOnKillp->done();
-        return;
+    } else {
+        m_state = s;
     }
-    m_state = s;
+    if (s == KILLED) {
+        if (m_suspendedCorop) {
+            m_suspendedDeleterp(m_suspendedCorop);
+            m_suspendedCorop = nullptr;
+            m_suspendedDeleterp = nullptr;
+        }
+        if (m_foreverCorop) {
+            m_foreverDeleterp(m_foreverCorop);
+            m_foreverCorop = nullptr;
+            m_foreverDeleterp = nullptr;
+        }
+        if (m_schedulerp) m_schedulerp->release(this);
+    }
 }
 
 VlForkSyncState::~VlForkSyncState() {

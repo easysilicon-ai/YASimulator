@@ -116,10 +116,13 @@ public:
 //  Emit statements and expressions
 
 class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
+    enum class FinishReturnContext : uint8_t { CFUNC, COROUTINE_LAMBDA, VALUE_LAMBDA, VOID_LAMBDA };
+
     VMemberMap m_memberMap;
     AstVarRef* m_wideTempRefp = nullptr;  // Variable that _WW macros should be setting
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for AstJumpBlocks
     bool m_createdScopeHash = false;  // Already created a scope hash
+    FinishReturnContext m_finishReturnContext = FinishReturnContext::CFUNC;
 
 protected:
     VL_DEFINE_DEBUG_FUNCTIONS;
@@ -146,6 +149,23 @@ protected:
         if (const AstClassRefDType* const crefdtypep = VN_CAST(dtypep, ClassRefDType))
             return constructorNeedsProcess(crefdtypep->classp());
         return false;
+    }
+
+    void emitFinishReturn(AstNode* nodep) {
+        UASSERT_OBJ(m_cfuncp, nodep, "$finish emitted outside a C function");
+        if (m_finishReturnContext == FinishReturnContext::COROUTINE_LAMBDA) {
+            puts("co_return;\n");
+        } else if (m_finishReturnContext == FinishReturnContext::VALUE_LAMBDA) {
+            puts("return {};\n");
+        } else if (m_finishReturnContext == FinishReturnContext::VOID_LAMBDA) {
+            puts("return;\n");
+        } else if (m_cfuncp->isCoroutine()) {
+            puts("co_return;\n");
+        } else if (m_cfuncp->rtnTypeVoid() == "void") {
+            puts("return;\n");
+        } else {
+            puts("return {};\n");
+        }
     }
 
     bool coverageUsesLocalCounter(AstNodeCoverDecl* const declp) const {
@@ -864,6 +884,8 @@ public:
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts(" {\n");
         VL_RESTORER(m_createdScopeHash);
+        VL_RESTORER(m_finishReturnContext);
+        m_finishReturnContext = FinishReturnContext::VALUE_LAMBDA;
         iterateAndNextConstNull(nodep->exprp());
         puts("}\n");
     }
@@ -1332,7 +1354,11 @@ public:
             UASSERT_OBJ(m_cfuncp && m_cfuncp->isCoroutine(), nodep,
                         "AstExprStmt with CAwait must be in coroutine");
             putnbs(nodep, "(co_await ([&]() -> VlCoroutine {\n");
-            iterateAndNextConstNull(nodep->stmtsp());
+            {
+                VL_RESTORER(m_finishReturnContext);
+                m_finishReturnContext = FinishReturnContext::COROUTINE_LAMBDA;
+                iterateAndNextConstNull(nodep->stmtsp());
+            }
             puts("co_return;\n");
             if (!nodep->hasResult()) {
                 puts("}()))");
@@ -1345,13 +1371,26 @@ public:
         }
         // GCC allows compound statements in expressions, but this is not standard.
         // So we use an immediate-evaluation lambda and comma operator
-        putnbs(nodep, "([&]() {\n");
-        if (!nodep->hasResult()) {
+        const bool hasValueReturn
+            = !nodep->hasResult()
+              && nodep->stmtsp()->exists(
+                  [](AstCReturn* returnp) -> bool { return returnp->lhsp(); });
+        putnbs(nodep, "([&]()");
+        if (hasValueReturn) {
+            puts(" -> ");
+            puts(nodep->dtypep()->cType("", false, false));
+        }
+        puts(" {\n");
+        {
+            VL_RESTORER(m_finishReturnContext);
+            m_finishReturnContext = hasValueReturn ? FinishReturnContext::VALUE_LAMBDA
+                                                   : FinishReturnContext::VOID_LAMBDA;
             iterateAndNextConstNull(nodep->stmtsp());
+        }
+        if (!nodep->hasResult()) {
             puts("}())");
             return;
         }
-        iterateAndNextConstNull(nodep->stmtsp());
         puts("}(), ");
         iterateAndNextConstNull(nodep->resultp());
         puts(")");
@@ -1373,6 +1412,12 @@ public:
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
         puts(", \"\");\n");
+        emitFinishReturn(nodep);
+    }
+    void visit(AstFinishCheck* nodep) override {
+        putns(nodep,
+              "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
+        emitFinishReturn(nodep);
     }
     void visit(AstFinishFork* nodep) override {
         // Disable all the forks so they don't operate after simulation is finished.
@@ -1382,11 +1427,7 @@ public:
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
         puts(", \"\");\n");
-        if (m_cfuncp->isCoroutine()) {
-            putns(nodep, "co_return;\n");
-        } else {
-            putns(nodep, "return;\n");
-        }
+        emitFinishReturn(nodep);
     }
     void visit(AstPrintTimeScale* nodep) override {
         putns(nodep, "VL_PRINTTIMESCALE(");

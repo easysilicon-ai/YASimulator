@@ -266,6 +266,9 @@ class TimingSuspendableVisitor final : public VNVisitor {
         m_procp = nodep;
         getNeedsProcDepVtx(nodep);
         addFlags(nodep, T_ALLOCS_PROC);
+        if (nodep->reactive()) {
+            addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
+        }
         if (VN_IS(nodep, Always)) {
             UINFO(9, "Always does " << (nodep->needProcess() ? "" : "NOT ") << "need process");
         }
@@ -479,6 +482,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstActive* m_activep = nullptr;  // Current active
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/Begin we're under
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
+    bool m_reactiveRegion = false;  // Current process executes in the Reactive region
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_underJumpBlock = false;  // True if we are inside of a jump-block
     bool m_underProcedure = false;  // True if we are under an always or initial
@@ -504,6 +508,8 @@ class TimingControlVisitor final : public VNVisitor {
     // Timing-related globals
     AstVarScope* m_delaySchedp = nullptr;  // Global delay scheduler
     AstVarScope* m_dynamicSchedp = nullptr;  // Global dynamic trigger scheduler
+    AstVarScope* m_processSchedp = nullptr;  // Global Active-region process scheduler
+    AstVarScope* m_reactiveSchedp = nullptr;  // Global Reactive-region scheduler
     AstSenTree* m_delaySensesp = nullptr;  // Domain to trigger if a delayed coroutine is resumed
     AstSenTree* m_dynamicSensesp = nullptr;  // Domain to trigger if a dynamic trigger is set
 
@@ -595,6 +601,39 @@ class TimingControlVisitor final : public VNVisitor {
         m_netlistp->typeTablep()->addTypesp(dynSchedDtp);
         m_dynamicSchedp = m_scopeTopp->createTemp("__VdynSched", dynSchedDtp);
         return m_dynamicSchedp;
+    }
+    // Creates the scheduler that owns module/interface coroutines awaiting the Active region
+    AstVarScope* getCreateProcessScheduler() {
+        if (m_processSchedp) return m_processSchedp;
+        AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
+        m_netlistp->typeTablep()->addTypesp(dtypep);
+        m_processSchedp = m_scopeTopp->createTemp("__VprocessSched", dtypep);
+        m_netlistp->processSchedulerp(m_processSchedp);
+        return m_processSchedp;
+    }
+    // Creates the scheduler that owns program-block coroutines awaiting the Reactive region
+    AstVarScope* getCreateReactiveScheduler() {
+        if (m_reactiveSchedp) return m_reactiveSchedp;
+        AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
+        m_netlistp->typeTablep()->addTypesp(dtypep);
+        m_reactiveSchedp = m_scopeTopp->createTemp("__VreactiveSched", dtypep);
+        m_netlistp->reactiveSchedulerp(m_reactiveSchedp);
+        return m_reactiveSchedp;
+    }
+    template <typename T_Node>
+    void addProcessScheduler(T_Node* nodep) {
+        AstCStmt* const schedulerp = new AstCStmt{nodep->fileline()};
+        schedulerp->add("vlProcess->schedulerp(&");
+        schedulerp->add(new AstVarRef{nodep->fileline(),
+                                      m_reactiveRegion ? getCreateReactiveScheduler()
+                                                       : getCreateProcessScheduler(),
+                                      VAccess::READ});
+        schedulerp->add(");");
+        if (nodep->stmtsp()) {
+            nodep->stmtsp()->addHereThisAsNext(schedulerp);
+        } else {
+            nodep->addStmtsp(schedulerp);
+        }
     }
     // Creates the dynamic trigger sentree
     AstSenTree* getCreateDynamicTriggerSenTree() {
@@ -902,11 +941,14 @@ class TimingControlVisitor final : public VNVisitor {
     void visit(AstNodeProcedure* nodep) override {
         VL_RESTORER(m_procp);
         VL_RESTORER(m_hasProcess);
+        VL_RESTORER(m_reactiveRegion);
         m_procp = nodep;
         m_hasProcess = hasFlags(nodep, T_HAS_PROC);
+        m_reactiveRegion = nodep->reactive();
         VL_RESTORER(m_underProcedure);
         m_underProcedure = true;
         iterateChildren(nodep);
+        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
         if (hasFlags(nodep, T_SUSPENDEE)) nodep->setSuspendable();
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedProcess();
     }
@@ -926,8 +968,10 @@ class TimingControlVisitor final : public VNVisitor {
         if (nodep->user1SetOnce()) return;
         VL_RESTORER(m_procp);
         VL_RESTORER(m_hasProcess);
+        VL_RESTORER(m_reactiveRegion);
         m_procp = nodep;
         m_hasProcess = hasFlags(nodep, T_HAS_PROC);
+        m_reactiveRegion = nodep->reactive();
         VL_RESTORER(m_underProcedure);
         m_underProcedure = true;
         // Workaround for killing `always` processes (doing that is pretty much UB)
@@ -939,6 +983,7 @@ class TimingControlVisitor final : public VNVisitor {
             addFlags(nodep, T_SUSPENDEE);
 
         iterateChildren(nodep);
+        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedProcess();
         if (!hasFlags(nodep, T_SUSPENDEE)) return;
         nodep->setSuspendable();
@@ -965,6 +1010,7 @@ class TimingControlVisitor final : public VNVisitor {
         m_hasProcess = hasFlags(nodep, T_HAS_PROC);
         m_underIfaceCFunc = VN_IS(m_scopep->modp(), Iface);
         iterateChildren(nodep);
+        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedProcess();
         if (!(hasFlags(nodep, T_SUSPENDEE))) return;
 
@@ -1393,7 +1439,7 @@ class TimingControlVisitor final : public VNVisitor {
             if (constp->isZero()) {
                 // We have to await forever instead of simply returning in case we're deep in a
                 // callstack
-                AstCExpr* const foreverp = new AstCExpr{flp, "VlForever{}"};
+                AstCExpr* const foreverp = new AstCExpr{flp, "VlForever{vlProcess}"};
                 AstCAwait* const awaitp = new AstCAwait{flp, foreverp};
                 nodep->replaceWith(awaitp);
                 if (stmtsp) VL_DO_DANGLING(stmtsp->deleteTree(), stmtsp);
@@ -1438,6 +1484,7 @@ class TimingControlVisitor final : public VNVisitor {
         m_procp = nodep;
         if (m_hasProcess) nodep->setNeedProcess();
         iterateChildren(nodep);
+        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
     }
     void visit(AstFork* nodep) override {
         if (nodep->user1SetOnce()) return;

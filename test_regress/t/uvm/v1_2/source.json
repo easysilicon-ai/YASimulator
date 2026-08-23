@@ -1,0 +1,143 @@
+{
+  "name": "Accellera UVM 1.2 reference implementation",
+  "release_date": "2014-06",
+  "source_url": "https://accellera.org/images/downloads/standards/uvm/uvm-1.2.tar.gz",
+  "source_sha256": "502a2e605ce552bfd9767803c7e99a053715b00f7a9c4c511c3fbfddfb30157c",
+  "local_archive": "../uvm-1.2.tar.gz",
+  "local_source_tree": "../uvm-1.2",
+  "packer": "nodist/uvm_pkg_packer",
+  "packed_outputs": {
+    "test_regress/t/uvm/uvm_pkg_all_v1_2_nodpi.svh": "0152acc571c6a17014da9be395bd5cad0930a59c3556823ffc1d1f9807586b77",
+    "test_regress/t/uvm/uvm_pkg_all_v1_2_dpi.svh": "bed02e5a10f3bfa49e492f77e36bd3b5e7a64d48c929babc5963ebcbd0771112"
+  },
+  "smoke_tests": [
+    "test_regress/t/t_uvm_hello_all_v1_2_nodpi.py",
+    "test_regress/t/t_uvm_hello_all_v1_2_dpi.py",
+    "test_regress/t/t_uvm_apb_v1_2.py"
+  ],
+  "mechanism_tests": [
+    "test_regress/t/t_wait_zero.py",
+    "test_regress/t/t_process_suspend.py",
+    "test_regress/t/t_finish_call.py",
+    "test_regress/t/t_finish_call_dpi.py",
+    "test_regress/t/t_program_timing_reactive.py",
+    "test_regress/t/t_clocking_virtual_apb.py",
+    "test_regress/t/t_clocking_sched.py"
+  ],
+  "local_regression": {
+    "test_count": 10,
+    "last_result": {
+      "date": "2026-08-23",
+      "platform": "macOS-15.3.1-arm64",
+      "parse_verilate_passed": 10,
+      "cpp_build_passed": 10,
+      "runtime_passed": 10,
+      "runtime_failed": 0,
+      "runtime_timeout": 0,
+      "uvm_error": 0,
+      "uvm_fatal": 0,
+      "failure_classes": {}
+    }
+  },
+  "official_examples_regression": {
+    "mode": "official uvm_pkg.sv with UVM_NO_DPI",
+    "examples": [
+      "simple/trivial",
+      "simple/callbacks",
+      "simple/objections",
+      "simple/phases/basic",
+      "simple/phases/run_test",
+      "simple/sequence/basic_read_write_sequence",
+      "simple/tlm1/fifo",
+      "simple/tlm1/bidir",
+      "simple/tlm1/hierarchy",
+      "simple/tlm1/producer_consumer",
+      "simple/tlm2/blocking_simple",
+      "simple/tlm2/nonblocking_simple",
+      "simple/factory",
+      "simple/configuration/automated",
+      "simple/configuration/manual"
+    ],
+    "last_result": {
+      "date": "2026-08-23",
+      "platform": "macOS-15.3.1-arm64",
+      "test_count": 15,
+      "parse_verilate_passed": 15,
+      "cpp_build_passed": 15,
+      "runtime_passed": 15,
+      "runtime_failed": 0,
+      "runtime_timeout": 0,
+      "uvm_error": 0,
+      "uvm_fatal": 0,
+      "failure_classes": {}
+    }
+  },
+  "reference_regression": {
+    "repository": "../GettingVerilatorStartedWithUVM",
+    "commit": "253d790b88aefd4524de003b57c72ed026d758dd",
+    "manifest": "ci/regression_manifest.json",
+    "manifest_sha256": "c531b0fcce1a0e928a62d1d25737b20e93419922fb5741b2364f15a3d772514b",
+    "uvm_override": "../uvm-1.2/src",
+    "seed": 123,
+    "tests": [
+      "p1_scheduler_regions",
+      "p1_scheduler_regions_mt",
+      "p1_wait_zero",
+      "p1_fork_process",
+      "p1_finish_semantics",
+      "p1_event_semantics",
+      "p1_uvm_objection",
+      "p2_class_model",
+      "p2_parameterized_classes",
+      "p2_containers",
+      "p2_handles_cast_ref",
+      "p2_wide_types",
+      "p2_synchronization",
+      "p2_uvm_field_automation"
+    ],
+    "last_result": {
+      "date": "2026-08-22",
+      "platform": "macOS-15.3.1-arm64",
+      "test_count": 14,
+      "parse_verilate_passed": 14,
+      "cpp_build_passed": 14,
+      "runtime_passed": 14,
+      "runtime_failed": 0,
+      "runtime_timeout": 0,
+      "failure_classes": {}
+    }
+  },
+  "baseline_summary": {
+    "test_count": 39,
+    "parse_verilate_passed": 39,
+    "cpp_build_passed": 39,
+    "runtime_passed": 39,
+    "runtime_failed": 0,
+    "runtime_timeout": 0,
+    "commercial_simulator_comparison": "deferred by project scope"
+  },
+  "ci_solver_gate": {
+    "required": true,
+    "solver": "z3",
+    "provisioning": "ci/ci-install.bash test stage on Linux and macOS",
+    "local_platform_status": "not installed; constraint-heavy P5 validation requires CI"
+  },
+  "sanitizer_validation": {
+    "date": "2026-08-23",
+    "platform": "macOS-15.3.1-arm64",
+    "tests": [
+      "wait(0) continuation ownership",
+      "live wait(0) process at model destruction",
+      "process suspend/resume/kill"
+    ],
+    "asan": "passed with detect_leaks=0",
+    "ubsan": "passed",
+    "leak_sanitizer": "unsupported on this platform; Linux P8 gate required"
+  },
+  "dpi_adaptations": [
+    "remove the non-portable malloc.h include",
+    "add declarations required by warning-clean C++ builds",
+    "use bounded snprintf and correctly sized buffers",
+    "select the Verilator VPI implementation in uvm_hdl.c"
+  ]
+}
