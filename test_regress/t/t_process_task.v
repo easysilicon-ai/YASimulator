@@ -14,12 +14,16 @@ module t;
   task kill_me_after_1ns();
     fork
       #1 proc.kill();
-      #3 begin
-        $write("*-* All Finished *-*\n");
-        $finish;
-      end
     join_none
   endtask
+
+  // process::kill() also terminates the process's sub-processes
+  // (IEEE 1800-2023 9.7), so finish from an independent process.
+  initial begin
+    #10;
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
 
   always @(posedge clk) begin
     if (!b) begin
