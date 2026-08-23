@@ -380,6 +380,10 @@ void EmitCFunc::emitCCallArgs(const AstNodeCCall* nodep, const string& selfPoint
             puts("vlProcess");
         } else if (inProcess) {
             puts("std::make_shared<VlProcess>(vlProcess)");
+        } else if (m_instantiatesOwnProcess) {
+            // The caller has no process argument, but instantiated its own process
+            // for this function; the spawned process is its child (IEEE 1800-2023 9.7)
+            puts("std::make_shared<VlProcess>(vlProcess)");
         } else {
             puts("std::make_shared<VlProcess>()");
         }

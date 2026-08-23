@@ -380,21 +380,29 @@ void VlProcess::state(int s) {
         m_forkSyncOnKillDone = true;
         m_state = s;
         m_forkSyncOnKillp->done();
-    } else {
+    } else if (s != KILLED || m_state != FINISHED) {
+        // Killing an already finished process is a no-op (IEEE 1800-2023 9.7)
         m_state = s;
     }
     if (s == KILLED) {
-        if (m_suspendedCorop) {
-            m_suspendedDeleterp(m_suspendedCorop);
-            m_suspendedCorop = nullptr;
-            m_suspendedDeleterp = nullptr;
+        if (m_state == KILLED) {
+            if (m_suspendedCorop) {
+                m_suspendedDeleterp(m_suspendedCorop);
+                m_suspendedCorop = nullptr;
+                m_suspendedDeleterp = nullptr;
+            }
+            if (m_foreverCorop) {
+                m_foreverDeleterp(m_foreverCorop);
+                m_foreverCorop = nullptr;
+                m_foreverDeleterp = nullptr;
+            }
+            if (m_schedulerp) m_schedulerp->release(this);
         }
-        if (m_foreverCorop) {
-            m_foreverDeleterp(m_foreverCorop);
-            m_foreverCorop = nullptr;
-            m_foreverDeleterp = nullptr;
-        }
-        if (m_schedulerp) m_schedulerp->release(this);
+        // Kill cascades to all descendant processes (IEEE 1800-2023 9.7).
+        // childp->state(KILLED) may destroy the child's coroutines and release the last
+        // reference to the child, detaching it from m_children, so iterate over a copy.
+        const std::set<VlProcess*> children = m_children;
+        for (VlProcess* const childp : children) childp->state(KILLED);
     }
 }
 
