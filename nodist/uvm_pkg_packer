@@ -17,7 +17,7 @@ def process() -> None:
         line = line.rstrip()
         line = line.expandtabs(tabsize=8)
         line = re.sub(r', +', ', ', line)
-        line = re.sub(r'"/[^"]+/src/', '"t/uvm/src/', line)
+        line = re.sub(r'"[^"]+/src/', '"t/uvm/src/', line)
 
         # Replace header
         if in_header:
@@ -35,7 +35,7 @@ def process() -> None:
         if re.match(r'^\s*$', line) and not in_backslash:
             continue
 
-        if re.match(r'^ *endpackage', line):
+        if re.match(r'^ *endpackage', line) and not in_backslash:
             print(line)
             break
 
@@ -90,5 +90,5 @@ process()
 
 ######################################################################
 # Local Variables:
-# compile-command: "cd $VE && t/t_uvm_hello_v2017_1_0_nodpi.py"
+# compile-command: "cd $VE && t/t_uvm_hello_all_v1_2_nodpi.py"
 # End:

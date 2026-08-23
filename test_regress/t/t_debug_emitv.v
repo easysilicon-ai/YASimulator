@@ -49,6 +49,12 @@ interface Iface (
   modport mp(input ifsig);
 endinterface
 
+program Pgm(input logic clk);
+  initial begin
+    if (clk) $write("");
+  end
+endprogram
+
 module t (/*AUTOARG*/
   // Inputs
   clk, in
@@ -88,6 +94,7 @@ module t (/*AUTOARG*/
   endfunction
 
   Iface the_ifaces [3:0] (.*);
+  Pgm pgm(clk);
 
   initial begin
     if ($test$plusargs("HELLO")) $display("Hello argument found.");

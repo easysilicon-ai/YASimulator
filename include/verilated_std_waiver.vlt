@@ -55,6 +55,7 @@ lint_off -rule MISINDENT `VLT_UVM_FILES -match "* foreach (abstractions[i])*"
 lint_off -rule MISINDENT `VLT_UVM_FILES -match "* foreach (lock_list[i])*"
 lint_off -rule MISINDENT `VLT_UVM_FILES -match "* foreach (m_fields[i])*"  // 2017-1.1
 lint_off -rule MISINDENT `VLT_UVM_FILES -match "* if (rw.get_status()*"  // 2017-1.1
+lint_off -rule MISINDENT `VLT_UVM_FILES -match "* m_override_info[index].used++*"  // 1.2
 lint_off -rule MISINDENT `VLT_UVM_FILES -match "* rw_access.data=*"
 lint_off -rule MISINDENT `VLT_UVM_FILES -match "* uvm_cmdline_proc =*"
 lint_off -rule REALCVT `VLT_UVM_FILES -match "* m_time *"
@@ -65,6 +66,7 @@ lint_off -rule SYMRSVDWORD `VLT_UVM_FILES -match "*'list'*"
 lint_off -rule SYMRSVDWORD `VLT_UVM_FILES -match "*'map'*"
 lint_off -rule SYMRSVDWORD `VLT_UVM_FILES -match "*'override'*"
 lint_off -rule SYMRSVDWORD `VLT_UVM_FILES -match "*'volatile'*"
+lint_off -rule UNSIGNED `VLT_UVM_FILES -match "*req_kind < 0*"  // 1.2
 
 //=========================================================================
 `undef VLT_UVM_FILES

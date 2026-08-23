@@ -300,15 +300,22 @@ public:
 using VlProcessRef = std::shared_ptr<VlProcess>;
 class VlForkSync;
 class VlForkSyncState;
+class VlProcessScheduler;
 
-class VlProcess final {
+class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     // MEMBERS
     int m_state;  // Current state of the process
+    int m_stateBeforeSuspend;  // State to restore if no wait completed while suspended
     VlProcessRef m_parentp = nullptr;  // Parent process, if exists
     std::set<VlProcess*> m_children;  // Active child processes
     VlForkSyncState* m_forkSyncOnKillp
         = nullptr;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
+    VlProcessScheduler* m_schedulerp = nullptr;  // Scheduler for the process's simulation region
+    void* m_suspendedCorop = nullptr;  // Coroutine deferred by process::suspend()
+    void (*m_suspendedDeleterp)(void*) = nullptr;  // Destructor for m_suspendedCorop
+    void* m_foreverCorop = nullptr;  // Coroutine chain blocked by wait(0)
+    void (*m_foreverDeleterp)(void*) = nullptr;  // Destructor for m_foreverCorop
     VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
 
     // Thread-local current process pointer for hierarchical object seeding
@@ -327,15 +334,20 @@ public:
     // CONSTRUCTORS
     // Construct independent process
     VlProcess()
-        : m_state{RUNNING} {}
+        : m_state{RUNNING}
+        , m_stateBeforeSuspend{RUNNING} {}
     // Construct child process of parent
     explicit VlProcess(VlProcessRef parentp)
         : m_state{RUNNING}
-        , m_parentp{parentp} {
+        , m_stateBeforeSuspend{RUNNING}
+        , m_parentp{parentp}
+        , m_schedulerp{parentp->m_schedulerp} {
         m_parentp->attach(this);
     }
 
     ~VlProcess() {
+        if (m_suspendedCorop) m_suspendedDeleterp(m_suspendedCorop);
+        if (m_foreverCorop) m_foreverDeleterp(m_foreverCorop);
         if (m_parentp) m_parentp->detach(this);
         if (t_currentp == this) t_currentp = m_parentp.get();
     }
@@ -345,7 +357,17 @@ public:
 
     int state() const { return m_state; }
     void state(int s);
+    void suspend() {
+        if (!completed() && m_state != SUSPENDED) {
+            m_stateBeforeSuspend = m_state;
+            m_state = SUSPENDED;
+        }
+    }
+    void resume();
     void disable() {
+        // state(KILLED) may release the scheduler's last external reference.
+        const VlProcessRef selfp = shared_from_this();
+        static_cast<void>(selfp);
         state(KILLED);
         disableFork();
     }
@@ -357,11 +379,18 @@ public:
     void forkSyncOnKill(VlForkSyncState* forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
+    VlProcessScheduler* schedulerp() const { return m_schedulerp; }
+    void schedulerp(VlProcessScheduler* schedulerp) {
+        if (!m_schedulerp) m_schedulerp = schedulerp;
+    }
     bool completedFork() const {
         for (const VlProcess* const childp : m_children)
             if (!childp->completed()) return false;
         return true;
     }
+    // Coroutine plumbing is expressed as void* here to keep <coroutine> private to timing support.
+    void suspendedCoroutine(void* corop, void (*deleterp)(void*));
+    void foreverCoroutine(void* corop, void (*deleterp)(void*));
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
     void srandom(uint64_t seed) VL_MT_UNSAFE { m_rng.srandom(seed); }

@@ -400,10 +400,12 @@ class AstNodeProcedure VL_NOT_FINAL : public AstNode {
     // @astgen op2 := stmtsp : List[AstNode] // Note: op1 is used in some sub-types only
     bool m_suspendable : 1;  // Is suspendable by a Delay, EventControl, etc.
     bool m_needProcess : 1;  // Uses VlProcess
+    bool m_reactive : 1;  // Originates in a program block and executes in Reactive
 protected:
     AstNodeProcedure(VNType t, FileLine* fl, AstNode* stmtsp)
         : AstNode{t, fl} {
         m_needProcess = false;
+        m_reactive = false;
         m_suspendable = false;
         addStmtsp(stmtsp);
     }
@@ -418,6 +420,8 @@ public:
     void setSuspendable() { m_suspendable = true; }
     bool needProcess() const { return m_needProcess; }
     void setNeedProcess() { m_needProcess = true; }
+    bool reactive() const { return m_reactive; }
+    void reactive(bool flag) { m_reactive = flag; }
 };
 class AstNodeRange VL_NOT_FINAL : public AstNode {
     // A range, sized or unsized
@@ -1445,6 +1449,8 @@ class AstNetlist final : public AstNode {
     // @astgen ptr := m_evalNbap : Optional[AstCFunc]  // The '_eval__nba' function
     // @astgen ptr := m_dpiExportTriggerp : Optional[AstVarScope]  // DPI export trigger variable
     // @astgen ptr := m_delaySchedulerp : Optional[AstVar]  // Delay scheduler variable
+    // @astgen ptr := m_processSchedulerp : Optional[AstVarScope]  // Active process scheduler
+    // @astgen ptr := m_reactiveSchedulerp : Optional[AstVarScope]  // Reactive scheduler variable
     // @astgen ptr := m_nbaEventp : Optional[AstVarScope]  // NBA event variable
     // @astgen ptr := m_nbaEventTriggerp : Optional[AstVarScope]  // NBA event trigger
     // @astgen ptr := m_topScopep : Optional[AstTopScope]  // Singleton AstTopScope
@@ -1491,6 +1497,10 @@ public:
     void dpiExportTriggerp(AstVarScope* varScopep) { m_dpiExportTriggerp = varScopep; }
     AstVar* delaySchedulerp() const { return m_delaySchedulerp; }
     void delaySchedulerp(AstVar* const varScopep) { m_delaySchedulerp = varScopep; }
+    AstVarScope* processSchedulerp() const { return m_processSchedulerp; }
+    void processSchedulerp(AstVarScope* const varScopep) { m_processSchedulerp = varScopep; }
+    AstVarScope* reactiveSchedulerp() const { return m_reactiveSchedulerp; }
+    void reactiveSchedulerp(AstVarScope* const varScopep) { m_reactiveSchedulerp = varScopep; }
     AstVarScope* nbaEventp() const { return m_nbaEventp; }
     void nbaEventp(AstVarScope* const varScopep) { m_nbaEventp = varScopep; }
     AstVarScope* nbaEventTriggerp() const { return m_nbaEventTriggerp; }

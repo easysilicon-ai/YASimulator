@@ -1621,7 +1621,15 @@ program_declaration:            // IEEE: program_declaration + program_nonansi_h
                           $1->hasParameterList($<flag>2);
                           if ($2) $1->addStmtsp($2);
                           if ($3) $1->addStmtsp($3);
-                          if ($5) $1->addStmtsp($5);
+                          if ($5) {
+                              for (AstNode* itemp = $5; itemp; itemp = itemp->nextp()) {
+                                  if (AstNodeProcedure* const procp
+                                      = VN_CAST(itemp, NodeProcedure)) {
+                                      procp->reactive(true);
+                                  }
+                              }
+                              $1->addStmtsp($5);
+                          }
                           GRAMMARP->endLabel($<fl>7, $1, $7); }
         |       yEXTERN pgmFront parameter_port_listE portsStarE ';'
                         { DEL($2->unlinkFrBack()); }

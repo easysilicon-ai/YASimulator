@@ -785,6 +785,13 @@ public:
     int instrCount() const override { return 0; }  // Rarely executes
     bool sameNode(const AstNode* samep) const override { return fileline() == samep->fileline(); }
 };
+class AstFinishCheck final : public AstNodeStmt {
+    // Return from the current generated function if $finish was called by a callee
+public:
+    explicit AstFinishCheck(FileLine* fl)
+        : ASTGEN_SUPER_FinishCheck(fl) {}
+    ASTGEN_MEMBERS_AstFinishCheck;
+};
 class AstFinishFork final : public AstNodeStmt {
     // $finish in fork
 public:

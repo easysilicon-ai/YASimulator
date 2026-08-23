@@ -180,11 +180,15 @@ package std;
     endfunction
 
     function void suspend();
-      $error("std::process::suspend() not supported");
+`ifdef VERILATOR_TIMING
+      $c(m_process, "->suspend();");
+`endif
     endfunction
 
     function void resume();
-      set_status(RUNNING);
+`ifdef VERILATOR_TIMING
+      $c(m_process, "->resume();");
+`endif
     endfunction
 
     task await();

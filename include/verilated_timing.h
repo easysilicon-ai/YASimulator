@@ -29,6 +29,7 @@
 #include "verilated.h"
 
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 // clang-format off
@@ -115,13 +116,15 @@ public:
     VlCoroutineHandle(VlProcessRef process)
         : m_coro{nullptr}
         , m_process{process} {
-        if (m_process) m_process->state(VlProcess::WAITING);
+        if (m_process && m_process->state() != VlProcess::SUSPENDED)
+            m_process->state(VlProcess::WAITING);
     }
     VlCoroutineHandle(std::coroutine_handle<> coro, VlProcessRef process, VlFileLineDebug fileline)
         : m_coro{coro}
         , m_process{process}
         , m_fileline{fileline} {
-        if (m_process) m_process->state(VlProcess::WAITING);
+        if (m_process && m_process->state() != VlProcess::SUSPENDED)
+            m_process->state(VlProcess::WAITING);
     }
     // Move the handle, leaving a nullptr
     // non-explicit:
@@ -151,9 +154,35 @@ public:
     }
     // Resume the coroutine if the handle isn't null and the process isn't killed
     void resume();
+    // Resume an internal scheduler step without changing to the process's user region
+    void resumeInternal();
 #ifdef VL_DEBUG
     void dump() const;
 #endif
+};
+
+//=============================================================================
+// VlProcessScheduler stores processes until their simulation region is evaluated.
+
+class VlProcessScheduler final {
+    VL_UNCOPYABLE(VlProcessScheduler);
+
+    std::vector<VlCoroutineHandle> m_queue;
+    // A wait(0) or process::suspend() coroutine is owned by its VlProcess, while the coroutine
+    // frame also holds the process. Retain such processes here so model destruction can break the
+    // cycle and destroy the coroutine frame.
+    std::unordered_map<VlProcess*, VlProcessRef> m_retainedProcesses;
+    bool m_resuming = false;
+
+public:
+    VlProcessScheduler() = default;
+    ~VlProcessScheduler();
+    void schedule(VlCoroutineHandle&& coroutine);
+    void retain(const VlProcessRef& processp);
+    void release(VlProcess* processp);
+    void resume();
+    bool awaiting() const { return !m_queue.empty(); }
+    bool resuming() const { return m_resuming; }
 };
 
 enum class VlDelayPhase : bool { ACTIVE, INACTIVE };
@@ -376,8 +405,35 @@ public:
 // wait statements.
 
 struct VlForever final {
+    VlProcessRef process;
     bool await_ready() const { return false; }  // Always suspend
-    void await_suspend(std::coroutine_handle<> coro) const { coro.destroy(); }
+    void await_suspend(std::coroutine_handle<> coro) const {
+        // Retain the innermost coroutine. Destroying it here also destroys every continuation,
+        // which incorrectly makes callers of a task containing wait(0) continue.
+        if (process) {
+            process->foreverCoroutine(coro.address(), [](void* corop) {
+                std::coroutine_handle<>::from_address(corop).destroy();
+            });
+        } else {
+            coro.destroy();
+        }
+    }
+    void await_resume() const {}
+};
+
+// process::suspend() is an IEEE function, but suspending the current process still requires a
+// C++ coroutine suspension point immediately after the function call.
+struct VlProcessSuspend final {
+    bool await_ready() const {
+        const VlProcess* const processp = VlProcess::currentp();
+        return !processp || processp->state() != VlProcess::SUSPENDED;
+    }
+    void await_suspend(std::coroutine_handle<> coro) const {
+        VlProcess* const processp = VlProcess::currentp();
+        processp->suspendedCoroutine(coro.address(), [](void* corop) {
+            std::coroutine_handle<>::from_address(corop).destroy();
+        });
+    }
     void await_resume() const {}
 };
 
