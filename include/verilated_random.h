@@ -690,6 +690,9 @@ public:
     void soft(std::string&& constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
     void pin_var(const char* name, int width, uint64_t value) {
+        // Skip variables not registered with the solver, e.g. a size variable
+        // only referenced from a runtime-evaluated conditional constraint
+        if (m_vars.find(name) == m_vars.end()) return;
         std::string constraint = "(__Vbv (= "s + name + " (_ bv" + std::to_string(value) + " "
                                  + std::to_string(width) + ")))";
         hard(std::move(constraint));

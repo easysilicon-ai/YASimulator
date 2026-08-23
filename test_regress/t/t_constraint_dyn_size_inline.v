@@ -29,10 +29,23 @@ class MultiArray;
   }
 endclass
 
+class ClassSized;
+  rand bit [7:0] m_data[];
+  rand int unsigned m_size;
+
+  // Class-level size constraint: the array is resized via
+  // __Vresize_constrained_arrays, not by the inline constraint
+  constraint c_sz {
+    m_data.size() == m_size;
+    m_size inside {[1:4]};
+  }
+endclass
+
 module t;
   initial begin
     automatic Packet pkt = new;
     automatic MultiArray ma = new;
+    automatic ClassSized cs = new;
     automatic int ok;
 
     // Scenario 1: single class with two dynamic arrays sized by one field
@@ -63,6 +76,33 @@ module t;
       `checkh(ok, 1)
       `checkh(ma.m_arr_a.size(), ma.m_len_a)
       `checkh(ma.m_arr_b.size(), ma.m_len_b)
+    end
+
+    // Scenario 3: class-level size constraint, inline size and element
+    // constraints; the solver must resize before constraining elements
+    repeat (5) begin
+      ok = cs.randomize() with {
+        m_size == 1;
+        m_data[0] == 8'h55;
+      };
+      `checkh(ok, 1)
+      `checkh(cs.m_size, 1)
+      `checkh(cs.m_data.size(), 1)
+      `checkh(cs.m_data[0], 8'h55)
+    end
+
+    // Scenario 4: class-level size constraint, inline element constraint only
+    repeat (5) begin
+      ok = cs.randomize() with {
+        m_data[0] == 8'hAA;
+      };
+      `checkh(ok, 1)
+      `checkh(cs.m_data.size(), cs.m_size)
+      if (cs.m_size < 1 || cs.m_size > 4) begin
+        $write("%%Error: m_size=%0d out of range [1:4]\n", cs.m_size);
+        `stop;
+      end
+      `checkh(cs.m_data[0], 8'hAA)
     end
 
     $write("*-* All Finished *-*\n");
