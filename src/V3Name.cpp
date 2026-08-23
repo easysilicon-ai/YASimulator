@@ -88,8 +88,20 @@ class NameVisitor final : public VNVisitorConst {
     // Add __PVT__ to names of local signals
     void visit(AstVar* nodep) override {
         // Don't iterate... Don't need temps for RANGES under the Var.
+        // Public class members named like the Verilator-generated class
+        // methods would collide with those methods in the emitted C++ class,
+        // so they need privatizing even though they are public.
+        bool generatedMethodCollision = false;
+        if (const AstClass* const classp = VN_CAST(m_modp, Class)) {
+            if (nodep->name() == "typeName"
+                || (nodep->name() == "clone" && !classp->isInterfaceClass()
+                    && !classp->isVirtual())) {
+                generatedMethodCollision = true;
+            }
+        }
         rename(nodep,
-               ((!m_modp || !m_modp->isTop()) && !nodep->isSigPublic()
+               ((!m_modp || !m_modp->isTop())
+                && (!nodep->isSigPublic() || generatedMethodCollision)
                 && !nodep->isFuncLocal()  // Isn't exposed, and would mess up dpi import wrappers
                 && !nodep->isTemp()  // Don't bother to rename internal signals
                 // Special case, hardcoded m_process references in verilated_std.h and elsewhere
