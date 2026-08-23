@@ -3511,6 +3511,68 @@ public:
             }
         });
 
+        // Relink variable references whose varp points at a member of a
+        // parameterized class template that is about to be removed (same
+        // situation as the method references relinked above).  Without this,
+        // the removed-class link cleanup below nulls their varp() and the
+        // post-param LinkDot re-resolves the bare name from the reference's
+        // current scope, which can wrongly bind to a shadowing local
+        // variable (e.g. 'this.model' where the task also declares a local
+        // 'model' and the member comes from a parameterized base class).
+        netlistp->foreach([](AstVarRef* varrefp) {
+            AstVar* const varp = varrefp->varp();
+            if (!varp || !varp->isClassMember()) return;
+            // Find the class that declares the referenced member
+            AstClass* classp = nullptr;
+            for (AstNode* np = varp->aboveLoopp(); np; np = np->aboveLoopp()) {
+                if (AstClass* const cp = VN_CAST(np, Class)) {
+                    classp = cp;
+                    break;
+                }
+            }
+            if (!classp) return;
+            if (classp->user3p()) return;  // will not get removed, no need to relink
+            AstClass* const parametrizedClassp = VN_CAST(classp->user4p(), Class);
+            if (!parametrizedClassp) return;
+            // Look the member up in the reference's own (now specialized)
+            // class hierarchy, so the reference binds to the matching
+            // declaration in the clone that the reference's class extends.
+            const auto memberDeclaredIn = [](AstClass* haystackp, const string& name) -> AstVar* {
+                for (AstNode* stmtp = haystackp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    if (AstVar* const memberp = VN_CAST(stmtp, Var)) {
+                        if (memberp->isClassMember() && memberp->name() == name) return memberp;
+                    }
+                }
+                return nullptr;
+            };
+            AstVar* newVarp = nullptr;
+            AstClass* newClassp = nullptr;
+            for (AstNode* np = varrefp->aboveLoopp(); np && !newVarp; np = np->aboveLoopp()) {
+                AstClass* const refClassp = VN_CAST(np, Class);
+                if (!refClassp) continue;
+                for (AstClass* cp = refClassp; cp;) {
+                    if (AstVar* const memberp = memberDeclaredIn(cp, varp->name())) {
+                        // The declaring template itself (or its specialization)
+                        if (cp == classp || cp->origName() == classp->origName()) {
+                            newVarp = memberp;
+                            newClassp = cp;
+                        }
+                        break;
+                    }
+                    cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr;
+                }
+            }
+            // Reference is not inside a class derived from the template
+            // (e.g. static member access); fall back to the default clone
+            if (!newVarp && (newVarp = memberDeclaredIn(parametrizedClassp, varp->name()))) {
+                newClassp = parametrizedClassp;
+            }
+            if (newVarp && newVarp != varp) {
+                varrefp->varp(newVarp);
+                varrefp->classOrPackagep(newClassp);
+            }
+        });
+
         const ParamClassRefDTypeRelinkVisitor paramClassDTypeRelinkVisitor{netlistp};
 
         relinkDots();
