@@ -57,6 +57,24 @@ module t;
       endfunction
    endclass
 
+   class Base;
+      function new(int x);
+      endfunction
+
+      virtual function int cov(int m);
+         if (m == -1) $finish;
+         return m + 1;
+      endfunction
+   endclass
+
+   // Check a mayFinish value-returning function called in an expression
+   // (super.new argument) emits a lambda with a declared return type
+   class Derived extends Base;
+      function new();
+         super.new(cov(5));
+      endfunction
+   endclass
+
    task automatic finish_from_task(Worker worker);
       worker.finish_in_with();
       did_more = 1;
@@ -65,6 +83,8 @@ module t;
    initial begin
       Worker worker;
       DerivedFinisher finisher;
+      Derived derived;
+      derived = new;
       worker = new;
       finisher = new;
       worker.finisher = finisher;

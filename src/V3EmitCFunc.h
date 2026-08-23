@@ -1376,8 +1376,8 @@ public:
         // So we use an immediate-evaluation lambda and comma operator
         const bool hasValueReturn
             = !nodep->hasResult()
-              && nodep->stmtsp()->exists(
-                  [](AstCReturn* returnp) -> bool { return returnp->lhsp(); });
+              && nodep->stmtsp()->existsAndNext(
+                   [](const AstCReturn* returnp) -> bool { return returnp->lhsp(); });
         putnbs(nodep, "([&]()");
         if (hasValueReturn) {
             puts(" -> ");
