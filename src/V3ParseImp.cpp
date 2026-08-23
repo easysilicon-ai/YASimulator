@@ -68,27 +68,29 @@ void V3ParseImp::importIfInStd(FileLine* fileline, const string& id, bool doImpo
     // Keywords that auto-import to require use of verilated_std.vh.
     // OK if overly sensitive; will over-import and keep std:: around
     // longer than migt otherwise.
-    if (v3Global.usesStdPackage()) return;  // Run once then short-circuit
     const bool identifierImportsStd = (id == "mailbox" || id == "process" || id == "randomize"
                                        || id == "semaphore" || id == "std");
     if (!identifierImportsStd) return;
     // Ignore Std:: used inside verilated_std.vh itself
     if (fileline->filename() == V3Options::getStdPackagePath()) return;
-    if (AstPackage* const stdpkgp
-        = v3Global.rootp()->stdPackagep()) {  // else e.g. --no-std-package
-        UINFO(9, "import and keep std:: for " << fileline);
-        v3Global.setUsesStdPackage();
-        if (doImport) {
-            AstPackageImport* const impp = new AstPackageImport{stdpkgp->fileline(), stdpkgp, "*"};
-            unitPackage(stdpkgp->fileline())->addStmtsp(impp);
-            for (AstNode* itemp = v3Global.rootp()->stdPackagep()->stmtsp(); itemp;
-                 itemp = itemp->nextp()) {
-                if (itemp->name() == "process") {
-                    v3Global.rootp()->stdPackageProcessp(VN_AS(itemp, Class));
-                    UASSERT_OBJ(v3Global.rootp()->stdPackageProcessp(), v3Global.rootp(),
-                                "'std' package class should be found");
-                    break;
-                }
+    AstPackage* const stdpkgp
+        = v3Global.rootp()->stdPackagep();  // else e.g. --no-std-package
+    if (!stdpkgp) return;
+    UINFO(9, "import and keep std:: for " << fileline);
+    // Keep std:: alive even when not importing (e.g. the 'randomize' keyword),
+    // but do not let that suppress a later real import of 'process' et al.
+    v3Global.setUsesStdPackage();
+    if (doImport && !v3Global.stdPackageImported()) {  // Import once
+        v3Global.setStdPackageImported();
+        AstPackageImport* const impp = new AstPackageImport{stdpkgp->fileline(), stdpkgp, "*"};
+        unitPackage(stdpkgp->fileline())->addStmtsp(impp);
+        for (AstNode* itemp = v3Global.rootp()->stdPackagep()->stmtsp(); itemp;
+             itemp = itemp->nextp()) {
+            if (itemp->name() == "process") {
+                v3Global.rootp()->stdPackageProcessp(VN_AS(itemp, Class));
+                UASSERT_OBJ(v3Global.rootp()->stdPackageProcessp(), v3Global.rootp(),
+                            "'std' package class should be found");
+                break;
             }
         }
     }
