@@ -1420,12 +1420,12 @@ public:
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
         puts(", \"\");\n");
-        // Return early only where $finish must propagate to a caller: lambdas,
-        // coroutines, and task/function bodies.  In a plain procedure body keep
-        // running to the end of the block so trailing statements (notably
-        // coverage increments) still execute, as before finish propagation.
-        if (m_finishReturnContext != FinishReturnContext::CFUNC || m_cfuncp->isCoroutine()
-            || !m_cfuncp->isLoose()) {
+        // Return early only where $finish must propagate to a caller: lambdas
+        // and task/function bodies.  In a plain procedure body keep running to
+        // the end of the block so trailing statements (notably coverage
+        // increments) still execute, as before finish propagation; a trailing
+        // suspension simply never resumes once the finish takes effect.
+        if (m_finishReturnContext != FinishReturnContext::CFUNC || !m_cfuncp->isLoose()) {
             emitFinishReturn(nodep);
         }
     }
@@ -1434,7 +1434,11 @@ public:
         // Loose top-level procedures (initial/final/settle/phase functions) instead
         // run to completion, as $finish takes effect only when the current time
         // slot completes (IEEE 1800-2023 20.2); aborting them would skip unrelated
-        // initializers and cleanup aggregated into the same function.
+        // initializers and cleanup aggregated into the same function.  Loose
+        // coroutines still return early on finish *checks*: the delay scheduler
+        // gates resumption on gotFinish, but region schedulers do not, so a
+        // coroutine that continued past a finishing callee could resume and run
+        // post-finish work (t_finish_call).
         if (m_finishReturnContext != FinishReturnContext::CFUNC || m_cfuncp->isCoroutine()
             || !m_cfuncp->isLoose()) {
             putns(nodep, "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
