@@ -9,10 +9,7 @@
 
 import vltest_bootstrap
 
-import sys
-
-sys.path.insert(0, "t/uvm/v1_2")
-import uvm_example  # noqa: E402
+import uvm_ex_common_v1_2 as uvm_example
 
 test.scenarios('vlt')
 

@@ -56,9 +56,9 @@
    "simple/factory",
    "simple/hello_world",
    "simple/interfaces",
-  "simple/basic_examples/event_pool",
-  "simple/basic_examples/module",
-  "simple/basic_examples/pkg",
+   "simple/basic_examples/event_pool",
+   "simple/basic_examples/module",
+   "simple/basic_examples/pkg",
    "simple/configuration/automated",
    "simple/configuration/manual",
    "simple/phases/basic",
@@ -171,5 +171,17 @@
   "add declarations required by warning-clean C++ builds",
   "use bounded snprintf and correctly sized buffers",
   "select the Verilator VPI implementation in uvm_hdl.c"
- ]
+ ],
+ "constraint_stability": {
+  "date": "2026-08-24",
+  "platform": "macOS-15.3.1-arm64",
+  "solver": "z3 5.1.0 (/opt/homebrew/bin/z3)",
+  "targets": [
+   "test_regress/t/t_constraint_dyn_size_inline.py",
+   "test_regress/t/t_uvm_apb_v1_2.py"
+  ],
+  "seeds": 1000,
+  "seed_failures": 0,
+  "determinism": "seeds 1-20 rerun, simulation output identical modulo walltime statistics"
+ }
 }

@@ -1,7 +1,7 @@
 //
 //------------------------------------------------------------------------------
 //   Copyright 2011 Mentor Graphics Corporation
-//   Copyright 2011 Cadence Design Systems, Inc. 
+//   Copyright 2011 Cadence Design Systems, Inc.
 //   Copyright 2011 Synopsys, Inc.
 //   All Rights Reserved Worldwide
 //
@@ -25,7 +25,7 @@
 
 #define ARGV_STACK_PTR_SIZE 32
 
-// the total number of arguments (minus the -f/-F minus associated filenames) 
+// the total number of arguments (minus the -f/-F minus associated filenames)
 int argc_total;
 // the ptr to the array of ptrs to the args
 char** argv_stack=NULL;
@@ -45,40 +45,40 @@ void walk_level(int lvl, int argc, char**argv,int cmd) {
     int idx;
     for(idx=0; ((lvl==0) && idx<argc) || ((lvl>0) && (*argv));idx++,argv++) {
       if(strcmp(*argv, "-f") && strcmp(*argv, "-F")) {
-	push_data(lvl,*argv,cmd);	
+        push_data(lvl,*argv,cmd);
       } else {
-	argv++;
-	idx++;
-	char **n=(char**) *argv;
-	walk_level(lvl+1,argc,++n,cmd);
+        argv++;
+        idx++;
+        char **n=(char**) *argv;
+        walk_level(lvl+1,argc,++n,cmd);
       }
     }
 }
 
 const char *uvm_dpi_get_next_arg_c (int init) {
-	s_vpi_vlog_info info;
-	static int idx=0;
+        s_vpi_vlog_info info;
+        static int idx=0;
 
-	if(init==1)
-	{
-		// free if necessary
-		free(argv_stack);
-		argc_total=0;
+        if(init==1)
+        {
+                // free if necessary
+                free(argv_stack);
+                argc_total=0;
 
-		vpi_get_vlog_info(&info);
-		walk_level(0,info.argc,info.argv,0);
+                vpi_get_vlog_info(&info);
+                walk_level(0,info.argc,info.argv,0);
 
-		argv_stack = (char**) malloc (sizeof(char*)*argc_total);
-		argv_ptr=argv_stack;
-		walk_level(0,info.argc,info.argv,1);	
-		idx=0;	
-		argv_ptr=argv_stack;
-	}
+                argv_stack = (char**) malloc (sizeof(char*)*argc_total);
+                argv_ptr=argv_stack;
+                walk_level(0,info.argc,info.argv,1);
+                idx=0;
+                argv_ptr=argv_stack;
+        }
 
-	if(idx++>=argc_total)
-	  return NULL;
-	
-	return *argv_ptr++;
+        if(idx++>=argc_total)
+          return NULL;
+
+        return *argv_ptr++;
 }
 
 extern char* uvm_dpi_get_tool_name_c ()
@@ -105,7 +105,7 @@ extern regex_t* uvm_dpi_regcomp (char* pattern)
       char buffer[strlen(err_str) + strlen(pattern) + 1];
       snprintf(buffer, sizeof(buffer), err_str, pattern, pattern[0]);
       m_uvm_report_dpi(M_UVM_ERROR,
-    		  (char*)"UVM/DPI/REGCOMP",
+                  (char*)"UVM/DPI/REGCOMP",
                        &buffer[0],
                        M_UVM_NONE,
                        (char*) __FILE__,
