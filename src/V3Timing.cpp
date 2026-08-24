@@ -285,7 +285,8 @@ class TimingSuspendableVisitor final : public VNVisitor {
     void visit(AstWait* nodep) override {
         UINFO(9, "suspendable-visit " << nodep);
         AstNodeExpr* const condp = V3Const::constifyEdit(nodep->condp());
-        if (AstConst* const constp = VN_CAST(condp, Const)) {
+        AstConst* const constp = VN_CAST(condp, Const);
+        if (constp) {
             if (!nodep->fileline()->warnIsOff(V3ErrorCode::WAITCONST)) {
                 condp->v3warn(WAITCONST, "Wait statement condition is constant");
             }
@@ -302,7 +303,10 @@ class TimingSuspendableVisitor final : public VNVisitor {
             }
         }
         v3Global.setUsesTiming();
-        if (m_procp) addFlags(m_procp, T_SUSPENDEE | T_SUSPENDER | T_NEEDS_PROC);
+        // A constant-false wait suspends forever via VlForever{vlProcess}, so the
+        // enclosing process must be allocated a VlProcess handle
+        const uint8_t forceProc = constp ? T_FORCES_PROC : 0;
+        if (m_procp) addFlags(m_procp, T_SUSPENDEE | T_SUSPENDER | T_NEEDS_PROC | forceProc);
         iterateChildren(nodep);
     }
     void visit(AstCFunc* nodep) override {
