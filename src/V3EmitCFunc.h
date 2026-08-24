@@ -1425,9 +1425,17 @@ public:
         }
     }
     void visit(AstFinishCheck* nodep) override {
-        putns(nodep,
-              "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
-        emitFinishReturn(nodep);
+        // Propagate $finish out of lambdas, coroutines, and task/function bodies.
+        // Loose top-level procedures (initial/final/settle/phase functions) instead
+        // run to completion, as $finish takes effect only when the current time
+        // slot completes (IEEE 1800-2023 20.2); aborting them would skip unrelated
+        // initializers and cleanup aggregated into the same function.
+        if (m_finishReturnContext != FinishReturnContext::CFUNC || m_cfuncp->isCoroutine()
+            || !m_cfuncp->isLoose()) {
+            putns(nodep,
+                  "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
+            emitFinishReturn(nodep);
+        }
     }
     void visit(AstFinishFork* nodep) override {
         // Disable all the forks so they don't operate after simulation is finished.
