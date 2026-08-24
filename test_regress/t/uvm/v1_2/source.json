@@ -155,16 +155,18 @@
   "local_platform_status": "z3 5.1.0 at /opt/homebrew/bin/z3; local P5 validation enabled"
  },
  "sanitizer_validation": {
-  "date": "2026-08-23",
+  "date": "2026-08-24",
   "platform": "macOS-15.3.1-arm64",
   "tests": [
-   "wait(0) continuation ownership",
-   "live wait(0) process at model destruction",
-   "process suspend/resume/kill"
+   "25-test directed subset: timing/finish/process, randomize/constraint, coverage, UVM 1.2 hello/APB/seq-lockgrab and all 6 official-example drivers, plus t_select_index_wide and t_real_large"
   ],
-  "asan": "passed with detect_leaks=0",
-  "ubsan": "passed",
-  "leak_sanitizer": "unsupported on this platform; Linux P8 gate required"
+  "asan": "passed with detect_leaks=0 (LeakSanitizer unsupported on macOS; Linux P8 CI gate)",
+  "ubsan": "passed with -fno-sanitize=vptr; vptr check is incompatible with upstream DfgVertex construction-time type registration and is unrelated to this branch",
+  "compiler_ub_fixed": [
+   "V3Unknown::isStaticlyGte shift by >=31",
+   "V3Number double-to-int cast on large real literals",
+   "V3Coverage reduction-unroll shift by 32"
+  ]
  },
  "dpi_adaptations": [
   "remove the non-portable malloc.h include",
@@ -183,5 +185,18 @@
   "seeds": 1000,
   "seed_failures": 0,
   "determinism": "seeds 1-20 rerun, simulation output identical modulo walltime statistics"
+ },
+ "performance_gate": {
+  "date": "2026-08-24",
+  "platform": "macOS-15.3.1-arm64",
+  "baseline": "pristine merge-base 3dbfa7708 same-machine build",
+  "verilation_time_ratio": 1.073,
+  "verilator_peak_rss_ratio": 0.967,
+  "generated_source_size_ratio": 1.051,
+  "cpp_build_time_ratio": 1.03,
+  "sim_rtl_ratio": 1.018,
+  "sim_timing_scheduler_ratio": 1.04,
+  "thresholds": "verilation time/memory/size <= 1.20; sim speed <= 1.15",
+  "result": "within thresholds"
  }
 }
