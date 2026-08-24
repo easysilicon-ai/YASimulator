@@ -239,24 +239,8 @@ EvalLoop createEvalLoop(
                             new AstConst{flp, AstConst::BitFalse()}};
         loopp->addStmtsp(firstClearp);
         // Continues until the continuation flag is clear
-        AstNodeExpr* const resultReadp = new AstVarRef{flp, phaseResultp, VAccess::READ};
-        if (v3Global.usesTiming()) {
-            // A suspending process can return early after requesting $finish, before its
-            // phase clears the trigger vector, so stop iterating once a finish is pending
-            // to avoid re-executing stale region work.  Regions triggered in the current
-            // time slot still execute once, as $finish takes effect only when the slot
-            // completes (IEEE 1800-2023 20.2).  Without timing, functions always run to
-            // completion, so loops must converge normally even after a $finish request.
-            AstNodeExpr* const notFinishp = new AstCExpr{
-                flp,
-                "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
-                "!vlSymsp->_vm_contextp__->finishPending())",
-                1};
-            loopp->addStmtsp(new AstLoopTest{flp, loopp,
-                                             new AstLogAnd{flp, resultReadp, notFinishp}});
-        } else {
-            loopp->addStmtsp(new AstLoopTest{flp, loopp, resultReadp});
-        }
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp, new AstVarRef{flp, phaseResultp, VAccess::READ}});
     }
 
     // Prof-exec section pop
