@@ -48,17 +48,14 @@ def make_example(name,
 def run_examples(test, examples, use_dpi):
     tree = examples_tree(test)
     exroot = os.path.join(tree, "examples")
-    packed = ("t/uvm/uvm_pkg_all_v1_2_dpi.svh"
-              if use_dpi else "t/uvm/uvm_pkg_all_v1_2_nodpi.svh")
+    packed = ("t/uvm/uvm_pkg_all_v1_2_dpi.svh" if use_dpi else "t/uvm/uvm_pkg_all_v1_2_nodpi.svh")
     for ex in examples:
         src = os.path.join(exroot, ex["subdir"])
         mdir = os.path.join(test.obj_dir, ex["name"])
         prefix = "V" + ex["name"].replace("-", "_")
         incdirs = (["+incdir+t/uvm", "+incdir+" + src, "+incdir+" + tree + "/src"] +
                    ["+incdir+" + d for d in ex["incdirs"]])
-        srcfiles = [
-            f if os.path.isabs(f) else os.path.join(src, f) for f in ex["files"]
-        ]
+        srcfiles = [f if os.path.isabs(f) else os.path.join(src, f) for f in ex["files"]]
         # The packed library must be compiled before the example sources:
         # several examples `include "uvm_pkg.sv", which the packed file
         # neutralizes via the UVM_PKG_SV include guard only when parsed
@@ -70,19 +67,15 @@ def run_examples(test, examples, use_dpi):
             "--CFLAGS -O0",
             "-Wno-fatal",
             "-Wno-TIMESCALEMOD",
-        ] + ex["defines"] + ex["vflags"] + incdirs +
-                 ["-Mdir", mdir, "--prefix", prefix, packed])
+        ] + ex["defines"] + ex["vflags"] + incdirs + ["-Mdir", mdir, "--prefix", prefix, packed])
         if use_dpi:
             flags += ["--vpi", "t/uvm/v1_2/dpi/uvm_dpi.cc"]
-        test.compile(top_filename=srcfiles[0],
-                     v_other_filenames=srcfiles[1:],
-                     v_flags2=flags)
+        test.compile(top_filename=srcfiles[0], v_other_filenames=srcfiles[1:], v_flags2=flags)
         # driver.py caches file contents per filename, and every example
         # reuses vlt_compile.log, so read the compile log directly
         with open(test.compile_log_filename, encoding="latin-1") as fh:
             clog = fh.read()
-        if re.search(r"%(Error|Warning)-(UNSUPPORTED|CONSTRAINTIGN|COVERIGN)", clog,
-                     re.MULTILINE):
+        if re.search(r"%(Error|Warning)-(UNSUPPORTED|CONSTRAINTIGN|COVERIGN)", clog, re.MULTILINE):
             test.error("forbidden diagnostic in " + test.compile_log_filename)
         for runi, runset in enumerate(ex["runsets"]):
             runlog = os.path.join(mdir, "vlt_sim" + str(runi) + ".log")

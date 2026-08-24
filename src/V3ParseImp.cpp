@@ -73,8 +73,7 @@ void V3ParseImp::importIfInStd(FileLine* fileline, const string& id, bool doImpo
     if (!identifierImportsStd) return;
     // Ignore Std:: used inside verilated_std.vh itself
     if (fileline->filename() == V3Options::getStdPackagePath()) return;
-    AstPackage* const stdpkgp
-        = v3Global.rootp()->stdPackagep();  // else e.g. --no-std-package
+    AstPackage* const stdpkgp = v3Global.rootp()->stdPackagep();  // else e.g. --no-std-package
     if (!stdpkgp) return;
     UINFO(9, "import and keep std:: for " << fileline);
     // Keep std:: alive even when not importing (e.g. the 'randomize' keyword),

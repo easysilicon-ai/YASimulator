@@ -92,7 +92,7 @@ void VlProcessScheduler::resume() {
     std::vector<VlCoroutineHandle> coroutines;
     coroutines.swap(m_queue);
     VL_DEBUG_IF(VL_DBG_MSGF("         Resuming process-region queue (%zu processes)\n",
-                           coroutines.size()););
+                            coroutines.size()););
     for (VlCoroutineHandle& coroutine : coroutines) coroutine.resumeInternal();
     m_resuming = false;
 }

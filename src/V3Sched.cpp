@@ -748,8 +748,7 @@ void createEval(AstNetlist* netlistp,  //
             AstNodeStmt* triggeredWorkp = nullptr;
             // Resume triggered timing schedulers
             if (timingResumep) {
-                triggeredWorkp
-                    = AstNode::addNext(triggeredWorkp, timingResumep->makeStmt());
+                triggeredWorkp = AstNode::addNext(triggeredWorkp, timingResumep->makeStmt());
             }
             // Invoke the 'act' function
             if (actKit.m_funcp) {

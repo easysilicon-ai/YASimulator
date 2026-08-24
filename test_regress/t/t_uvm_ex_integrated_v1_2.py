@@ -27,17 +27,17 @@ E = uvm_example.make_example
 EXROOT = os.path.join(uvm_example.examples_tree(test), "examples")
 APB = os.path.join(EXROOT, "integrated", "apb")
 
-uvm_example.run_examples(
-    test,
-    [
-        E("integrated_codec", "integrated/codec", ["tb_top.sv", "test.sv"],
-          incdirs=[APB, os.path.join(EXROOT, "integrated", "codec", "vip")],
-          runsets=["", "+UVM_TESTNAME=hw_reset_test"]),
-        E("integrated_ubus", "integrated/ubus/examples", ["ubus_tb_top.sv"],
-          incdirs=[os.path.join(EXROOT, "integrated", "ubus", "sv")],
-          runsets=["+UVM_TESTNAME=test_2m_4s"],
-          defines=["+define+UVM_USE_RESOURCE_CONVERTER"]),
-    ],
-    use_dpi=False)
+uvm_example.run_examples(test, [
+    E("integrated_codec",
+      "integrated/codec", ["tb_top.sv", "test.sv"],
+      incdirs=[APB, os.path.join(EXROOT, "integrated", "codec", "vip")],
+      runsets=["", "+UVM_TESTNAME=hw_reset_test"]),
+    E("integrated_ubus",
+      "integrated/ubus/examples", ["ubus_tb_top.sv"],
+      incdirs=[os.path.join(EXROOT, "integrated", "ubus", "sv")],
+      runsets=["+UVM_TESTNAME=test_2m_4s"],
+      defines=["+define+UVM_USE_RESOURCE_CONVERTER"]),
+],
+                         use_dpi=False)
 
 test.passes()

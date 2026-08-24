@@ -266,9 +266,7 @@ class TimingSuspendableVisitor final : public VNVisitor {
         m_procp = nodep;
         getNeedsProcDepVtx(nodep);
         addFlags(nodep, T_ALLOCS_PROC);
-        if (nodep->reactive()) {
-            addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
-        }
+        if (nodep->reactive()) { addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC); }
         if (VN_IS(nodep, Always)) {
             UINFO(9, "Always does " << (nodep->needProcess() ? "" : "NOT ") << "need process");
         }
