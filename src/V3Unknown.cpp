@@ -146,8 +146,11 @@ class UnknownVisitor final : public VNVisitor {
     // Returns true if it is known at compile time that `msbConstp` is greater than or equal
     // `exprp`
     static bool isStaticlyGte(AstConst* const msbConstp, const AstNodeExpr* const exprp) {
-        if (msbConstp->width() >= exprp->width()
-            && msbConstp->num().toSInt() >= (1 << exprp->width()) - 1) {
+        // If the bound is at least the maximum value the index expression can
+        // represent, the select is always in range. '(1 << width)' is undefined
+        // behavior for width >= 31, so compare with 64-bit unsigned arithmetic
+        if (msbConstp->width() >= exprp->width() && exprp->width() < 64
+            && msbConstp->num().toUQuad() >= (1ULL << exprp->width()) - 1) {
             return true;
         }
         if (const AstConst* const constp = VN_CAST(exprp, Const)) {
