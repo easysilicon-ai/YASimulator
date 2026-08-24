@@ -13,9 +13,9 @@
 优先级如下：
 
 1. 建立并闭合 UVM 1.2 回归，这是所有阶段的唯一阻塞门禁；
-2. 所有编译器和运行时改动实现通用 SystemVerilog 语义；
-3. 在 UVM 1.2 达到最终验收标准前，不以 UVM 2020-3.2 的失败驱动开发；
-4. 不在编译器中添加 UVM 版本判断或 UVM 专用语义。
+1. 所有编译器和运行时改动实现通用 SystemVerilog 语义；
+1. 在 UVM 1.2 达到最终验收标准前，不以 UVM 2020-3.2 的失败驱动开发；
+1. 不在编译器中添加 UVM 版本判断或 UVM 专用语义。
 
 ## 2. 当前实现状态（2026-08-23）
 
@@ -108,17 +108,17 @@ UVM 1.2 尚没有与新版 UVM 跟踪套件同等粒度的上游回归基线，�
 实施内容：
 
 1. 固定官方 UVM 1.2 归档、来源 URL 和 SHA-256；
-2. 使用 `nodist/uvm_pkg_packer` 或同等可重复流程，在 `test_regress/t/uvm/`
+1. 使用 `nodist/uvm_pkg_packer` 或同等可重复流程，在 `test_regress/t/uvm/`
    增加 UVM 1.2 DPI/no-DPI 打包文件；
-3. 增加 `t_uvm_hello_all_v1_2_dpi.py` 和
+1. 增加 `t_uvm_hello_all_v1_2_dpi.py` 和
    `t_uvm_hello_all_v1_2_nodpi.py`；
-4. 冻结 UVM 1.2 测试清单：官方 examples、参考工程 14 个定向测试，以及新增的
+1. 冻结 UVM 1.2 测试清单：官方 examples、参考工程 14 个定向测试，以及新增的
    sequence、TLM、clocking、RAL、constraint 和 coverage 测试；
-5. 回归结果分别记录 parse/verilate、C++ build、runtime pass/fail/timeout、
+1. 回归结果分别记录 parse/verilate、C++ build、runtime pass/fail/timeout、
    UVM severity 计数；
-6. Linux GCC/Clang 是完整 DPI 主门禁，macOS ARM 为辅助门禁；
-7. CI 安装 Z3 或 CVC5，确保 constraint 测试不是在缺失 SMT solver 的环境下验收；
-8. 官方库风格 warning 只能使用文件范围 waiver。禁止全局关闭
+1. Linux GCC/Clang 是完整 DPI 主门禁，macOS ARM 为辅助门禁；
+1. CI 安装 Z3 或 CVC5，确保 constraint 测试不是在缺失 SMT solver 的环境下验收；
+1. 官方库风格 warning 只能使用文件范围 waiver。禁止全局关闭
    `UNSUPPORTED`、`CONSTRAINTIGN` 和 `COVERIGN`。
 
 退出条件：产生可复现的 UVM 1.2 测试总数、编译通过数、运行通过数和失败分类。
@@ -139,13 +139,13 @@ UVM 1.2 尚没有与新版 UVM 跟踪套件同等粒度的上游回归基线，�
 
 1. 为 `VlProcess` 建立严格状态机：`RUNNING`、`WAITING`、`SUSPENDED`、
    `KILLED`、`FINISHED`；
-2. `wait(0)` 永远不恢复执行，但必须保留完整调用 coroutine 链，直到 process
+1. `wait(0)` 永远不恢复执行，但必须保留完整调用 coroutine 链，直到 process
    被 kill 或仿真上下文销毁；
-3. suspend 保存 continuation 和相关调度所有权；
-4. resume 将 process 重新排入正确的调度区域，不允许同步递归恢复；
-5. kill、析构、事件队列清理对每个 coroutine 恰好销毁一次；
-6. 支持嵌套 task、fork/join、self-kill、kill-after-suspend、事件等待和延迟等待；
-7. 单线程和 `--threads` 模式均保证状态转换和队列访问安全。
+1. suspend 保存 continuation 和相关调度所有权；
+1. resume 将 process 重新排入正确的调度区域，不允许同步递归恢复；
+1. kill、析构、事件队列清理对每个 coroutine 恰好销毁一次；
+1. 支持嵌套 task、fork/join、self-kill、kill-after-suspend、事件等待和延迟等待；
+1. 单线程和 `--threads` 模式均保证状态转换和队列访问安全。
 
 测试包括：
 
@@ -167,9 +167,9 @@ UVM 1.2 尚没有与新版 UVM 跟踪套件同等粒度的上游回归基线，�
 推荐机制：
 
 1. 在 task/function 调用图上计算 `mayFinish` effect；
-2. 仅在可能间接执行 `$finish` 的调用返回后插入 `gotFinish()` 检查；
-3. virtual method、override 和无法静态解析的 DPI 调用采用保守传播；
-4. 保持 final block、调度队列清理和多线程 finish 请求的既有语义。
+1. 仅在可能间接执行 `$finish` 的调用返回后插入 `gotFinish()` 检查；
+1. virtual method、override 和无法静态解析的 DPI 调用采用保守传播；
+1. 保持 final block、调度队列清理和多线程 finish 请求的既有语义。
 
 测试覆盖普通 function/task、class virtual method、递归调用、fork、DPI、final
 block 和多线程。不得对所有调用无条件增加检查，以避免模型运行性能回退。
@@ -186,11 +186,11 @@ class task 无法正确观察采样值，以及跨 coroutine suspension 的 ref/
 
 1. 在 `V3SchedVirtIface`、`V3Clock`、`V3Timing` 和 `V3Sched` 中统一
    virtual interface 的 dirty/trigger/wakeup 传播；
-2. 分离 clocking input 的采样区域和 output 的驱动区域；
-3. class coroutine 通过 virtual interface 调用 task 时，保持 interface 实例和
+1. 分离 clocking input 的采样区域和 output 的驱动区域；
+1. class coroutine 通过 virtual interface 调用 task 时，保持 interface 实例和
    ref/output 实参的有效期；
-4. 重新评估 clocking skew、NBA/reactive 顺序和下一周期唤醒；
-5. 保证同一机制适用于普通 interface、interface array 和 parameterized interface。
+1. 重新评估 clocking skew、NBA/reactive 顺序和下一周期唤醒；
+1. 保证同一机制适用于普通 interface、interface array 和 parameterized interface。
 
 端到端验收使用 APB DUT：sequence -> driver -> virtual interface -> clocking ->
 DUT -> monitor -> predictor -> RAL mirror。总线逐周期 trace 应与商业模拟器一致。
@@ -270,13 +270,13 @@ Linux 负责完整 DPI/VPI 发布门禁。官方 UVM DPI 源码在 macOS 上的 
 门禁包括：
 
 1. `make test` 完整回归；
-2. `make format`、`make cppcheck`、`make lint-py`；
-3. Linux GCC/Clang，macOS ARM 辅助验证；
-4. ASan/UBSan；
-5. 单线程和多线程；
-6. 1000 seeds 随机稳定性；
-7. 与 Questa、VCS 或 Xcelium 比较 phase、event、APB trace、RAL mirror 和 coverage；
-8. 编译时间、峰值内存和生成代码大小建议不恶化超过 20%，仿真性能不恶化
+1. `make format`、`make cppcheck`、`make lint-py`；
+1. Linux GCC/Clang，macOS ARM 辅助验证；
+1. ASan/UBSan；
+1. 单线程和多线程；
+1. 1000 seeds 随机稳定性；
+1. 与 Questa、VCS 或 Xcelium 比较 phase、event、APB trace、RAL mirror 和 coverage；
+1. 编译时间、峰值内存和生成代码大小建议不恶化超过 20%，仿真性能不恶化
    超过 15%。
 
 ## 6. 人力和排期
@@ -344,13 +344,13 @@ functional coverage 和 RAL frontdoor/backdoor。
 ### UVM 1.2 第一门禁
 
 1. 使用固定校验值的官方 UVM 1.2 源码，SystemVerilog 类库语义不得打补丁；
-2. DPI 和 no-DPI 完整库均能解析、verilate、构建和运行；
-3. 冻结测试清单 100% 通过，无 timeout；
-4. 每项测试 `UVM_ERROR == 0`、`UVM_FATAL == 0`，除非测试明确验证错误报告；
-5. sequence/process、virtual interface/clocking、APB/RAL、DPI/backdoor 和 coverage
+1. DPI 和 no-DPI 完整库均能解析、verilate、构建和运行；
+1. 冻结测试清单 100% 通过，无 timeout；
+1. 每项测试 `UVM_ERROR == 0`、`UVM_FATAL == 0`，除非测试明确验证错误报告；
+1. sequence/process、virtual interface/clocking、APB/RAL、DPI/backdoor 和 coverage
    均有端到端测试；
-6. 不出现 `UNSUPPORTED`、`CONSTRAINTIGN` 或 `COVERIGN`；
-7. 不允许修改 UVM SystemVerilog 类库、增加人为 delay 或关闭功能规避编译器问题；
+1. 不出现 `UNSUPPORTED`、`CONSTRAINTIGN` 或 `COVERIGN`；
+1. 不允许修改 UVM SystemVerilog 类库、增加人为 delay 或关闭功能规避编译器问题；
    DPI 构建适配必须局限在独立的 UVM 1.2 DPI 目录并逐项记录。
 
 ### 后续兼容性观察（不属于当前发布门禁）
@@ -361,10 +361,10 @@ UVM 1.2 的实现、测试或发布决策。
 ### Verilator 发布门禁
 
 1. 全量 Verilator regression 通过；
-2. format、cppcheck 和 Python lint 通过；
-3. sanitizer、单线程和多线程通过；
-4. 性能回退处于批准阈值内；
-5. 所有修复按根因拆分为独立 PR，并包含无修复时必然失败的回归测试。
+1. format、cppcheck 和 Python lint 通过；
+1. sanitizer、单线程和多线程通过；
+1. 性能回退处于批准阈值内；
+1. 所有修复按根因拆分为独立 PR，并包含无修复时必然失败的回归测试。
 
 ## 9. 风险和决策原则
 
