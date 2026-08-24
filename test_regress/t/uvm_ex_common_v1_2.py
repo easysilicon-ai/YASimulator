@@ -1,4 +1,5 @@
 # DESCRIPTION: Verilator: UVM 1.2 official example regression table/runner
+# pylint: disable=R0913,R0914,R0917
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -11,6 +12,7 @@
 # uvm-1.2 checkout referenced by source.json "local_source_tree".
 
 import os
+import re
 
 
 def examples_tree(test):
@@ -75,11 +77,13 @@ def run_examples(test, examples, use_dpi):
         test.compile(top_filename=srcfiles[0],
                      v_other_filenames=srcfiles[1:],
                      v_flags2=flags)
-        # driver.py caches file contents per filename; every example
-        # reuses vlt_compile.log, so drop the stale entry before grepping
-        test._file_contents_cache.pop(test.compile_log_filename, None)
-        test.file_grep_not(test.compile_log_filename,
-                           r"%(Error|Warning)-(UNSUPPORTED|CONSTRAINTIGN|COVERIGN)")
+        # driver.py caches file contents per filename, and every example
+        # reuses vlt_compile.log, so read the compile log directly
+        with open(test.compile_log_filename, encoding="latin-1") as fh:
+            clog = fh.read()
+        if re.search(r"%(Error|Warning)-(UNSUPPORTED|CONSTRAINTIGN|COVERIGN)", clog,
+                     re.MULTILINE):
+            test.error("forbidden diagnostic in " + test.compile_log_filename)
         for runi, runset in enumerate(ex["runsets"]):
             runlog = os.path.join(mdir, "vlt_sim" + str(runi) + ".log")
             test.execute(executable=os.path.join(mdir, prefix),

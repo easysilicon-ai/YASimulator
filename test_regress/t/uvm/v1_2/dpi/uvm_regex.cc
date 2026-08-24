@@ -186,12 +186,12 @@ const char * uvm_glob_to_re(const char *glob)
         uvm_re[len++] = '.';
         uvm_re[len++] = '+';
         break;
-        
+
       case '.':
         uvm_re[len++] = '\\';
         uvm_re[len++] = '.';
         break;
-        
+
       case '?':
         uvm_re[len++] = '.';
         break;
@@ -215,7 +215,7 @@ const char * uvm_glob_to_re(const char *glob)
         uvm_re[len++] = '\\';
         uvm_re[len++] = ')';
         break;
-        
+
       default:
         uvm_re[len++] = *p;
         break;
