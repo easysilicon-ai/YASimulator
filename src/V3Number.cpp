@@ -950,7 +950,9 @@ string V3Number::emitC() const VL_MT_STABLE {
             if (std::signbit(dnum)) result += '-';
             result += "std::numeric_limits<double>::quiet_NaN()";
         } else {
-            const char* const fmt = (static_cast<int>(dnum) == dnum && -1000 < dnum && dnum < 1000)
+            // static_cast<int>(dnum) is undefined behavior when dnum is out of
+            // int range, so test integer-valuedness with std::trunc instead
+            const char* const fmt = (std::trunc(dnum) == dnum && -1000 < dnum && dnum < 1000)
                                         ? "%3.1f"  // Force decimal point
                                         : "%.17e";  // %e always yields a float literal
             (void)VL_SNPRINTF(sbuf, bufsize, fmt, dnum);
