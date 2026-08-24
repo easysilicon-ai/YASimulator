@@ -31,8 +31,8 @@
 #include "V3EmitV.h"
 #include "V3UniqueNames.h"
 
-#include <list>
 #include <limits>
+#include <list>
 #include <unordered_map>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -1046,10 +1046,10 @@ class CoverageVisitor final : public VNVisitor {
             const int width = lhsp->dtypep()->width();
             // 0x1 << 32 would be undefined behavior for a 32-bit operand;
             // anything wide overflows the expression count limit anyway
-            const size_t expected = std::is_same<T_Oper, AstXor>::value
-                                        ? (width < 64 ? size_t{0x1} << width
-                                                      : std::numeric_limits<size_t>::max())
-                                        : width + 1;
+            const size_t expected
+                = std::is_same<T_Oper, AstXor>::value
+                      ? (width < 64 ? size_t{0x1} << width : std::numeric_limits<size_t>::max())
+                      : width + 1;
             if (checkMaxExprs(expected)) return;
             AstNodeExpr* unrolledp = new AstSel{
                 fl, lhsp->cloneTree(false), new AstConst{fl, static_cast<uint32_t>(width - 1)}, 1};
