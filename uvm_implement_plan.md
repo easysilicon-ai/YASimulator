@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026-2026 Wilson Snyder
+     SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0 -->
+
 # Verilator UVM 1.2 完整支持实施计划
 
 ## 1. 目标与优先级
