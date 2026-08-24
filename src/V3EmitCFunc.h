@@ -1415,7 +1415,14 @@ public:
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
         puts(", \"\");\n");
-        emitFinishReturn(nodep);
+        // Return early only where $finish must propagate to a caller: lambdas,
+        // coroutines, and task/function bodies.  In a plain procedure body keep
+        // running to the end of the block so trailing statements (notably
+        // coverage increments) still execute, as before finish propagation.
+        if (m_finishReturnContext != FinishReturnContext::CFUNC || m_cfuncp->isCoroutine()
+            || !m_cfuncp->isLoose()) {
+            emitFinishReturn(nodep);
+        }
     }
     void visit(AstFinishCheck* nodep) override {
         putns(nodep,
