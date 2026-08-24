@@ -35,7 +35,7 @@ UVM 1.2 example 配置全部编译并运行通过（`UVM_ERROR == 0`、`UVM_FATA
 | P5 | 完成 | z3 5.1.0 求解；1000 seeds 双目标 0 失败且输出确定（t_constraint_dyn_size_inline、t_uvm_apb_v1_2）；无 CONSTRAINTIGN | 无 |
 | P6 | 完成 | 独立 `test_regress/t/uvm/v1_2/dpi/` 适配目录并逐项记录；DPI/no-DPI 整库端到端通过；RAL frontdoor mirror；register models 官方 examples（含 backdoor 路径）通过 | Linux 完整 DPI/VPI 门禁在 Linux CI 执行 |
 | P7 | 完成 | 官方 coverage example 与 covergroup/assertion 回归通过；无 COVERIGN；修复 `AstFinish`/`AstFinishCheck` 在 loose 过程中的提前返回导致的覆盖率减半问题 | 无 |
-| P8 | 完成 | 全量回归 6408 通过/316 失败（全部为本机环境问题并在 pristine master 复现）；format/cppcheck 通过；ASan/UBSan 定向通过（另修复 3 处上游潜伏 UB）；性能回退在阈值内 | Linux GCC/Clang 与 LeakSanitizer 由 Linux CI 承担 |
+| P8 | 完成 | 最终全量回归 6411 通过/316 失败（失败集与已验证的本机环境基线逐项一致，另修复 t_dist_copyright）；format/cppcheck 通过；ASan/UBSan 定向 25/25 通过（另修复 3 处上游潜伏 UB）；性能回退在阈值内 | Linux GCC/Clang 与 LeakSanitizer 由 Linux CI 承担 |
 
 已落地的 UVM 1.2 端到端路径为：sequence -> sequencer -> driver -> virtual
 interface -> clocking -> APB DUT -> monitor -> predictor -> RAL mirror。当前测试读取并
@@ -74,7 +74,7 @@ SHA-256: 502a2e605ce552bfd9767803c7e99a053715b00f7a9c4c511c3fbfddfb30157c
 | P5 1000 seeds 稳定性 | 通过 | 双目标各 1000 seeds 0 失败；seeds 1--20 复跑输出逐位一致（去除 walltime 统计行） |
 | ASan 定向回归 | 通过 | 25 个 timing/finish/randomize/UVM 1.2 测试；macOS 不支持 LeakSanitizer，使用 `detect_leaks=0` |
 | UBSan 定向回归 | 通过 | 同一 25 测试集；`-fno-sanitize=vptr`（DfgVertex 构造期类型枚举与 vptr 的既有差异，见下）；另修复 3 处上游潜伏 UB（V3Unknown/V3Number/V3Coverage） |
-| 全量 `make test_regress`（--enable-longtests） | 通过（环境限定） | 6408 通过、316 失败；失败全部为 macOS 本机环境问题（lz4 缺失、VCD golden 漂移、clang 新版对 t_vpi 头文件报错、cmake C++14 等），逐项在 pristine master 3dbfa7708 复现 |
+| 全量 `make test_regress`（--enable-longtests） | 通过（环境限定） | 最终二进制复跑 6411 通过、316 失败、149 跳过；失败集与第 2 轮基线逐项一致（另修复 t_dist_copyright），全部为 macOS 本机环境问题（lz4 缺失、VCD golden 漂移、clang 新版对 t_vpi 头文件报错、cmake C++14 等），逐项在 pristine master 3dbfa7708 复现 |
 | `make format` / `make cppcheck` | 通过 | 工具链：clang-format-18.1.8、yapf、mdformat、gersemi、docstrfmt、yamlfix、cppcheck；`make lint-py` 因本机 ruff/pylint 版本比上游固定版本严格而失败，在 pristine master 上以同样错误数失败 |
 | 性能门禁 | 通过 | 对比 pristine master 同机构建：verilation 时间 +7.3%、峰值内存 -3.3%、生成代码 +5.1%、C++ 构建 +3.0%、RTL 仿真 +1.8%、timing 调度仿真 +4.0%；均在 20%/15% 阈值内 |
 | 当前主干 `wait(0)` 定向测试 | 失败 | 永久等待错误地返回到调用者 |
