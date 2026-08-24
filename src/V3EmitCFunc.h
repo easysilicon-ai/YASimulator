@@ -116,7 +116,12 @@ public:
 //  Emit statements and expressions
 
 class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
-    enum class FinishReturnContext : uint8_t { CFUNC, COROUTINE_LAMBDA, VALUE_LAMBDA, VOID_LAMBDA };
+    enum class FinishReturnContext : uint8_t {
+        CFUNC,
+        COROUTINE_LAMBDA,
+        VALUE_LAMBDA,
+        VOID_LAMBDA
+    };
 
     VMemberMap m_memberMap;
     AstVarRef* m_wideTempRefp = nullptr;  // Variable that _WW macros should be setting
@@ -1377,7 +1382,7 @@ public:
         const bool hasValueReturn
             = !nodep->hasResult()
               && nodep->stmtsp()->existsAndNext(
-                   [](const AstCReturn* returnp) -> bool { return returnp->lhsp(); });
+                  [](const AstCReturn* returnp) -> bool { return returnp->lhsp(); });
         putnbs(nodep, "([&]()");
         if (hasValueReturn) {
             puts(" -> ");
@@ -1432,8 +1437,7 @@ public:
         // initializers and cleanup aggregated into the same function.
         if (m_finishReturnContext != FinishReturnContext::CFUNC || m_cfuncp->isCoroutine()
             || !m_cfuncp->isLoose()) {
-            putns(nodep,
-                  "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
+            putns(nodep, "if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) ");
             emitFinishReturn(nodep);
         }
     }

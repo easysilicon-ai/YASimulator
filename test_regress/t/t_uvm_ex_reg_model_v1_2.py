@@ -27,28 +27,32 @@ EXROOT = os.path.join(uvm_example.examples_tree(test), "examples")
 APB = os.path.join(EXROOT, "integrated", "apb")
 COMMON = os.path.join(EXROOT, "simple", "registers", "common")
 
-uvm_example.run_examples(
-    test,
-    [
-        E("reg_vertical_blk", "simple/registers/vertical_reuse", ["blk_run.sv"],
-          incdirs=[APB], runsets=["+UVM_TESTNAME=blk_R_test"]),
-        E("reg_vertical_sys", "simple/registers/vertical_reuse", ["sys_run.sv"],
-          incdirs=[APB], runsets=["+UVM_TESTNAME=sys_R_test"]),
-        E("reg_model_aliasing", "simple/registers/models/aliasing", ["tb_run.sv"],
-          incdirs=[COMMON]),
-        E("reg_model_coverage", "simple/registers/models/coverage", ["tb_run.sv"],
-          incdirs=[COMMON]),
-        E("reg_model_not_yet_impl", "simple/registers/models/not_yet_implemented",
-          ["tb_run.sv"], incdirs=[COMMON]),
-        E("reg_model_reg_without_field", "simple/registers/models/reg_without_field",
-          ["tb_run.sv"]),
-        E("reg_model_ro_wo", "simple/registers/models/ro_wo_same_addr", ["tb_run.sv"],
-          incdirs=[COMMON]),
-        E("reg_model_shared_reg", "simple/registers/models/shared_reg", ["blk_run.sv"],
-          incdirs=[COMMON], runsets=["+UVM_TESTNAME=blk_test"]),
-        E("reg_model_user_defined", "simple/registers/models/user-defined", ["tb_run.sv"],
-          incdirs=[COMMON]),
-    ],
-    use_dpi=False)
+uvm_example.run_examples(test, [
+    E("reg_vertical_blk",
+      "simple/registers/vertical_reuse", ["blk_run.sv"],
+      incdirs=[APB],
+      runsets=["+UVM_TESTNAME=blk_R_test"]),
+    E("reg_vertical_sys",
+      "simple/registers/vertical_reuse", ["sys_run.sv"],
+      incdirs=[APB],
+      runsets=["+UVM_TESTNAME=sys_R_test"]),
+    E("reg_model_aliasing", "simple/registers/models/aliasing", ["tb_run.sv"], incdirs=[COMMON]),
+    E("reg_model_coverage", "simple/registers/models/coverage", ["tb_run.sv"], incdirs=[COMMON]),
+    E("reg_model_not_yet_impl",
+      "simple/registers/models/not_yet_implemented", ["tb_run.sv"],
+      incdirs=[COMMON]),
+    E("reg_model_reg_without_field", "simple/registers/models/reg_without_field", ["tb_run.sv"]),
+    E("reg_model_ro_wo",
+      "simple/registers/models/ro_wo_same_addr", ["tb_run.sv"],
+      incdirs=[COMMON]),
+    E("reg_model_shared_reg",
+      "simple/registers/models/shared_reg", ["blk_run.sv"],
+      incdirs=[COMMON],
+      runsets=["+UVM_TESTNAME=blk_test"]),
+    E("reg_model_user_defined",
+      "simple/registers/models/user-defined", ["tb_run.sv"],
+      incdirs=[COMMON]),
+],
+                         use_dpi=False)
 
 test.passes()

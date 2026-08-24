@@ -22,17 +22,15 @@ if not uvm_example.examples_available(test):
 
 E = uvm_example.make_example
 
-uvm_example.run_examples(
-    test,
-    [
-        E("tlm1_fifo", "simple/tlm1/fifo", ["test.sv"]),
-        E("tlm1_bidir", "simple/tlm1/bidir", ["bidir.sv"]),
-        E("tlm1_hierarchy", "simple/tlm1/hierarchy", ["hierarchy.sv"]),
-        E("tlm1_producer_consumer", "simple/tlm1/producer_consumer", ["fifo.sv"]),
-        E("tlm2_blocking", "simple/tlm2/blocking_simple", ["tb_run.sv"]),
-        E("tlm2_nonblocking", "simple/tlm2/nonblocking_simple", ["tb_run.sv"]),
-        E("tlm2_temporal", "simple/tlm2/temporal_decoupling", ["tb_run.sv"]),
-    ],
-    use_dpi=False)
+uvm_example.run_examples(test, [
+    E("tlm1_fifo", "simple/tlm1/fifo", ["test.sv"]),
+    E("tlm1_bidir", "simple/tlm1/bidir", ["bidir.sv"]),
+    E("tlm1_hierarchy", "simple/tlm1/hierarchy", ["hierarchy.sv"]),
+    E("tlm1_producer_consumer", "simple/tlm1/producer_consumer", ["fifo.sv"]),
+    E("tlm2_blocking", "simple/tlm2/blocking_simple", ["tb_run.sv"]),
+    E("tlm2_nonblocking", "simple/tlm2/nonblocking_simple", ["tb_run.sv"]),
+    E("tlm2_temporal", "simple/tlm2/temporal_decoupling", ["tb_run.sv"]),
+],
+                         use_dpi=False)
 
 test.passes()

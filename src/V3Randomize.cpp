@@ -6169,8 +6169,7 @@ class RandomizeVisitor final : public VNVisitor {
                     // Size variables reached through sub-objects need their
                     // full member path, matching the name ConstraintExprVisitor
                     // registers with the solver
-                    AstNodeExpr* const pinValueExprp
-                        = buildMemberSelExprp(rootExprp, sizeVarp);
+                    AstNodeExpr* const pinValueExprp = buildMemberSelExprp(rootExprp, sizeVarp);
                     std::string pinName;
                     if (AstMemberSel* const selp = VN_CAST(pinValueExprp, MemberSel)) {
                         pinName = memberPathName(selp);
@@ -6243,11 +6242,9 @@ class RandomizeVisitor final : public VNVisitor {
             passVarp->funcLocal(true);
             AstVar* const sizeOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsize_ok", bitDtp};
             sizeOkVarp->funcLocal(true);
-            AstVar* const finalOkVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok", bitDtp};
+            AstVar* const finalOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok", bitDtp};
             finalOkVarp->funcLocal(true);
-            AstVar* const basicOkVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vbasic_ok", bitDtp};
+            AstVar* const basicOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vbasic_ok", bitDtp};
             basicOkVarp->funcLocal(true);
             randomizeFuncp->addStmtsp(passVarp);
             randomizeFuncp->addStmtsp(sizeOkVarp);
@@ -6255,15 +6252,15 @@ class RandomizeVisitor final : public VNVisitor {
             randomizeFuncp->addStmtsp(basicOkVarp);
             randomizeFuncp->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, passVarp, VAccess::WRITE}, new AstConst{fl, 0}});
-            randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, sizeOkVarp, VAccess::WRITE},
-                              new AstConst{fl, AstConst::BitFalse{}}});
-            randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE},
-                              new AstConst{fl, AstConst::BitFalse{}}});
-            randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE},
-                              new AstConst{fl, AstConst::BitFalse{}}});
+            randomizeFuncp->addStmtsp(new AstAssign{fl,
+                                                    new AstVarRef{fl, sizeOkVarp, VAccess::WRITE},
+                                                    new AstConst{fl, AstConst::BitFalse{}}});
+            randomizeFuncp->addStmtsp(new AstAssign{fl,
+                                                    new AstVarRef{fl, finalOkVarp, VAccess::WRITE},
+                                                    new AstConst{fl, AstConst::BitFalse{}}});
+            randomizeFuncp->addStmtsp(new AstAssign{fl,
+                                                    new AstVarRef{fl, basicOkVarp, VAccess::WRITE},
+                                                    new AstConst{fl, AstConst::BitFalse{}}});
 
             // while (pass < 2 && (pass == 0 || size_ok))
             AstLoop* const loopp = new AstLoop{fl};
@@ -6284,14 +6281,14 @@ class RandomizeVisitor final : public VNVisitor {
                 rebuildIfp->addThensp(implementConstraintsClear(fl, classGenp));
                 AstTask* const setupAllTaskp = getCreateConstraintSetupFunc(classp);
                 rebuildIfp->addThensp((new AstTaskRef{fl, setupAllTaskp})->makeStmt());
-                rebuildIfp->addThensp(new AstAssign{
-                    fl, new AstVarRef{fl, localGenp, VAccess::WRITE},
-                    new AstVarRef{fl, VN_AS(classGenp->user2p(), NodeModule), classGenp,
-                                  VAccess::READ}});
+                rebuildIfp->addThensp(
+                    new AstAssign{fl, new AstVarRef{fl, localGenp, VAccess::WRITE},
+                                  new AstVarRef{fl, VN_AS(classGenp->user2p(), NodeModule),
+                                                classGenp, VAccess::READ}});
             } else {
-                AstCMethodHard* const clearp = new AstCMethodHard{
-                    fl, new AstVarRef{fl, localGenp, VAccess::READWRITE},
-                    VCMethod::RANDOMIZER_CLEARCONSTRAINTS};
+                AstCMethodHard* const clearp
+                    = new AstCMethodHard{fl, new AstVarRef{fl, localGenp, VAccess::READWRITE},
+                                         VCMethod::RANDOMIZER_CLEARCONSTRAINTS};
                 clearp->dtypeSetVoid();
                 rebuildIfp->addThensp(clearp->makeStmt());
             }
@@ -6364,16 +6361,15 @@ class RandomizeVisitor final : public VNVisitor {
             // solver-registered elements.  Solver-owned (user3) members are
             // skipped by __VBasicRand, and size variables are non-rand.
             resizeStmtsp = AstNode::addNext(
-                resizeStmtsp,
-                new AstAssign{fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE},
-                              basicRandomizeFuncCallp});
-            loopp->addStmtsp(new AstIf{
-                fl,
-                new AstAnd{fl,
-                           new AstEq{fl, new AstVarRef{fl, passVarp, VAccess::READ},
-                                     new AstConst{fl, 0}},
-                           new AstVarRef{fl, sizeOkVarp, VAccess::READ}},
-                resizeStmtsp, nullptr});
+                resizeStmtsp, new AstAssign{fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE},
+                                            basicRandomizeFuncCallp});
+            loopp->addStmtsp(
+                new AstIf{fl,
+                          new AstAnd{fl,
+                                     new AstEq{fl, new AstVarRef{fl, passVarp, VAccess::READ},
+                                               new AstConst{fl, 0}},
+                                     new AstVarRef{fl, sizeOkVarp, VAccess::READ}},
+                          resizeStmtsp, nullptr});
 
             loopp->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, passVarp, VAccess::WRITE},

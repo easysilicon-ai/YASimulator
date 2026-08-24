@@ -14,8 +14,7 @@ test.scenarios('simulator')
 test.compile(make_main=False, verilator_flags2=['--binary'])
 
 if test.vlt_all:
-    worker_files = test.glob_some(test.obj_dir + "/" + test.vm_prefix
-                                  + "*Worker__Vclpkg__0.cpp")
+    worker_files = test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*Worker__Vclpkg__0.cpp")
     if len(worker_files) != 1:
         test.error("Expected one generated Worker implementation file")
     else:

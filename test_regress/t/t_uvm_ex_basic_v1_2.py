@@ -22,23 +22,19 @@ if not uvm_example.examples_available(test):
 
 E = uvm_example.make_example
 
-uvm_example.run_examples(
-    test,
-    [
-        E("trivial", "simple/trivial", ["component.sv"]),
-        E("callbacks", "simple/callbacks", ["top.sv"]),
-        E("objections", "simple/objections", ["simple.sv"]),
-        E("factory", "simple/factory",
-          ["packet_pkg.sv", "gen_pkg.sv", "env_pkg.sv", "test.sv"]),
-        E("hello_world", "simple/hello_world", ["hello_world.sv"]),
-        E("interfaces", "simple/interfaces", ["interface.sv"]),
-        E("basic_event_pool", "simple/basic_examples/event_pool", ["test.sv"]),
-        E("basic_module", "simple/basic_examples/module", ["test.sv"]),
-        E("basic_pkg", "simple/basic_examples/pkg", ["test.sv"]),
-        E("config_automated", "simple/configuration/automated",
-          ["my_env_pkg.sv", "top.sv"]),
-        E("config_manual", "simple/configuration/manual", ["my_env_pkg.sv", "top.sv"]),
-    ],
-    use_dpi=False)
+uvm_example.run_examples(test, [
+    E("trivial", "simple/trivial", ["component.sv"]),
+    E("callbacks", "simple/callbacks", ["top.sv"]),
+    E("objections", "simple/objections", ["simple.sv"]),
+    E("factory", "simple/factory", ["packet_pkg.sv", "gen_pkg.sv", "env_pkg.sv", "test.sv"]),
+    E("hello_world", "simple/hello_world", ["hello_world.sv"]),
+    E("interfaces", "simple/interfaces", ["interface.sv"]),
+    E("basic_event_pool", "simple/basic_examples/event_pool", ["test.sv"]),
+    E("basic_module", "simple/basic_examples/module", ["test.sv"]),
+    E("basic_pkg", "simple/basic_examples/pkg", ["test.sv"]),
+    E("config_automated", "simple/configuration/automated", ["my_env_pkg.sv", "top.sv"]),
+    E("config_manual", "simple/configuration/manual", ["my_env_pkg.sv", "top.sv"]),
+],
+                         use_dpi=False)
 
 test.passes()
