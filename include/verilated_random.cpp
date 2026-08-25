@@ -417,21 +417,45 @@ bool VlRandomVar::set(const std::string& idx, const std::string& val) const {
 }
 
 void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits) {
+    std::vector<const VlRandomVar*> vars;
+    vars.reserve(m_vars.size());
+    for (const auto& var : m_vars) vars.push_back(var.second.get());
+    randomConstraint(os, rngr, bits, vars);
+}
+
+void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
+                                    const std::vector<std::string>& varNames) {
+    std::vector<const VlRandomVar*> vars;
+    vars.reserve(varNames.size());
+    for (const std::string& name : varNames) {
+        const auto it = m_vars.find(name);
+        if (it != m_vars.end()) vars.push_back(it->second.get());
+    }
+    randomConstraint(os, rngr, bits, vars);
+}
+
+void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
+                                    const std::vector<const VlRandomVar*>& vars) {
+    // A parity hash only contributes 'bits' bits of diversity regardless of
+    // its fan-in.  Bounding that fan-in prevents wide constrained arrays from
+    // turning a diversity-only hash into the dominant SAT problem (notably
+    // when every array element also has a population-count constraint).
+    static constexpr int MAX_HASH_TERMS = 8;
     const IData hash = VL_RANDOM_RNG_I(rngr) & ((1 << bits) - 1);
     int varBits = 0;
-    for (const auto& var : m_vars) varBits += var.second->totalWidth();
+    for (const VlRandomVar* const varp : vars) varBits += varp->totalWidth();
     os << "(= #b";
     for (int i = bits - 1; i >= 0; i--) os << (VL_BITISSET_I(hash, i) ? '1' : '0');
     if (bits > 1) os << " (concat";
     for (int i = 0; i < bits; ++i) {
         IData varBitsLeft = varBits;
-        IData varBitsWant = (varBits + 1) / 2;
+        IData varBitsWant = std::min<IData>((varBits + 1) / 2, MAX_HASH_TERMS);
         if (varBits > 2) os << " (bvxor";
-        for (const auto& var : m_vars) {
-            for (int j = 0; j < var.second->totalWidth(); j++, varBitsLeft--) {
+        for (const VlRandomVar* const varp : vars) {
+            for (int j = 0; j < varp->totalWidth(); j++, varBitsLeft--) {
                 const bool doEmit = (VL_RANDOM_RNG_I(rngr) % varBitsLeft) < varBitsWant;
                 if (doEmit) {
-                    var.second->emitExtract(os, j);
+                    varp->emitExtract(os, j);
                     if (--varBitsWant == 0) break;
                 }
             }
@@ -1106,7 +1130,7 @@ bool VlRandomizer::solvePhaseValues(std::iostream& os, VlRNG& rngr,
     // Try diversity: add random constraint, re-check. If sat, get
     // updated (more diverse) values. If unsat, keep baseline values.
     os << "(assert ";
-    randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN);
+    randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN, layerVars);
     os << ")\n";
     os << "(check-sat)\n";
     if (checkSat(os)) {

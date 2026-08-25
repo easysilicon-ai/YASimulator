@@ -1322,6 +1322,69 @@ class ParamProcessor final {
         return found;
     }
 
+    // Find a type parameter named 'name' inherited by classp from a base class,
+    // specializing parameterized bases on demand.  Returns nullptr if not found.
+    AstParamTypeDType* findInheritedParamType(AstClass* classp, const string& name) {
+        for (AstClassExtends* cextp = classp->extendsp(); cextp;
+             cextp = VN_AS(cextp->nextp(), ClassExtends)) {
+            AstClass* baseClassp = cextp->classOrNullp();
+            if (!baseClassp) {
+                // Parameterized base not yet specialized.  Specialize a
+                // detached clone of the extends reference: deparameterizing
+                // the reference in place would consume its parameter pins,
+                // which may still be queued for processing by ParamVisitor.
+                // The main visitor re-specializes the extends statement
+                // later and reuses the clone made here (moduleFindOrClone).
+                if (AstClassRefDType* const refDTypep
+                    = VN_CAST(cextp->childDTypep(), ClassRefDType)) {
+                    AstClass* const srcClassp = refDTypep->classp();
+                    if (srcClassp && srcClassp->hasGParam() && refDTypep->paramsp()) {
+                        AstClassRefDType* const cloneRefp = refDTypep->cloneTree(false);
+                        AstNodeModule* const newModp = classRefDeparam(cloneRefp, srcClassp);
+                        baseClassp = VN_CAST(newModp, Class);
+                        VL_DO_DANGLING(cloneRefp->deleteTree(), cloneRefp);
+                    }
+                }
+            }
+            if (!baseClassp) continue;
+            for (AstNode* stmtp = baseClassp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (AstParamTypeDType* const ptdp = VN_CAST(stmtp, ParamTypeDType)) {
+                    if (ptdp->name() == name) return ptdp;
+                }
+            }
+            if (AstParamTypeDType* const ptdp = findInheritedParamType(baseClassp, name)) {
+                return ptdp;
+            }
+        }
+        return nullptr;
+    }
+
+    // A type parameter pin that names a type parameter inherited from a base
+    // class (e.g. 'class drv extends base #(tx); port #(REQ) p;' with REQ a
+    // parameter of base) is still an unresolved AstParseRef here: V3LinkDot
+    // imports base-class symbols only at LDS_PARAMED, which runs after V3Param.
+    // Resolve it against the enclosing class's extends chain.
+    void resolveInheritedTypeParamPin(AstNode* nodep, AstPin* pinp) {
+        AstParseRef* const parseRefp = VN_CAST(pinp->exprp(), ParseRef);
+        if (!parseRefp || parseRefp->lhsp()) return;  // Not a bare name reference
+        // Find the class enclosing the reference being deparameterized
+        AstClass* enclosingClassp = nullptr;
+        for (AstNode* backp = nodep; backp; backp = backp->backp()) {
+            if (AstClass* const classp = VN_CAST(backp, Class)) {
+                enclosingClassp = classp;
+                break;
+            }
+        }
+        if (!enclosingClassp) return;
+        if (AstParamTypeDType* const paramTypep
+            = findInheritedParamType(enclosingClassp, parseRefp->name())) {
+            AstRefDType* const refp = new AstRefDType{parseRefp->fileline(), parseRefp->name()};
+            refp->refDTypep(paramTypep);
+            parseRefp->replaceWith(refp);
+            VL_DO_DANGLING(parseRefp->deleteTree(), parseRefp);
+        }
+    }
+
     // Check if exprp's class matches origp's class after deparameterization.
     // Handles both the simple case (user4p link from defaultsResolved) and the
     // nested case where the default's inner class has non-default sub-parameters
@@ -1600,6 +1663,9 @@ class ParamProcessor final {
                 if (normedNamep) VL_DO_DANGLING(normedNamep->deleteTree(), normedNamep);
             }
         } else if (AstParamTypeDType* const modvarp = pinp->modPTypep()) {
+            // Resolve a still-unresolved bare ParseRef naming an inherited type
+            // parameter before the checks below require a NodeDType.
+            resolveInheritedTypeParamPin(nodep, pinp);
             // Handle DOT with ParseRef RHS (e.g., p_class#(8)::p_type)
             // by this point ClassOrPackageRef should be updated to point to the specialized class.
             resolveDotToTypedef(pinp->exprp());

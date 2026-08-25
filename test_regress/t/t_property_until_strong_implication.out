@@ -1,0 +1,4 @@
+*-* All Finished *-*
+[215] %Error: t_property_until_strong_implication.v:31: Assertion failed in top.t
+%Error: t/t_property_until_strong_implication.v:31: Verilog $stop
+Aborting...

@@ -264,6 +264,14 @@ class LiftExprVisitor final : public VNVisitor {
     // Don't know whether these are sensitive to lifting, assume so
     void visit(AstCStmt* nodep) override {}
     void visit(AstCStmtUser* nodep) override {}
+    void visit(AstWait* nodep) override {
+        if (nodep->user1SetOnce()) return;
+        // Do not lift from the condition expression. V3Timing re-evaluates
+        // the condition on every wakeup, so lifted temporaries would only be
+        // assigned once before the wait and the re-evaluations would observe
+        // stale values (e.g. process::await() would never complete).
+        iterateAndNextNull(nodep->stmtsp());
+    }
 
     // VISITORS - expressions
     void visit(AstNodeExpr* nodep) override {
