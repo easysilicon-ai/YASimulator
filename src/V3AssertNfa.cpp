@@ -1327,7 +1327,7 @@ class SvaNfaBuilder final {
         return result;
     }
 
-    // until / until_with (weak forms only) per IEEE 1800-2023 16.12.12.
+    // until / until_with per IEEE 1800-2023 16.12.12.
     // Topology: combinational wait vertex with self-feeding state register.
     //   entry  --link[T]--> waitC
     //   waitR  --link[T]--> waitC                          (back-loop)
@@ -1349,12 +1349,6 @@ class SvaNfaBuilder final {
         if (!isTopLevelStep) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: '" << nodep->verilogKwd()
                                                           << "' in complex property expression");
-            return BuildResult::failWithError();
-        }
-        if (nodep->isStrong()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: s_until"
-                                             << (nodep->isOverlapping() ? "_with" : "")
-                                             << " (in property expression)");
             return BuildResult::failWithError();
         }
         AstNodeExpr* const lhsp = nodep->lhsp();
@@ -1379,6 +1373,11 @@ class SvaNfaBuilder final {
         SvaStateVertex* const waitCp = scopedCreateVertex();
         SvaStateVertex* const waitRp = scopedCreateVertex();
         waitCp->m_isUnbounded = true;
+        // Strong forms additionally require q to occur eventually: if an
+        // attempt is still waiting at end of simulation, fire a liveness
+        // failure (same machinery as strong s_always, IEEE 1800-2023
+        // 16.12.12).  The per-cycle reject condition is unchanged.
+        if (nodep->isStrong()) waitRp->m_strongPending = true;
 
         // Entry and back-loop Links carry no condition; throughout-folding still applies.
         guardedLink(entryVtxp, waitCp, flp);

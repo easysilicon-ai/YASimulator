@@ -1093,6 +1093,24 @@ class ConstraintExprVisitor final : public VNVisitor {
         return newp;
     }
 
+    // editSingle() variant for a single already-detached item
+    AstNodeExpr* editDetachedSingle(FileLine* fl, AstNode* itemsp) {
+        UASSERT_OBJ(!itemsp->nextp(), itemsp, "editDetachedSingle got a list");
+        VL_RESTORER(m_wantSingle);
+        m_wantSingle = true;
+
+        AstBegin* const tempp = new AstBegin{fl, "[EditWrapper]", itemsp, false};
+        VL_DO_DANGLING(iterateAndNextNull(tempp->stmtsp()), itemsp);
+        AstNode* relp = tempp->stmtsp();
+        if (relp) relp->unlinkFrBackWithNext();
+        VL_DO_DANGLING(tempp->deleteTree(), tempp);
+        if (!relp) return nullptr;
+
+        AstNodeExpr* const exprsp = VN_CAST(relp, NodeExpr);
+        UASSERT_OBJ(exprsp, relp, "Single not expression?");
+        return exprsp;
+    }
+
     AstNodeExpr* editSingle(FileLine* fl, AstNode* itemsp) {
         if (!itemsp) return nullptr;
 
@@ -1100,8 +1118,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         m_wantSingle = true;
 
         {
+            // itemsp may be an in-tree list or an already-detached one
             AstBegin* const tempp
-                = new AstBegin{fl, "[EditWrapper]", itemsp->unlinkFrBackWithNext(), false};
+                = new AstBegin{fl, "[EditWrapper]",
+                               itemsp->backp() ? itemsp->unlinkFrBackWithNext() : itemsp, false};
             VL_DO_DANGLING(iterateAndNextNull(tempp->stmtsp()), itemsp);
             itemsp = tempp->stmtsp();
             if (itemsp) itemsp->unlinkFrBackWithNext();
@@ -1642,40 +1662,94 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
     }
-    // Build popcount expansion: (x & 1) + ((x & 2) >> 1) + ...
+    // Build a parallel popcount by repeatedly adding adjacent bit groups.
     // argp is consumed; caller must clone if reusing.
-    AstNodeExpr* buildCountOnesExpansion(FileLine* fl, AstNodeExpr* argp,
-                                         AstNodeExpr* dtypeNodep) {
-        const V3Number numOne{fl, argp->width(), 1};
-        AstNodeExpr* sump = new AstAnd{fl, argp, new AstConst{fl, numOne}};
-        sump->user1(true);
-        for (int i = 1; i < argp->width(); i++) {
-            V3Number numBitMask{fl, argp->width(), 0};
-            numBitMask.setBit(i, 1);
-            AstAnd* const andp
-                = new AstAnd{fl, argp->cloneTreePure(false), new AstConst{fl, numBitMask}};
-            andp->user1(true);
-            AstShiftR* const shiftp
-                = new AstShiftR{fl, andp,
-                                new AstConst{fl, AstConst::WidthedValue{}, argp->width(),
-                                             static_cast<uint32_t>(i)}};
+    AstNodeExpr* buildCountOnesExpansion(FileLine* fl, AstNodeExpr* argp) {
+        const int argWidth = argp->width();
+        AstNodeExpr* valuep = argp;
+        for (int groupWidth = 1; groupWidth < argWidth; groupWidth *= 2) {
+            V3Number mask{fl, argWidth, 0};
+            for (int i = 0; i < argWidth; ++i) {
+                if ((i % (groupWidth * 2)) < groupWidth) mask.setBit(i, 1);
+            }
+            AstNodeExpr* const valueClonep = valuep->cloneTreePure(false);
+            AstNodeExpr* const lowp = new AstAnd{fl, valuep, new AstConst{fl, mask}};
+            lowp->dtypeSetLogicSized(argWidth, VSigning::UNSIGNED);
+            lowp->user1(true);
+            AstNodeExpr* const shiftp
+                = new AstShiftR{fl, valueClonep,
+                                new AstConst{fl, AstConst::WidthedValue{}, argWidth,
+                                             static_cast<uint32_t>(groupWidth)}};
+            shiftp->dtypeSetLogicSized(argWidth, VSigning::UNSIGNED);
             shiftp->user1(true);
-            shiftp->dtypeFrom(dtypeNodep);
-            sump = new AstAdd{fl, sump, shiftp};
-            sump->user1(true);
+            AstNodeExpr* const highp = new AstAnd{fl, shiftp, new AstConst{fl, mask}};
+            highp->dtypeSetLogicSized(argWidth, VSigning::UNSIGNED);
+            highp->user1(true);
+            valuep = new AstAdd{fl, lowp, highp};
+            valuep->dtypeSetLogicSized(argWidth, VSigning::UNSIGNED);
+            valuep->user1(true);
         }
-        return sump;
+        const int countWidth = V3Number::log2b(argWidth) + 1;
+        valuep = adjustWidth(fl, valuep, countWidth, VSigning::UNSIGNED);
+        valuep->user1(true);
+        return valuep;
     }
 
     void visit(AstCountOnes* nodep) override {
+        if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
-        AstNodeExpr* const argp = nodep->lhsp()->unlinkFrBack();
-        AstNodeExpr* sump = buildCountOnesExpansion(fl, argp, nodep);
-        sump = adjustWidth(fl, sump, nodep->width(), nodep->dtypep()->numeric());
-        sump->user1(true);
-        nodep->replaceWith(sump);
+        const int argWidth = nodep->lhsp()->width();
+        AstNodeExpr* argp = nodep->lhsp()->unlinkFrBack();
+        AstNodeExpr* argCondp = nullptr;
+        {
+            VL_RESTORER(m_conditionp);
+            m_conditionp = nullptr;
+            argp = VN_AS(iterateSubtreeReturnEdits(argp), NodeExpr);
+            argCondp = m_conditionp;
+        }
+
+        const auto smtConst = [&](const V3Number& num) {
+            if (num.width() & 3) {
+                return "#b"s + num.displayed(fl, "%"s + std::to_string(num.width()) + "b");
+            }
+            return "#x"s + num.displayed(fl, "%"s + std::to_string(num.width() / 4) + "h");
+        };
+        std::string format;
+        std::string value = "%s";
+        int letCount = 0;
+        for (int groupWidth = 1; groupWidth < argWidth; groupWidth *= 2) {
+            V3Number mask{fl, argWidth, 0};
+            for (int i = 0; i < argWidth; ++i) {
+                if ((i % (groupWidth * 2)) < groupWidth) mask.setBit(i, 1);
+            }
+            const V3Number shift{fl, argWidth, static_cast<uint32_t>(groupWidth)};
+            const std::string nextValue = "__Vcount"s + std::to_string(groupWidth);
+            format += "(let ((" + nextValue + " (bvadd (bvand " + value + " " + smtConst(mask)
+                      + ") (bvand (bvlshr " + value + " " + smtConst(shift) + ") " + smtConst(mask)
+                      + ")))) ";
+            value = nextValue;
+            ++letCount;
+        }
+        const int countWidth = V3Number::log2b(argWidth) + 1;
+        if (countWidth < argWidth) {
+            value = "((_ extract "s + std::to_string(countWidth - 1) + " 0) " + value + ")";
+        }
+        if (nodep->width() > countWidth) {
+            value = "((_ zero_extend "s + std::to_string(nodep->width() - countWidth) + ") "
+                    + value + ")";
+        } else if (nodep->width() < countWidth) {
+            value = "((_ extract "s + std::to_string(nodep->width() - 1) + " 0) " + value + ")";
+        }
+        format += value + std::string(letCount, ')');
+
+        AstNodeExpr* argsp = wrapWithCond(argp, argCondp, argWidth);
+        if (letCount > 0) {
+            AstNodeExpr* const secondArgp = argsp->cloneTreePure(false);
+            argsp = AstNode::addNext(argsp, secondArgp);
+        }
+        AstSFormatF* const newp = new AstSFormatF{fl, format, false, argsp};
+        nodep->replaceWith(newp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
-        iterate(sump);
     }
     void visit(AstRedXor* nodep) override {
         if (editFormat(nodep)) return;
@@ -1811,10 +1885,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             sump = new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), (uint32_t)argWidth};
             VL_DO_DANGLING(argp->deleteTree(), argp);
         } else if (countOnes) {
-            sump = buildCountOnesExpansion(fl, argp, nodep);
+            sump = buildCountOnesExpansion(fl, argp);
         } else if (countZeros) {
             // width - countones(x)
-            AstNodeExpr* const onesCountp = buildCountOnesExpansion(fl, argp, nodep);
+            AstNodeExpr* const onesCountp = buildCountOnesExpansion(fl, argp);
             const V3Number widthVal{nodep, onesCountp->width(), (uint32_t)argWidth};
             sump = new AstSub{fl, new AstConst{fl, widthVal}, onesCountp};
             sump->dtypeFrom(onesCountp);
@@ -2314,9 +2388,150 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Hoisted runtime-conditional disable_soft statements parked in the
         // constraint-items list by the pre-pass; already fully lowered.
     }
+    // True if the branch list contains a soft constraint expression at any
+    // ConstraintIf nesting depth (e.g. a dist bucket pick).  Foreach bodies
+    // are not descended into: their softs are baked into the per-element
+    // SMT string by the m_wantSingle path regardless.
+    static bool branchHasSoft(const AstNode* itemsp) {
+        for (const AstNode* ip = itemsp; ip; ip = ip->nextp()) {
+            if (const AstConstraintExpr* const cep = VN_CAST(ip, ConstraintExpr)) {
+                if (cep->isSoft()) return true;
+            } else if (const AstConstraintIf* const ifp = VN_CAST(ip, ConstraintIf)) {
+                if (branchHasSoft(ifp->thensp()) || branchHasSoft(ifp->elsesp())) return true;
+            }
+        }
+        return false;
+    }
+    // cloneTreePure() drops user marks, so the rand-dependence user1 marks
+    // set by RandomizeMarkVisitor would be lost on clones; copy them onto the
+    // structurally identical clone.  editFormat/editSMT rely on user1 to
+    // choose symbolic vs runtime emission, and a runtime-emitted guard would
+    // be evaluated with the pre-solve values of the rand variables it
+    // references.
+    static AstNodeExpr* cloneTreeMarked(AstNodeExpr* origp) {
+        AstNodeExpr* const clonep = origp->cloneTreePure(false);
+        copyUser1(clonep, origp);
+        return clonep;
+    }
+    static void copyUser1(AstNode* clonep, AstNode* origp) {
+        if (!origp) return;
+        UASSERT_OBJ(clonep, origp, "clone structure mismatch");
+        if (origp->user1()) clonep->user1(origp->user1());
+        copyUser1(clonep->op1p(), origp->op1p());
+        copyUser1(clonep->op2p(), origp->op2p());
+        copyUser1(clonep->op3p(), origp->op3p());
+        copyUser1(clonep->op4p(), origp->op4p());
+        copyUser1(clonep->nextp(), origp->nextp());
+    }
+    // user1 from children for a newly built expression (same rule as
+    // RandomizeMarkVisitor's visit(AstNodeExpr*))
+    static void markFromChildren(AstNodeExpr* nodep) {
+        nodep->user1((nodep->op1p() && nodep->op1p()->user1())
+                     || (nodep->op2p() && nodep->op2p()->user1())
+                     || (nodep->op3p() && nodep->op3p()->user1())
+                     || (nodep->op4p() && nodep->op4p()->user1()));
+    }
+    // Guard conjuncts are ANDed into 1-bit SMT terms.  A wider cond (e.g. the
+    // 32-bit rand_mode gate read that gateFrozenDist() wraps around a dist
+    // bucket chain) would be emitted by editFormat as a wide "#x%x" literal
+    // and break the 1-bit bvand, so normalize to a 1-bit boolean.
+    static AstNodeExpr* guardBool(FileLine* fl, AstNodeExpr* exprp) {
+        if (exprp->width() == 1) return exprp;
+        const V3Number numZero{fl, exprp->width(), 0};
+        AstNeq* const neqp = new AstNeq{fl, exprp, new AstConst{fl, numZero}};
+        neqp->dtypeSetBit();
+        markFromChildren(neqp);
+        return neqp;
+    }
+    // Emit branch items guarded by guardTemplatep (cloned per emission, not
+    // consumed).  itemsp must still be attached to its parent ConstraintIf;
+    // every item is unlinked here, leaving the branch empty.  Soft items
+    // (e.g. dist bucket picks) become individually
+    // guarded soft constraints so the solver's soft-relaxation can drop them
+    // one at a time; hard items collapse into a single guarded expression,
+    // preserving the single-constraint behavior.  Without the split, a soft
+    // pick baked into a hard implication makes the random pre-draw
+    // mandatory, which both defeats relaxation and conflicts with the
+    // pinned array sizes of the second solver pass.
+    void emitGuardedItems(FileLine* fl, AstNode* itemsp, AstNodeExpr* guardTemplatep,
+                          AstNode*& outStmtsp) {
+        AstNode* hardsp = nullptr;
+        for (AstNode *nextip, *ip = itemsp; ip; ip = nextip) {
+            nextip = ip->nextp();
+            if (AstConstraintExpr* const cep = VN_CAST(ip, ConstraintExpr)) {
+                if (!cep->isSoft()) {
+                    ip->unlinkFrBack();
+                    hardsp = AstNode::addNext(hardsp, ip);
+                    continue;
+                }
+                ip->unlinkFrBack();
+                AstNodeExpr* const softExprp = editDetachedSingle(fl, ip);
+                AstLogIf* const lifp
+                    = new AstLogIf{fl, cloneTreeMarked(guardTemplatep), softExprp};
+                lifp->dtypeSetBit();
+                lifp->user1(true);  // Assume result-dependent
+                AstConstraintExpr* const newCep = new AstConstraintExpr{fl, lifp};
+                newCep->isSoft(true);
+                outStmtsp = AstNode::addNext(outStmtsp, newCep);
+            } else if (AstConstraintIf* const ifp = VN_CAST(ip, ConstraintIf)) {
+                ip->unlinkFrBack();
+                AstNodeExpr* const innerCondp = ifp->condp()->unlinkFrBack();
+                if (ifp->thensp()) {
+                    AstLogAnd* const subGuardp
+                        = new AstLogAnd{fl, cloneTreeMarked(guardTemplatep),
+                                        guardBool(fl, cloneTreeMarked(innerCondp))};
+                    markFromChildren(subGuardp);
+                    emitGuardedItems(fl, ifp->thensp(), subGuardp, outStmtsp);
+                    VL_DO_DANGLING(pushDeletep(subGuardp), subGuardp);
+                }
+                if (ifp->elsesp()) {
+                    AstLogNot* const notp
+                        = new AstLogNot{fl, guardBool(fl, cloneTreeMarked(innerCondp))};
+                    markFromChildren(notp);
+                    AstLogAnd* const elseGuardp
+                        = new AstLogAnd{fl, cloneTreeMarked(guardTemplatep), notp};
+                    markFromChildren(elseGuardp);
+                    emitGuardedItems(fl, ifp->elsesp(), elseGuardp, outStmtsp);
+                    VL_DO_DANGLING(pushDeletep(elseGuardp), elseGuardp);
+                }
+                VL_DO_DANGLING(pushDeletep(innerCondp), innerCondp);
+                VL_DO_DANGLING(ip->deleteTree(), ip);
+            } else {
+                ip->unlinkFrBack();
+                hardsp = AstNode::addNext(hardsp, ip);
+            }
+        }
+        if (hardsp) {
+            AstNodeExpr* const hardExprp = editSingle(fl, hardsp);
+            AstLogIf* const lifp = new AstLogIf{fl, cloneTreeMarked(guardTemplatep), hardExprp};
+            lifp->dtypeSetBit();
+            lifp->user1(true);  // Assume result-dependent
+            outStmtsp = AstNode::addNext(outStmtsp, new AstConstraintExpr{fl, lifp});
+        }
+    }
     void visit(AstConstraintIf* nodep) override {
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
+        if (!m_wantSingle && (branchHasSoft(nodep->thensp()) || branchHasSoft(nodep->elsesp()))) {
+            // Branch contains soft items (dist bucket picks): emit each soft
+            // guarded individually so soft-relaxation stays per-item.
+            AstNodeExpr* const condp = guardBool(fl, nodep->condp()->unlinkFrBack());
+            AstNode* newStmtsp = nullptr;
+            if (nodep->thensp()) { emitGuardedItems(fl, nodep->thensp(), condp, newStmtsp); }
+            if (nodep->elsesp()) {
+                AstLogNot* const notCondp = new AstLogNot{fl, cloneTreeMarked(condp)};
+                markFromChildren(notCondp);
+                emitGuardedItems(fl, nodep->elsesp(), notCondp, newStmtsp);
+                VL_DO_DANGLING(pushDeletep(notCondp), notCondp);
+            }
+            VL_DO_DANGLING(pushDeletep(condp), condp);
+            // Spliced-in ConstraintExpr nodes are visited by the enclosing
+            // iterateAndNext, emitting one RANDOMIZER_HARD/SOFT call each
+            if (newStmtsp) nodep->addHereThisAsNext(newStmtsp);
+            nodep->unlinkFrBack();
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
         AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
         AstNodeExpr* const elsep = editSingle(fl, nodep->elsesp());
         if (thenp && elsep) {
