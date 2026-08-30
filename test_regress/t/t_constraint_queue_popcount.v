@@ -22,8 +22,10 @@ endclass
 module t;
   initial begin
     automatic Tx obj = new;
+    automatic int randomize_result;
     repeat (2) begin
-      `checkd(obj.randomize(), 1)
+      randomize_result = obj.randomize();
+      `checkd(randomize_result, 1)
       `checkd(obj.count inside {[1:4]}, 1)
       `checkd(obj.strobes.size(), 32)
       foreach (obj.strobes[i]) begin

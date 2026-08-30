@@ -1927,9 +1927,11 @@ void AstNodeProcedure::dumpJson(std::ostream& str) const {
 void AstAlways::dump(std::ostream& str) const {
     this->AstNodeProcedure::dump(str);
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
+    if (timingInitialArm()) str << " [TIMING_ARM]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
+    dumpJsonBoolFuncIf(str, timingInitialArm);
     dumpJsonGen(str);
 }
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,

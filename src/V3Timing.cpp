@@ -992,6 +992,10 @@ class TimingControlVisitor final : public VNVisitor {
         FileLine* const flp = nodep->fileline();
         AstSenTree* const sentreep = m_activep->sentreep();
         if (sentreep->hasClocked()) {
+            // This event control belongs to the process itself, so it must be armed before
+            // synthetic initialization events are dispatched. Explicit event controls in the
+            // body remain ordinary runtime waits.
+            nodep->timingInitialArm(true);
             AstNode* const bodysp = nodep->stmtsp()->unlinkFrBackWithNext();
             auto* const controlp = new AstEventControl{flp, sentreep->cloneTree(false), bodysp};
             nodep->addStmtsp(controlp);

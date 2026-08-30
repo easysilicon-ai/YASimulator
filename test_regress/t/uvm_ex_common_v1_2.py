@@ -1,5 +1,5 @@
 # DESCRIPTION: Verilator: UVM 1.2 official example regression table/runner
-# pylint: disable=R0913,R0914,R0917
+# pylint: disable=R0913,R0914
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3

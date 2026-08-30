@@ -2274,6 +2274,25 @@ public:
                 }
                 pinp = nextp;
             }
+            // A surviving defparam overrides an inline parameter assignment on this instance.
+            std::set<const AstNode*> defParamTargets;
+            for (AstPin* pinp = cellp->paramsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                if (!pinp->paramPath().empty()) {
+                    defParamTargets.insert(pinp->modVarp()
+                                               ? static_cast<const AstNode*>(pinp->modVarp())
+                                               : pinp->modPTypep());
+                }
+            }
+            for (AstPin* pinp = cellp->paramsp(); pinp;) {
+                AstPin* const nextp = VN_AS(pinp->nextp(), Pin);
+                const AstNode* const targetp = pinp->modVarp()
+                                                   ? static_cast<const AstNode*>(pinp->modVarp())
+                                                   : pinp->modPTypep();
+                if (pinp->paramPath().empty() && defParamTargets.count(targetp)) {
+                    VL_DO_DANGLING(pinp->unlinkFrBack()->deleteTree(), pinp);
+                }
+                pinp = nextp;
+            }
             // Nested generic-iface forwarding (#7454): rewrite VarRef placeholders
             // left by V3LinkDot to concrete IfaceRefDTypes now that the enclosing
             // module has been specialized.

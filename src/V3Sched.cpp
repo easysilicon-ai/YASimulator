@@ -254,8 +254,65 @@ EvalLoop createEvalLoop(
 //============================================================================
 // Collect and classify all logic in the design
 
+enum class InitialRegion : uint8_t { ACTIVE, ARM, REACTIVE };
+
+InitialRegion initialRegion(const AstNode* nodep) {
+    if (const AstAlways* const alwaysp = VN_CAST(nodep, Always)) {
+        if (alwaysp->timingInitialArm()) return InitialRegion::ARM;
+    }
+    if (const AstNodeProcedure* const procp = VN_CAST(nodep, NodeProcedure)) {
+        if (procp->reactive()) return InitialRegion::REACTIVE;
+    }
+    return InitialRegion::ACTIVE;
+}
+
+// V3Active may collect multiple time-zero processes under one AstActive. Split mixed-region
+// lists before classification so pre-arming an implicit always never moves an unrelated initial
+// block ahead of the X-transition snapshot.
+void splitInitialActives(AstNetlist* netlistp) {
+    std::vector<std::pair<AstScope*, AstActive*>> candidates;
+    netlistp->foreach([&](AstScope* scopep) {
+        scopep->foreach([&](AstActive* activep) {
+            if (activep->sentreep()->hasInitial()) candidates.emplace_back(scopep, activep);
+        });
+    });
+
+    for (const auto& pair : candidates) {
+        AstScope* const scopep = pair.first;
+        AstActive* const activep = pair.second;
+        uint8_t regions = 0;
+        for (AstNode* nodep = activep->stmtsp(); nodep; nodep = nodep->nextp()) {
+            regions |= static_cast<uint8_t>(1U << static_cast<uint8_t>(initialRegion(nodep)));
+        }
+        if (!(regions & (regions - 1U))) continue;
+
+        AstActive* activeRegionp = nullptr;
+        AstActive* armRegionp = nullptr;
+        AstActive* reactiveRegionp = nullptr;
+        for (AstNode *nodep = activep->stmtsp(), *nextp; nodep; nodep = nextp) {
+            nextp = nodep->nextp();
+            nodep->unlinkFrBack();
+            AstActive** targetpp = nullptr;
+            switch (initialRegion(nodep)) {
+            case InitialRegion::ACTIVE: targetpp = &activeRegionp; break;
+            case InitialRegion::ARM: targetpp = &armRegionp; break;
+            case InitialRegion::REACTIVE: targetpp = &reactiveRegionp; break;
+            }
+            if (!*targetpp) {
+                *targetpp = new AstActive{activep->fileline(), activep->name(), activep->sentreep()};
+                scopep->addBlocksp(*targetpp);
+            }
+            (*targetpp)->addStmtsp(nodep);
+        }
+        activep->unlinkFrBack();
+        VL_DO_DANGLING(activep->deleteTree(), activep);
+    }
+}
+
 LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
     LogicClasses result;
+
+    splitInitialActives(netlistp);
 
     netlistp->foreach([&](AstScope* scopep) {
         scopep->foreach([&](AstActive* activep) {
@@ -267,7 +324,24 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
             } else if (senTreep->hasInitial()) {
                 UASSERT_OBJ(!senTreep->sensesp()->nextp(), activep,
                             "'initial' logic with additional sensitivities");
-                result.m_initial.emplace_back(scopep, activep);
+                if (const AstAlways* const alwaysp = VN_CAST(activep->stmtsp(), Always)) {
+                    if (alwaysp->timingInitialArm()) {
+                        result.m_initialArm.emplace_back(scopep, activep);
+                    } else if (alwaysp->reactive()) {
+                        result.m_initialReactive.emplace_back(scopep, activep);
+                    } else {
+                        result.m_initial.emplace_back(scopep, activep);
+                    }
+                } else if (const AstNodeProcedure* const procp
+                           = VN_CAST(activep->stmtsp(), NodeProcedure)) {
+                    if (procp->reactive()) {
+                        result.m_initialReactive.emplace_back(scopep, activep);
+                    } else {
+                        result.m_initial.emplace_back(scopep, activep);
+                    }
+                } else {
+                    result.m_initial.emplace_back(scopep, activep);
+                }
             } else if (senTreep->hasFinal()) {
                 UASSERT_OBJ(!senTreep->sensesp()->nextp(), activep,
                             "'final' logic with additional sensitivities");
@@ -396,10 +470,27 @@ AstCFunc* createStatic(AstNetlist* netlistp, const LogicClasses& logicClasses) {
     return funcp;  // Not splitting yet as it is not final
 }
 
+AstCFunc* createInitialArm(AstNetlist* netlistp, const LogicClasses& logicClasses) {
+    AstCFunc* const funcp
+        = util::makeTopFunction(netlistp, "_eval_initial_arm", /* slow: */ true);
+    orderSequentially(funcp, logicClasses.m_initialArm);
+    util::splitCheck(funcp);
+    return funcp;
+}
+
 void createInitial(AstNetlist* netlistp, const LogicClasses& logicClasses) {
     AstCFunc* const funcp = util::makeTopFunction(netlistp, "_eval_initial", /* slow: */ true);
     orderSequentially(funcp, logicClasses.m_initial);
     util::splitCheck(funcp);
+}
+
+AstCFunc* createInitialReactive(AstNetlist* netlistp, const LogicClasses& logicClasses) {
+    if (logicClasses.m_initialReactive.empty()) return nullptr;
+    AstCFunc* const funcp
+        = util::makeTopFunction(netlistp, "_eval_initial_reactive", /* slow: */ true);
+    orderSequentially(funcp, logicClasses.m_initialReactive);
+    util::splitCheck(funcp);
+    return funcp;
 }
 
 AstCFunc* createPostponed(AstNetlist* netlistp, const LogicClasses& logicClasses) {
@@ -677,6 +768,8 @@ void createEval(AstNetlist* netlistp,  //
                 const EvalKit& reactKit,  //
                 AstVarScope* processSchedulerp,  // Active process scheduler, if any
                 AstVarScope* reactiveSchedulerp,  // Program-block Reactive scheduler, if any
+                AstCFunc* initialReactiveFuncp,  // Program initial blocks, if any
+                AstVarScope* initialReactivePendingp,  // One-shot Reactive startup flag
                 AstCFunc* postponedFuncp,  //
                 TimingKit& timingKit  //
 ) {
@@ -881,14 +974,21 @@ void createEval(AstNetlist* netlistp,  //
             }());
     }
 
-    if (!reactKit.empty() || reactiveSchedulerp) {
+    if (!reactKit.empty() || reactiveSchedulerp || initialReactiveFuncp) {
         AstNodeExpr* reactCondp = nullptr;
+        if (initialReactivePendingp) {
+            reactCondp = new AstVarRef{flp, initialReactivePendingp, VAccess::READ};
+        }
         if (reactiveSchedulerp) {
             AstCExpr* const awaitingp = new AstCExpr{flp, AstCExpr::Pure{}};
             awaitingp->add(new AstVarRef{flp, reactiveSchedulerp, VAccess::READ});
             awaitingp->add(".awaiting()");
             awaitingp->dtypeSetBit();
-            reactCondp = awaitingp;
+            if (reactCondp) {
+                reactCondp = new AstLogOr{flp, reactCondp, awaitingp};
+            } else {
+                reactCondp = awaitingp;
+            }
         }
         if (!reactKit.empty()) {
             AstNodeExpr* const triggerp = trigKit.newAnySetCall(reactKit.m_vscp);
@@ -905,13 +1005,21 @@ void createEval(AstNetlist* netlistp,  //
             nullptr,
             // Work statements
             [&]() {
-                // Resume program-block processes before other Reactive region work.
                 AstNodeStmt* workp = nullptr;
+                // Program initial blocks are one-shot Reactive events at time zero.
+                if (initialReactiveFuncp) {
+                    AstIf* const ifp = new AstIf{
+                        flp, new AstVarRef{flp, initialReactivePendingp, VAccess::READ}};
+                    ifp->addThensp(util::setVar(initialReactivePendingp, 0));
+                    ifp->addThensp(util::callVoidFunc(initialReactiveFuncp));
+                    workp = ifp;
+                }
+                // Resume program-block processes before other Reactive region work.
                 if (reactiveSchedulerp) {
                     AstCStmt* const resumep = new AstCStmt{flp};
                     resumep->add(new AstVarRef{flp, reactiveSchedulerp, VAccess::READWRITE});
                     resumep->add(".resume();");
-                    workp = resumep;
+                    workp = AstNode::addNextNull(workp, resumep);
                 }
                 // Invoke the 'react' function
                 if (reactKit.m_funcp) {
@@ -1009,7 +1117,9 @@ void schedule(AstNetlist* netlistp) {
     if (v3Global.opt.stats()) {
         V3Stats::statsStage("sched-gather");
         addSizeStat("size of class: static", logicClasses.m_static);
+        addSizeStat("size of class: initial arm", logicClasses.m_initialArm);
         addSizeStat("size of class: initial", logicClasses.m_initial);
+        addSizeStat("size of class: initial Reactive", logicClasses.m_initialReactive);
         addSizeStat("size of class: final", logicClasses.m_final);
     }
 
@@ -1017,7 +1127,9 @@ void schedule(AstNetlist* netlistp) {
     AstCFunc* const staticp = createStatic(netlistp, logicClasses);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-static");
 
+    AstCFunc* const initialArmp = createInitialArm(netlistp, logicClasses);
     createInitial(netlistp, logicClasses);
+    AstCFunc* const initialReactivep = createInitialReactive(netlistp, logicClasses);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-initial");
 
     createFinal(netlistp, logicClasses);
@@ -1037,6 +1149,12 @@ void schedule(AstNetlist* netlistp) {
     // for edge/change detection in sensitivity expressions, which this keeps track of.
     AstTopScope* const topScopep = netlistp->topScopep();
     AstScope* const scopeTopp = topScopep->scopep();
+    AstVarScope* initialReactivePendingp = nullptr;
+    if (initialReactivep) {
+        initialReactivePendingp = scopeTopp->createTemp("__VinitialReactivePending", 1);
+        initialReactivePendingp->varp()->isInternal(true);
+        staticp->addStmtsp(util::setVar(initialReactivePendingp, 1));
+    }
     SenExprBuilder senExprBuilder{scopeTopp};
 
     // Step 4: Create 'settle' region that restores the combinational invariant
@@ -1222,14 +1340,20 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 14: Bolt it all together to create the '_eval' function
     createEval(netlistp, icoLoopp, trigKit, actKit, nbaKit, obsKit, reactKit,
-               netlistp->processSchedulerp(), netlistp->reactiveSchedulerp(), postponedFuncp,
-               timingKit);
+               netlistp->processSchedulerp(), netlistp->reactiveSchedulerp(), initialReactivep,
+               initialReactivePendingp, postponedFuncp, timingKit);
     netlistp->processSchedulerp(nullptr);  // References are now embedded in generated eval logic
     netlistp->reactiveSchedulerp(nullptr);  // References are now embedded in generated eval logic
 
     // Step 15: Add neccessary evaluation before awaits
     if (AstCCall* const readyp = timingKit.createReady(netlistp)) {
-        staticp->addStmtsp(readyp->makeStmt());
+        // Static always processes have now registered their implicit event controls. Deliver only
+        // the user-visible X transition snapshot here; the broader initialization trigger vector
+        // is an internal scheduling aid and remains preserved in the accumulator for V3Order.
+        if (AstNodeStmt* const timingInitialsp = trigKit.timingInitialsp()) {
+            initialArmp->addStmtsp(timingInitialsp);
+            initialArmp->addStmtsp(readyp->makeStmt());
+        }
         beforeTrigVisitor(netlistp, senExprBuilder, trigKit);
     } else {
         // beforeTrigVisitor clears Sentree pointers in AstCAwaits (as these sentrees will get

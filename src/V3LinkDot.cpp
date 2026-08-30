@@ -2439,6 +2439,35 @@ class LinkDotParamVisitor final : public VNVisitor {
     LinkDotState* const m_statep;  // State to pass between visitors, including symbol table
     AstNodeModule* m_modp = nullptr;  // Current module
 
+    string extractDefParamPath(AstNode* nodep, VSymEnt* lookupSymp, bool& unsupported) {
+        if (const AstParseRef* const refp = VN_CAST(nodep, ParseRef)) {
+            return refp->name();
+        } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            return refp->name();
+        } else if (AstDot* const dotp = VN_CAST(nodep, Dot)) {
+            const string lhs = extractDefParamPath(dotp->lhsp(), lookupSymp, unsupported);
+            const string rhs = extractDefParamPath(dotp->rhsp(), lookupSymp, unsupported);
+            return VString::dot(lhs, ".", rhs);
+        } else if (AstSelBit* const selp = VN_CAST(nodep, SelBit)) {
+            const string from = extractDefParamPath(selp->fromp(), lookupSymp, unsupported);
+            if (const AstConst* const constp = VN_CAST(selp->bitp(), Const)) {
+                return from + "__BRA__" + AstNode::encodeNumber(constp->toSInt()) + "__KET__";
+            }
+            const AstVar* varp = nullptr;
+            if (const AstParseRef* const refp = VN_CAST(selp->bitp(), ParseRef)) {
+                const VSymEnt* const foundp = lookupSymp->findIdFallback(refp->name());
+                varp = foundp ? VN_CAST(foundp->nodep(), Var) : nullptr;
+            } else if (const AstVarRef* const refp = VN_CAST(selp->bitp(), VarRef)) {
+                varp = refp->varp();
+            }
+            if (varp && varp->isGenVar()) {
+                return from + "__BRA__?" + AstNode::encodeName(varp->name()) + "?__KET__";
+            }
+        }
+        unsupported = true;
+        return "";
+    }
+
     void pinImplicitExprRecurse(AstNode* nodep) {
         // Under a pin, Check interconnect expression for a pin reference or a concat.
         // Create implicit variable as needed
@@ -2496,9 +2525,14 @@ class LinkDotParamVisitor final : public VNVisitor {
                                     << nodep->warnMore()
                                     << "... Suggest use instantiation with #(."
                                     << nodep->prettyName() << "(...etc...))");
-        bool hasPartSelect = false;
-        const string path = extractDottedPath(nodep->pathp(), hasPartSelect);
-        UASSERT_OBJ(!hasPartSelect && !path.empty(), nodep, "Unexpected defparam path shape");
+        bool unsupported = false;
+        VSymEnt* const lookupSymp = m_statep->getNodeSym(nodep);
+        const string path = extractDefParamPath(nodep->pathp(), lookupSymp, unsupported);
+        if (unsupported || path.empty()) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: defparam with arrayed instance");
+            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+            return;
+        }
         string baddot;
         VSymEnt* okSymp = nullptr;
         VSymEnt* const foundp = m_statep->findDotted(
@@ -2515,7 +2549,7 @@ class LinkDotParamVisitor final : public VNVisitor {
                                             -1,  // Pin# not relevant
                                             nodep->name(), exprp};
             pinp->param(true);
-            pinp->paramPath(path);
+            pinp->paramPath(AstNode::prettyName(path));
             cellp->addParamsp(pinp);
         }
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
@@ -3174,6 +3208,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         = true;  // Replace VarScope with an alias. Used in the handling of AstAlias
     bool m_isParam = false;  // Specifies whether currently visiting param variable
     bool m_resolvingTypedef = false;  // Currently traversing a Typedef tree
+    bool m_inCovergroupItem = false;  // Resolving an expression from a covergroup declaration
 
     struct DotStates final {
         DotPosition m_dotPos;  // Scope part of dotted resolution
@@ -3415,9 +3450,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 m_usedDefParamPins[refp].emplace(nodep->paramPath(), nodep);
             return;
         } else {
-            AstNode* const origp = pair.first->second;
-            if (nodep->paramPath().empty() || VN_AS(origp, Pin)->paramPath().empty()) {
+            AstPin* const origp = pair.first->second;
+            if (nodep->paramPath().empty() && origp->paramPath().empty()) {
                 duplicatePinError(nodep, origp, whatp);
+                return;
+            }
+            // A defparam takes precedence over a module instance parameter assignment.
+            // Keep both until V3Param knows which generated instance the defparam targets.
+            if (nodep->paramPath().empty() != origp->paramPath().empty()) {
+                if (!nodep->paramPath().empty()) {
+                    m_usedDefParamPins[refp].emplace(nodep->paramPath(), nodep);
+                } else {
+                    pair.first->second = nodep;
+                }
                 return;
             }
         }
@@ -3622,6 +3667,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
             lookp = lookp->fallbackp();
         }
         return shadowEntp;
+    }
+
+    // Return the lexical scope in which the current covergroup was declared.  LinkParse lowers a
+    // covergroup into a class and moves its coverage items into the generated constructor.  The
+    // constructor and class symbol tables therefore sit between those expressions and their
+    // original lexical scope.
+    VSymEnt* covergroupLexicalSymp() const {
+        if (!m_inCovergroupItem) return nullptr;
+        for (VSymEnt* symp = m_curSymp; symp; symp = symp->fallbackp()) {
+            const AstClass* const classp = VN_CAST(symp->nodep(), Class);
+            if (classp && classp->isCovergroup()) return symp->fallbackp();
+        }
+        return nullptr;
     }
 
     void symIterateChildren(AstNode* nodep, VSymEnt* symp) {
@@ -4372,6 +4430,25 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else {
                 foundp = m_ds.m_dotSymp->findIdFlat(nodep->name());
             }
+            // Coverpoint/cross expressions retain the lexical visibility of the covergroup
+            // declaration.  Boilerplate methods such as start(), stop(), and sample() are added
+            // only by the lowering into a class; they must not shadow an identically named
+            // variable in the declaration's enclosing scope.  Real covergroup members (including
+            // constructor and sample arguments) continue to use the normal lookup result.
+            if (first && foundp && VN_IS(foundp->nodep(), NodeFTask)) {
+                if (VSymEnt* const lexicalSymp = covergroupLexicalSymp()) {
+                    VSymEnt* covergroupSymp = m_curSymp;
+                    while (covergroupSymp && covergroupSymp->fallbackp() != lexicalSymp) {
+                        covergroupSymp = covergroupSymp->fallbackp();
+                    }
+                    if (covergroupSymp && foundp->parentp() == covergroupSymp) {
+                        if (VSymEnt* const lexicalFoundp
+                            = lexicalSymp->findIdFallback(nodep->name())) {
+                            foundp = lexicalFoundp;
+                        }
+                    }
+                }
+            }
             if (!foundp && m_ds.m_dotp && VN_IS(m_ds.m_dotp->lhsp(), ParseRef)
                 && m_ds.m_dotp->lhsp()->name() == "this") {
                 const AstClass* const classp = VN_CAST(m_ds.m_dotSymp->nodep(), Class);
@@ -4886,6 +4963,18 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_ds.m_dotSymp = m_statep->getNodeSym(nodep->classOrPackageSkipp());
             UINFO(9, indent() << "set sym " << m_ds.ascii());
         }
+    }
+    void visit(AstCoverpoint* nodep) override {
+        LINKDOT_VISIT_START();
+        VL_RESTORER(m_inCovergroupItem);
+        m_inCovergroupItem = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstCoverCross* nodep) override {
+        LINKDOT_VISIT_START();
+        VL_RESTORER(m_inCovergroupItem);
+        m_inCovergroupItem = true;
+        iterateChildren(nodep);
     }
     void visit(AstConstraint* nodep) override {
         LINKDOT_VISIT_START();

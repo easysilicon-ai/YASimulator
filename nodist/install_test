@@ -94,10 +94,10 @@ def cleanenv() -> None:
 
 
 def get_cpu_count() -> int:
-    try:
-        return len(os.sched_getaffinity(0))
-    except AttributeError:
-        return multiprocessing.cpu_count()
+    sched_getaffinity = getattr(os, 'sched_getaffinity', None)
+    if sched_getaffinity is not None:
+        return len(sched_getaffinity(0))
+    return multiprocessing.cpu_count()
 
 
 def calc_jobs() -> int:

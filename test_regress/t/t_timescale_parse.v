@@ -47,7 +47,7 @@ endmodule
 `testmod(sm13)
 `timescale 10fs/1 fs
 `testmod(sm14)
-`timescale 1 fs / 1 fs  // Comment
+`timescale 1 fs / 1 fs;  // Trailing semicolon extension
 `testmod(sm15)
 
 

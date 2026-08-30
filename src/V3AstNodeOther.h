@@ -3096,6 +3096,7 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     const VAlwaysKwd m_keyword;
+    bool m_timingInitialArm = false;  // Starts only to arm its implicit event control at time 0
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep, AstNode* stmtsp = nullptr)
@@ -3108,7 +3109,12 @@ public:
     //
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        return timingInitialArm() == VN_DBG_AS(samep, Always)->timingInitialArm();
+    }
     VAlwaysKwd keyword() const { return m_keyword; }
+    bool timingInitialArm() const { return m_timingInitialArm; }
+    void timingInitialArm(bool flag) { m_timingInitialArm = flag; }
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
     // Like always but Observed scheduling region

@@ -82,10 +82,10 @@ public:
     bool set(const std::string& idx, const std::string& val) const;
     virtual void emitGetValue(std::ostream& s) const;
     virtual void emitExtract(std::ostream& s, int i) const;
+    virtual void emitElementSelect(std::ostream& s, int index) const;
     virtual void emitType(std::ostream& s) const;
     // Emit the current runtime value as an SMT bit-vector literal (#b...).
-    // Used by randomize(null) to pin a var to its existing value.
-    virtual void emitConcreteValue(std::ostream& s) const;
+    virtual void emitConcreteValue(std::ostream& s, int index = 0) const;
     virtual int totalWidth() const;
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
@@ -180,6 +180,15 @@ public:
             }
         }
     }
+    void emitElementSelect(std::ostream& s, int index) const override {
+        const std::string indexedName = name() + std::to_string(index);
+        const auto it = m_arrVarsRefp->find(indexedName);
+        if (VL_LIKELY(it != m_arrVarsRefp->end())) {
+            emitSelect(s, it->second->m_indices, it->second->m_idxWidths);
+        } else {
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "indexedName not found in m_arr_vars");
+        }
+    }
     void emitType(std::ostream& s) const override {
         const std::string indexed_name = name() + std::to_string(0);
         const auto it = m_arrVarsRefp->find(indexed_name);
@@ -253,6 +262,18 @@ class VlRandomizer VL_NOT_FINAL {
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
+    std::map<std::string, std::vector<std::string>>
+        m_flatArrayElements;  // Enumerable array name -> scalar SMT names
+    std::map<std::string, std::pair<const VlRandomVar*, int>>
+        m_flatVars;  // Scalar SMT name -> array variable and flattened element index
+    std::map<std::string, std::string>
+        m_flatSelects;  // Concrete array select expression -> scalar SMT name
+    std::map<std::string, std::pair<std::string, std::string>>
+        m_scalarMasks;  // Scalar name -> (raw SMT name, random XOR mask)
+    std::map<std::string, size_t> m_diversityElement;  // Next array element to diversify
+    std::map<std::string, std::vector<std::string>>
+        m_diversityValues;  // Values used to reject an unchanged diversity model
+    size_t m_diversityVarCursor = 0;  // Rotates focused diversity across variables
     bool m_checkOnly = false;  // Set for randomize(null)
 
     // PRIVATE METHODS
@@ -261,12 +282,12 @@ class VlRandomizer VL_NOT_FINAL {
                           const std::vector<std::string>& varNames);
     void randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
                           const std::vector<const VlRandomVar*>& vars);
+    void emitDifferentConstraint(std::ostream& os, const VlRandomVar& var, int element) const;
     bool parseSolution(std::iostream& os);
     bool checkSat(std::iostream& os);
+    void selectSoftRange(std::iostream& os, std::vector<bool>& selected, size_t begin, size_t end);
     // Assert the maximal compatible soft-constraint set onto the open session.
     void relaxSoftConstraints(std::iostream& os);
-    // Indices of the "a<N>" literals named by (get-unsat-assumptions).
-    std::vector<int> readUnsatAssumptions(std::iostream& os);
     void reportUnsatSetup(std::iostream& os, const std::vector<std::string>& uniqueExprs);
     void reportUnsatCore(std::iostream& os);
     void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
@@ -275,12 +296,20 @@ class VlRandomizer VL_NOT_FINAL {
     bool nextRandomize(VlRNG& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string> buildUniqueExprs() const;
+    void prepareFlatArrays(const std::vector<std::string>& extras);
+    void prepareScalarMasks(VlRNG& rngr);
+    void captureDiversityValues();
+    bool hasArrayVars() const;
+    std::string rewriteConstraint(const std::string& constraint) const;
+    const char* solverLogic() const;
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
+    void emitGetValues(std::ostream& os, const VlRandomVar& var) const;
+    void emitRandomExtract(std::ostream& os, const VlRandomVar& var, int bit) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
     bool nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueExprs);
     void solveDiversity(VlRNG& rngr, std::iostream& os);
-    void solveDiversityPins(VlRNG& rngr, std::iostream& os);
+    void solveDiversityScalar(VlRNG& rngr, std::iostream& os);
     void solveDiversityXor(VlRNG& rngr, std::iostream& os);
     // Layers of solve...before variables in dependency order
     bool buildSolveLayers(std::vector<std::vector<std::string>>& layersr);

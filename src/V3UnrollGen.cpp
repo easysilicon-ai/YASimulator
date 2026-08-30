@@ -47,6 +47,17 @@ class UnrollGenVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(refp), refp);
             }
         });
+        const string marker = "[?" + AstNode::encodeName(m_forVarp->name()) + "?]";
+        const string replacement
+            = "[" + AstNode::encodeNumber(VN_AS(varValuep, Const)->toSInt()) + "]";
+        bodyp->foreachAndNext([&](AstPin* pinp) {
+            string path = pinp->paramPath();
+            for (size_t pos = 0; (pos = path.find(marker, pos)) != string::npos;) {
+                path.replace(pos, marker.size(), replacement);
+                pos += replacement.size();
+            }
+            pinp->paramPath(path);
+        });
     }
 
     bool cantUnroll(AstNode* nodep, const char* reason) const {

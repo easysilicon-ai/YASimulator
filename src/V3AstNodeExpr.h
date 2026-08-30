@@ -340,8 +340,7 @@ public:
     // METHODS
     // Set out to evaluation of a AstConst'ed
     virtual void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs,
-                               const V3Number& ths, const V3Number& fhs)
-        = 0;
+                               const V3Number& ths, const V3Number& fhs) = 0;
     virtual bool cleanLhs() const = 0;  // True if LHS must have extra upper bits zero
     virtual bool cleanRhs() const = 0;  // True if RHS must have extra upper bits zero
     virtual bool cleanThs() const = 0;  // True if THS must have extra upper bits zero
@@ -392,8 +391,7 @@ public:
     void dumpJson(std::ostream& str) const override;
     // Set out to evaluation of a AstConst'ed
     virtual void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs,
-                               const V3Number& ths)
-        = 0;
+                               const V3Number& ths) = 0;
     virtual bool cleanLhs() const = 0;  // True if LHS must have extra upper bits zero
     virtual bool cleanRhs() const = 0;  // True if RHS must have extra upper bits zero
     virtual bool cleanThs() const = 0;  // True if THS must have extra upper bits zero
@@ -1328,7 +1326,16 @@ public:
     }
     ASTGEN_MEMBERS_AstCvtUnpackedToQueue;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
-    string emitC() override { return "VL_CVT_UNPACK_TO_Q(%P, %li)"; }
+    string emitC() override {
+        size_t dimensions = 0;
+        const AstNodeDType* dtypep = this->dtypep()->skipRefp();
+        while (const AstDynArrayDType* const arrayp = VN_CAST(dtypep, DynArrayDType)) {
+            ++dimensions;
+            dtypep = arrayp->subDTypep()->skipRefp();
+        }
+        UASSERT_OBJ(dimensions > 0, this, "Unpacked-to-queue conversion without dynamic array");
+        return "VL_CVT_UNPACK_TO_Q_N<" + cvtToStr(dimensions) + ">(%li)";
+    }
     bool cleanOut() const override { return true; }
 };
 class AstDist final : public AstNodeExpr {
