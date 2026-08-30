@@ -23,27 +23,23 @@
 
 #include "verilated_random.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <streambuf>
 
-// Diversity (scalar rand vars): tie each free bit to a random target via a
-//   boolean assumption literal, then force the bits with (check-sat-assuming).
-//   If UNSAT, (get-unsat-assumptions) names the literals clashing with the
-//   feasible hard+soft base; drop one per round and recheck until SAT, which
-//   keeps the maximal set of bits compatible with the constraints. Only these
-//   private literals are assumed (never user constraints), and assumptions are
-//   ephemeral, so hard/soft/randc semantics are untouched and rounds need no
-//   push/pop or re-asserting. The surviving assumptions steer each free bit
-//   from the random target, spreading a wide range uniformly (fixing the
-//   boundary bias under `value < (1<<N)`, issue #7563) while keeping run-to-run
-//   diversity on tightly coupled bits. Array/queue rand vars skip pinning
-//   (per-element ranges aren't power-of-2 boundaries) and use the XOR rounds.
+// Diversity: scalar rand vars use a random XOR coordinate transform in the
+// primary solve, followed by at most two focused hash attempts. This avoids a
+// solver call per conflicting bit while still changing correlated variables.
+// Array and queue variables use a small, bounded set of focused XOR rounds.
 #define _VL_SOLVER_HASH_LEN 1
-#define _VL_SOLVER_HASH_LEN_TOTAL 4
+static constexpr int VL_SOLVER_ARRAY_DIVERSITY_ROUNDS = 4;
+static constexpr int VL_SOLVER_MAX_HASH_TERMS = 8;
+static constexpr int VL_SOLVER_SCALAR_HASH_BITS = 8;
 
 // clang-format off
 #if defined(__unix__) || defined(__unix) || (defined(__APPLE__) && defined(__MACH__))
@@ -344,13 +340,15 @@ void VlRandomVar::emitGetValue(std::ostream& s) const { s << ' ' << m_name; }
 void VlRandomVar::emitExtract(std::ostream& s, int i) const {
     s << " ((_ extract " << i << ' ' << i << ") " << m_name << ')';
 }
+void VlRandomVar::emitElementSelect(std::ostream&, int) const {
+    VL_FATAL_MT(__FILE__, __LINE__, "randomize", "emitElementSelect called on scalar variable");
+}
 void VlRandomVar::emitType(std::ostream& s) const { s << "(_ BitVec " << width() << ')'; }
-// Serialize the current runtime value as an SMT-LIB binary literal. Used by
-// randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
-// rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
+// Serialize the current runtime value as an SMT-LIB binary literal. Binary
+// (#b) rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
+void VlRandomVar::emitConcreteValue(std::ostream& s, int index) const {
     const int w = width();
-    const void* const dp = datap(0);
+    const void* const dp = datap(index);
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -440,22 +438,25 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
     // its fan-in.  Bounding that fan-in prevents wide constrained arrays from
     // turning a diversity-only hash into the dominant SAT problem (notably
     // when every array element also has a population-count constraint).
-    static constexpr int MAX_HASH_TERMS = 8;
     const IData hash = VL_RANDOM_RNG_I(rngr) & ((1 << bits) - 1);
     int varBits = 0;
     for (const VlRandomVar* const varp : vars) varBits += varp->totalWidth();
+    if (varBits == 0) {
+        os << "true";
+        return;
+    }
     os << "(= #b";
     for (int i = bits - 1; i >= 0; i--) os << (VL_BITISSET_I(hash, i) ? '1' : '0');
     if (bits > 1) os << " (concat";
     for (int i = 0; i < bits; ++i) {
         IData varBitsLeft = varBits;
-        IData varBitsWant = std::min<IData>((varBits + 1) / 2, MAX_HASH_TERMS);
+        IData varBitsWant = std::min<IData>((varBits + 1) / 2, VL_SOLVER_MAX_HASH_TERMS);
         if (varBits > 2) os << " (bvxor";
         for (const VlRandomVar* const varp : vars) {
             for (int j = 0; j < varp->totalWidth(); j++, varBitsLeft--) {
                 const bool doEmit = (VL_RANDOM_RNG_I(rngr) % varBitsLeft) < varBitsWant;
                 if (doEmit) {
-                    varp->emitExtract(os, j);
+                    emitRandomExtract(os, *varp, j);
                     if (--varBitsWant == 0) break;
                 }
             }
@@ -465,6 +466,24 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
     }
     if (bits > 1) os << ')';
     os << ')';
+}
+
+void VlRandomizer::emitDifferentConstraint(std::ostream& os, const VlRandomVar& var,
+                                           int element) const {
+    os << "(not (= ";
+    const auto flatIt = m_flatArrayElements.find(var.name());
+    if (var.dimension() == 0) {
+        os << var.name();
+    } else if (flatIt != m_flatArrayElements.end()) {
+        assert(element >= 0 && static_cast<size_t>(element) < flatIt->second.size());
+        os << flatIt->second[static_cast<size_t>(element)];
+    } else {
+        var.emitElementSelect(os, element);
+    }
+    const auto diversityIt = m_diversityValues.find(var.name());
+    assert(diversityIt != m_diversityValues.end());
+    assert(element >= 0 && static_cast<size_t>(element) < diversityIt->second.size());
+    os << ' ' << diversityIt->second[static_cast<size_t>(element)] << "))";
 }
 
 size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) const {
@@ -516,6 +535,9 @@ bool VlRandomizer::nextRandomize(VlRNG& rngr, bool checkOnly) {
     if (checkOnly && m_vars.empty()) return true;  // No rand members: trivially SAT
     m_checkOnly = checkOnly;
     const std::vector<std::string> uniqueExprs = buildUniqueExprs();
+    prepareFlatArrays(uniqueExprs);
+    prepareScalarMasks(rngr);
+    captureDiversityValues();
 
     // Randc exclusion-based cycling: exclude previously used values per randc var.
     // When solver returns unsat (all values exhausted), clear history for new cycle.
@@ -561,6 +583,179 @@ std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
     return exprs;
 }
 
+static void replaceAll(std::string& text, const std::string& from, const std::string& to) {
+    size_t pos = 0;
+    while ((pos = text.find(from, pos)) != std::string::npos) {
+        text.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+
+static bool containsIdentifier(const std::string& text, const std::string& identifier) {
+    const auto isIdentifierChar = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+    };
+    size_t pos = 0;
+    while ((pos = text.find(identifier, pos)) != std::string::npos) {
+        const bool leftBoundary = pos == 0 || !isIdentifierChar(text[pos - 1]);
+        const size_t end = pos + identifier.size();
+        const bool rightBoundary = end == text.size() || !isIdentifierChar(text[end]);
+        if (leftBoundary && rightBoundary) return true;
+        pos = end;
+    }
+    return false;
+}
+
+void VlRandomizer::prepareFlatArrays(const std::vector<std::string>& extras) {
+    m_flatArrayElements.clear();
+    m_flatSelects.clear();
+    m_flatVars.clear();
+
+    // A finite array needs the SMT Array theory only if a constraint observes
+    // it through something other than an enumerated constant-index select.
+    // Replace every such select with an independent bit-vector variable when
+    // all occurrences are covered.  A symbolic index or whole-array use leaves
+    // the array unchanged and keeps the conservative QF_ABV encoding.
+    const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+    int nextFlatId = 0;
+    for (const auto& varEntry : m_vars) {
+        const VlRandomVar& var = *varEntry.second;
+        if (var.dimension() == 0) continue;
+        var.setArrayInfo(arrVarsp);
+        const int count = var.countMatchingElements(m_arr_vars, var.name());
+        if (count == 0) continue;
+
+        std::map<std::string, std::string> candidates;
+        std::vector<std::string> elementNames;
+        for (int index = 0; index < count; ++index) {
+            std::ostringstream select;
+            var.emitElementSelect(select, index);
+            std::string flatName;
+            do {
+                flatName = "__Vflat"s + std::to_string(nextFlatId++);
+            } while (m_vars.count(flatName) || m_flatVars.count(flatName));
+            candidates.emplace(select.str(), flatName);
+            elementNames.push_back(flatName);
+        }
+
+        const auto canRewrite = [&](const std::string& original) {
+            std::string rewritten = original;
+            for (const auto& replacement : candidates) {
+                replaceAll(rewritten, replacement.first, replacement.second);
+            }
+            return !containsIdentifier(rewritten, var.name());
+        };
+        bool flatten = true;
+        for (const std::string& constraint : m_constraints) {
+            if (!canRewrite(constraint)) {
+                flatten = false;
+                break;
+            }
+        }
+        if (flatten) {
+            for (const std::string& constraint : m_softConstraints) {
+                if (!canRewrite(constraint)) {
+                    flatten = false;
+                    break;
+                }
+            }
+        }
+        if (flatten) {
+            for (const std::string& constraint : extras) {
+                if (!canRewrite(constraint)) {
+                    flatten = false;
+                    break;
+                }
+            }
+        }
+        if (!flatten) continue;
+
+        m_flatArrayElements.emplace(var.name(), elementNames);
+        m_flatSelects.insert(candidates.begin(), candidates.end());
+        for (int index = 0; index < count; ++index) {
+            m_flatVars.emplace(elementNames[index], std::make_pair(&var, index));
+        }
+    }
+}
+
+static bool isSyntheticSizeVar(const std::string& name) {
+    static constexpr const char* const suffix = "_size";
+    static constexpr size_t suffixLen = 5;
+    if (name.size() < suffixLen || name.compare(name.size() - suffixLen, suffixLen, suffix)) {
+        return false;
+    }
+    return name.compare(0, 3, "__V") == 0 || name.find(".__V") != std::string::npos;
+}
+
+void VlRandomizer::prepareScalarMasks(VlRNG& rngr) {
+    m_scalarMasks.clear();
+    if (m_checkOnly) return;
+
+    // Rename each scalar through a random XOR bijection.  Solver-preferred raw
+    // values such as zero and all-ones then map to well-distributed runtime
+    // values without changing the solution set or adding solver queries.  For
+    // scalar-only problems this also replaces the iterative assumption-pin
+    // search, whose cost scales with the number of constrained bits that need
+    // to be dropped before a legal value remains.
+    int rawIndex = 0;
+    const auto addMask = [&](const std::string& name, int width) {
+        std::string rawName;
+        do {
+            rawName = "__Vraw"s + std::to_string(rawIndex++);
+        } while (m_vars.count(rawName) || m_flatVars.count(rawName));
+
+        std::string mask = "#b";
+        mask.reserve(static_cast<size_t>(width) + 2);
+        for (int bit = 0; bit < width; ++bit) { mask += (VL_RANDOM_RNG_I(rngr) & 1) ? '1' : '0'; }
+        m_scalarMasks.emplace(name, std::make_pair(std::move(rawName), std::move(mask)));
+    };
+    for (const auto& var : m_vars) {
+        if (var.second->dimension() > 0) continue;
+        // Synthetic dynamic-container sizes have allocation consequences and use the
+        // bounded pin path below, which preserves its deliberate change-from-current bias.
+        if (isSyntheticSizeVar(var.first)) continue;
+        addMask(var.first, var.second->width());
+    }
+}
+
+void VlRandomizer::captureDiversityValues() {
+    m_diversityValues.clear();
+    for (const auto& varEntry : m_vars) {
+        const VlRandomVar& var = *varEntry.second;
+        const int elements = var.dimension() == 0 ? 1 : var.totalWidth() / var.width();
+        std::vector<std::string>& values = m_diversityValues[var.name()];
+        values.reserve(elements);
+        for (int element = 0; element < elements; ++element) {
+            std::ostringstream value;
+            var.emitConcreteValue(value, element);
+            values.push_back(value.str());
+        }
+    }
+}
+
+bool VlRandomizer::hasArrayVars() const {
+    for (const auto& var : m_vars) {
+        if (var.second->dimension() > 0) return true;
+    }
+    return false;
+}
+
+std::string VlRandomizer::rewriteConstraint(const std::string& constraint) const {
+    std::string rewritten = constraint;
+    for (const auto& replacement : m_flatSelects) {
+        // Keep token boundaries when adjacent selects become scalar identifiers.
+        replaceAll(rewritten, replacement.first, " "s + replacement.second + " ");
+    }
+    return rewritten;
+}
+
+const char* VlRandomizer::solverLogic() const {
+    for (const auto& var : m_vars) {
+        if (var.second->dimension() > 0 && !m_flatArrayElements.count(var.first)) return "QF_ABV";
+    }
+    return "QF_BV";
+}
+
 void VlRandomizer::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbv ((b Bool)) (_ BitVec 1) (ite b #b1 #b0))\n";
     os << "(define-fun __Vbool ((v (_ BitVec 1))) Bool (= #b1 v))\n";
@@ -571,6 +766,23 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         if (var.second->dimension() > 0) {
             auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
             var.second->setArrayInfo(arrVarsp);
+        }
+        const auto flatIt = m_flatArrayElements.find(var.first);
+        if (flatIt != m_flatArrayElements.end()) {
+            for (const std::string& flatName : flatIt->second) {
+                os << "(declare-fun " << flatName << " () (_ BitVec " << var.second->width()
+                   << "))\n";
+            }
+            continue;
+        }
+        const auto maskIt = m_scalarMasks.find(var.first);
+        if (maskIt != m_scalarMasks.end()) {
+            os << "(declare-fun " << maskIt->second.first << " () ";
+            var.second->emitType(os);
+            os << ")\n(define-fun " << var.first << " () ";
+            var.second->emitType(os);
+            os << " (bvxor " << maskIt->second.first << ' ' << maskIt->second.second << "))\n";
+            continue;
         }
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
@@ -585,21 +797,50 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
     }
 }
 
+void VlRandomizer::emitGetValues(std::ostream& os, const VlRandomVar& var) const {
+    const auto flatIt = m_flatArrayElements.find(var.name());
+    if (flatIt == m_flatArrayElements.end()) {
+        var.emitGetValue(os);
+        return;
+    }
+    for (const std::string& flatName : flatIt->second) os << ' ' << flatName;
+}
+
+void VlRandomizer::emitRandomExtract(std::ostream& os, const VlRandomVar& var, int bit) const {
+    const auto maskIt = m_scalarMasks.find(var.name());
+    if (var.dimension() == 0 && maskIt != m_scalarMasks.end()) {
+        os << " ((_ extract " << bit << ' ' << bit << ") " << maskIt->second.first << ')';
+        return;
+    }
+    const auto flatIt = m_flatArrayElements.find(var.name());
+    if (flatIt == m_flatArrayElements.end()) {
+        var.emitExtract(os, bit);
+        return;
+    }
+    const int element = bit / var.width();
+    const int elementBit = bit % var.width();
+    assert(element >= 0 && static_cast<size_t>(element) < flatIt->second.size());
+    os << " ((_ extract " << elementBit << ' ' << elementBit << ") "
+       << flatIt->second[static_cast<size_t>(element)] << ')';
+}
+
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
                                bool named) const {
     int j = 0;
     for (const std::string& constraint : m_constraints) {
         if (named) {
-            os << "(assert (! (= #b1 " << constraint << ") :named cons" << j++ << "))\n";
+            os << "(assert (! (= #b1 " << rewriteConstraint(constraint) << ") :named cons" << j++
+               << "))\n";
         } else {
-            os << "(assert (= #b1 " << constraint << "))\n";
+            os << "(assert (= #b1 " << rewriteConstraint(constraint) << "))\n";
         }
     }
     for (const std::string& extra : extras) {
         if (named) {
-            os << "(assert (! (= #b1 " << extra << ") :named cons" << j++ << "))\n";
+            os << "(assert (! (= #b1 " << rewriteConstraint(extra) << ") :named cons" << j++
+               << "))\n";
         } else {
-            os << "(assert (= #b1 " << extra << "))\n";
+            os << "(assert (= #b1 " << rewriteConstraint(extra) << "))\n";
         }
     }
 }
@@ -612,9 +853,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueE
         if (!os) return false;
 
         os << "(set-option :produce-models true)\n";
-        // Lets the scalar pin path learn which free-bit assumptions conflict.
-        os << "(set-option :produce-unsat-assumptions true)\n";
-        os << "(set-logic QF_ABV)\n";
+        os << "(set-logic " << solverLogic() << ")\n";
         emitDefines(os);
         emitDeclares(os, m_checkOnly);
         emitAsserts(os, uniqueExprs, false);
@@ -645,6 +884,9 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueE
         }
 
         if (!m_checkOnly) {
+            // Compare diversity alternatives with the solver's primary model, not an object's
+            // default value (which is often zero for every newly constructed transaction).
+            if (!hasArrayVars()) captureDiversityValues();
             solveDiversity(rngr, os);
             // Check-only must not advance randc cycle state.
             recordRandcValues();
@@ -657,64 +899,89 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueE
 }
 
 void VlRandomizer::solveDiversity(VlRNG& rngr, std::iostream& os) {
-    bool hasArray = false;
-    for (const auto& var : m_vars) {
-        if (var.second->dimension() > 0) {
-            hasArray = true;
-            break;
-        }
-    }
-    if (hasArray) {
+    if (hasArrayVars()) {
         solveDiversityXor(rngr, os);
     } else {
-        solveDiversityPins(rngr, os);
+        solveDiversityScalar(rngr, os);
     }
 }
 
-void VlRandomizer::solveDiversityPins(VlRNG& rngr, std::iostream& os) {
-    // Tie each free bit to a random target via an assumption literal;
-    // drop one conflicting literal per round until compatible
-    int npins = 0;
+void VlRandomizer::solveDiversityScalar(VlRNG& rngr, std::iostream& os) {
+    std::vector<const VlRandomVar*> vars;
     for (const auto& var : m_vars) {
-        const int w = var.second->totalWidth();
-        for (int b = 0; b < w; ++b) {
-            const bool target = (VL_RANDOM_RNG_I(rngr) & 1);
-            os << "(declare-fun a" << npins << " () Bool)\n";
-            os << "(assert (= a" << npins << " (=";
-            var.second->emitExtract(os, b);
-            os << " #b" << (target ? '1' : '0') << ")))\n";
-            ++npins;
-        }
+        if (var.second->dimension() == 0) vars.push_back(var.second.get());
     }
-    std::vector<bool> dropped(npins, false);
-    for (int round = 0; round <= npins; ++round) {
-        os << "(check-sat-assuming (";
-        for (int k = 0; k < npins; ++k) {
-            if (!dropped[k]) os << " a" << k;
+    if (vars.empty()) return;
+
+    // A random XOR alias influences many Z3 models, but it cannot guarantee a
+    // semantic value change for correlated equations. Try at most two focused
+    // alternatives with a small random hash instead of the old
+    // one-query-per-conflicting-bit loop.
+    static constexpr size_t attempts = 2;
+    for (size_t attempt = 0; attempt < attempts; ++attempt) {
+        const VlRandomVar& var = *vars[(m_diversityVarCursor + attempt) % vars.size()];
+        const std::vector<const VlRandomVar*> focused{&var};
+        const int hashBits = std::min(2, var.width());
+        os << "(push 1)\n(assert (and ";
+        emitDifferentConstraint(os, var, 0);
+        os << ' ';
+        randomConstraint(os, rngr, hashBits, focused);
+        os << "))\n(check-sat)\n";
+        if (parseSolution(os)) {
+            ++m_diversityVarCursor;
+            return;
         }
-        os << "))\n";
-        if (parseSolution(os)) return;
-        // get-unsat-assumptions only echoes still-active literals,
-        // so the first in-range index is a live conflicting bit.
-        const std::vector<int> core = readUnsatAssumptions(os);
-        for (const int idx : core) {
-            if (idx < npins) {
-                dropped[idx] = true;
-                break;
-            }
-        }
+        os << "(pop 1)\n";
     }
+    ++m_diversityVarCursor;
 }
 
 void VlRandomizer::solveDiversityXor(VlRNG& rngr, std::iostream& os) {
-    bool sat = true;
-    for (int i = 0; i < _VL_SOLVER_HASH_LEN_TOTAL && sat; ++i) {
-        os << "(assert ";
-        randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN);
-        os << ")\n";
-        os << "\n(check-sat)\n";
-        sat = parseSolution(os);
+    std::vector<const VlRandomVar*> scalarVars;
+    std::vector<const VlRandomVar*> arrayVars;
+    for (const auto& var : m_vars) {
+        if (var.second->dimension() == 0) {
+            scalarVars.push_back(var.second.get());
+        } else if (var.second->totalWidth() > 0) {
+            arrayVars.push_back(var.second.get());
+        }
     }
+
+    // Wide arrays otherwise swamp small scalars and individual elements in a
+    // global hash. Rotate focused rounds across the arrays and their elements,
+    // plus one scalar. Requiring the focused value to differ from its current
+    // runtime value guarantees an observable change whenever another legal
+    // value exists.
+    int rounds = 0;
+    const int scalarRounds
+        = scalarVars.empty() ? 0 : std::min(2, VL_SOLVER_ARRAY_DIVERSITY_ROUNDS);
+    const int arrayRounds = std::min<int>(static_cast<int>(arrayVars.size()),
+                                          VL_SOLVER_ARRAY_DIVERSITY_ROUNDS - scalarRounds);
+    for (int i = 0; i < arrayRounds; ++i) {
+        const VlRandomVar& var = *arrayVars[(m_diversityVarCursor + i) % arrayVars.size()];
+        const int elements = var.totalWidth() / var.width();
+        size_t& nextElement = m_diversityElement[var.name()];
+        const int element = static_cast<int>(nextElement++ % static_cast<size_t>(elements));
+        os << "(push 1)\n(assert ";
+        emitDifferentConstraint(os, var, element);
+        os << ")\n\n(check-sat)\n";
+        if (!parseSolution(os)) os << "(pop 1)\n";
+        ++rounds;
+    }
+    for (int i = 0; i < scalarRounds; ++i) {
+        os << "(push 1)\n(assert ";
+        randomConstraint(os, rngr, VL_SOLVER_SCALAR_HASH_BITS, scalarVars);
+        os << ")\n\n(check-sat)\n";
+        if (!parseSolution(os)) os << "(pop 1)\n";
+        ++rounds;
+    }
+    for (; rounds < VL_SOLVER_ARRAY_DIVERSITY_ROUNDS; ++rounds) {
+        os << "(push 1)\n(assert ";
+        randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN);
+        os << ")\n\n(check-sat)\n";
+        if (!parseSolution(os)) os << "(pop 1)\n";
+    }
+    ++m_diversityVarCursor;
 }
 
 // False once the solver is gone, so no reply loop can spin forever
@@ -731,20 +998,44 @@ bool VlRandomizer::checkSat(std::iostream& os) {
     return result == "sat";
 }
 
+void VlRandomizer::selectSoftRange(std::iostream& os, std::vector<bool>& selected, size_t begin,
+                                   size_t end) {
+    os << "(check-sat-assuming (";
+    for (size_t i = 0; i < selected.size(); ++i) {
+        if (selected[i] || (i >= begin && i < end)) os << " __VsoftAssume" << i;
+    }
+    os << "))\n";
+    if (checkSat(os)) {
+        for (size_t i = begin; i < end; ++i) selected[i] = true;
+        return;
+    }
+    if (end - begin <= 1) return;
+    const size_t middle = begin + (end - begin) / 2;
+    selectSoftRange(os, selected, middle, end);  // Later declarations have higher priority.
+    selectSoftRange(os, selected, begin, middle);
+}
+
 void VlRandomizer::relaxSoftConstraints(std::iostream& os) {
-    // Re-add softs highest-priority first, dropping incompatible ones.
     const size_t nSoft = m_softConstraints.size();
     if (nSoft == 0) return;
-    os << "(push 1)\n";
-    for (const auto& s : m_softConstraints) os << "(assert (= #b1 " << s << "))\n";
-    os << "(check-sat)\n";
-    if (checkSat(os)) return;
-    os << "(pop 1)\n";
-    for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
-        os << "(push 1)\n";
-        os << "(assert (= #b1 " << *it << "))\n";
-        os << "(check-sat)\n";
-        if (!checkSat(os)) os << "(pop 1)\n";
+
+    // Add soft constraints in priority order, but try compatible ranges as a
+    // batch.  If a range conflicts, split it and process the higher-priority
+    // half first.  This is exactly the reverse greedy result, while a large
+    // compatible range needs only one solver query instead of one per soft.
+    std::vector<bool> selected(nSoft, false);
+    for (size_t i = 0; i < nSoft; ++i) {
+        os << "(declare-fun __VsoftAssume" << i << " () Bool)\n"
+           << "(assert (=> __VsoftAssume" << i << " (= #b1 "
+           << rewriteConstraint(m_softConstraints[i]) << ")))\n";
+    }
+
+    selectSoftRange(os, selected, 0, nSoft);
+
+    for (size_t i = 0; i < nSoft; ++i) {
+        if (selected[i]) {
+            os << "(assert (= #b1 " << rewriteConstraint(m_softConstraints[i]) << "))\n";
+        }
     }
 }
 
@@ -764,19 +1055,11 @@ static std::vector<int> scanIntRuns(const std::string& reply) {
     return idxs;
 }
 
-std::vector<int> VlRandomizer::readUnsatAssumptions(std::iostream& os) {
-    os << "(get-unsat-assumptions)\n";
-    std::string line;
-    if (!readNonBlankLine(os, line)) return {};
-    // The response lists only "a<N>" literals; collect each full integer run.
-    return scanIntRuns(line);
-}
-
 // Re-solve with named asserts so an unsat core can name the failing constraints
 void VlRandomizer::reportUnsatSetup(std::iostream& os,
                                     const std::vector<std::string>& uniqueExprs) {
     os << "(set-option :produce-unsat-cores true)\n";
-    os << "(set-logic QF_ABV)\n";
+    os << "(set-logic " << solverLogic() << ")\n";
     emitDefines(os);
     emitDeclares(os, false);
     emitAsserts(os, uniqueExprs, true);
@@ -790,7 +1073,8 @@ void VlRandomizer::reportUnsatCore(std::iostream& os) {
     os << "(get-unsat-core)\n";
     std::string reply;
     std::getline(os, reply);
-    const std::vector<int> numbers = scanIntRuns(reply);
+    std::vector<int> numbers = scanIntRuns(reply);
+    std::sort(numbers.begin(), numbers.end());
     if (Verilated::threadContextp()->warnUnsatConstr()) {
         for (const int n : numbers) {
             if (static_cast<size_t>(n) < m_constraints_line.size()) {
@@ -838,7 +1122,7 @@ bool VlRandomizer::parseSolution(std::iostream& os) {
             auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
             var.second->setArrayInfo(arrVarsp);
         }
-        var.second->emitGetValue(getValueStr);
+        emitGetValues(getValueStr, *var.second);
     }
     if (getValueStr.str() == "") {
         // Mark as m_checkOnly to skip generation of any subsequent solver calls
@@ -872,18 +1156,24 @@ bool VlRandomizer::parseSolution(std::iostream& os) {
             name = parseNestedSelect(selectExpr, indices);
         }
         std::getline(os, value, ')');
+        const auto flatIt = m_flatVars.find(name);
         const auto it = m_vars.find(name);
-        if (it == m_vars.end()) continue;
-        const VlRandomVar& varr = *it->second;
+        if (flatIt == m_flatVars.end() && it == m_vars.end()) continue;
+        const VlRandomVar& varr = flatIt != m_flatVars.end() ? *flatIt->second.first : *it->second;
+        const std::string& baseName = varr.name();
         if (!varr.randModeIdxNone()) {
             // Static rand vars have their rand_mode in a class-package shared queue,
             // not the per-instance one.
             const VlQueue<CData>* const modep
-                = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
+                = m_staticVars.count(baseName) ? m_static_randmodep : m_randmodep;
             if (modep && !modep->at(varr.randModeIdx())) continue;
         }
-        if (m_disabledVars.count(name)) continue;
-        if (!indices.empty()) {
+        if (m_disabledVars.count(baseName)) continue;
+        if (flatIt != m_flatVars.end()) {
+            std::ostringstream ss;
+            ss << "#x" << std::hex << std::setw(8) << std::setfill('0') << flatIt->second.second;
+            idx = ss.str();
+        } else if (!indices.empty()) {
             std::ostringstream oss;
             oss << varr.name();
             for (const auto& hex_index : indices) {
@@ -967,6 +1257,9 @@ void VlRandomizer::clearAll() {
     m_constraints.clear();
     m_softConstraints.clear();
     m_vars.clear();
+    m_diversityElement.clear();
+    m_diversityValues.clear();
+    m_diversityVarCursor = 0;
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHash = 0;
@@ -1024,10 +1317,10 @@ bool VlRandomizer::buildSolveLayers(std::vector<std::vector<std::string>>& layer
 
 const char* VlRandomizer::phasedLogic() const {
     for (const auto& var : m_vars) {
-        if (var.second->dimension() == 0) continue;
+        if (var.second->dimension() == 0 || m_flatArrayElements.count(var.first)) continue;
         if (!var.second->hasMatchingElements(m_arr_vars, var.second->name())) return "ALL";
     }
-    return "QF_ABV";
+    return solverLogic();
 }
 
 bool VlRandomizer::nextPhased(VlRNG& rngr, const std::vector<std::string>& uniqueExprs) {
@@ -1082,7 +1375,8 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, const std::vector<std::vector<std::s
                 os << "(reset)\n";
                 return false;
             }
-            solveDiversityXor(rngr, os);
+            if (!hasArrayVars()) captureDiversityValues();
+            solveDiversity(rngr, os);
             // Record solved randc values for future exclusion
             recordRandcValues();
             os << "(reset)\n";
@@ -1115,7 +1409,7 @@ bool VlRandomizer::solvePhaseValues(std::iostream& os, VlRNG& rngr,
                 it->second->setArrayInfo(arrVarsp);
                 // Enumerable arrays: query each element for a QF_ABV-safe pin.
                 if (it->second->hasMatchingElements(m_arr_vars, it->second->name())) {
-                    it->second->emitGetValue(os);
+                    emitGetValues(os, *it->second);
                     continue;
                 }
             }

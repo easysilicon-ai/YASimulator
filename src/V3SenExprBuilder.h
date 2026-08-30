@@ -324,6 +324,43 @@ public:
         return term;
     }
 
+    // Returns the expression that fires this sensitivity at initialization, or null if it does
+    // not fire. With X-edge emulation, X->1 is a posedge and X->0 is a negedge. Named events and
+    // internal true expressions are never manufactured by X-edge emulation.
+    AstNodeExpr* buildInitial(const AstSenItem* senItemp, bool emulateXEdge) {
+        if (!emulateXEdge) return nullptr;
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* initialp = nullptr;
+        switch (senItemp->edgeType()) {
+        case VEdgeType::ET_CHANGED:
+        case VEdgeType::ET_HYBRID:
+            initialp = new AstConst{flp, AstConst::BitTrue{}};
+            break;
+        case VEdgeType::ET_BOTHEDGE:
+            initialp = new AstConst{flp, AstConst::BitTrue{}};
+            break;
+        case VEdgeType::ET_POSEDGE:
+            initialp = new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1};
+            break;
+        case VEdgeType::ET_NEGEDGE:
+            initialp = new AstNot{
+                flp, new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1}};
+            break;
+        case VEdgeType::ET_EVENT:
+        case VEdgeType::ET_INITIAL_NBA:
+        case VEdgeType::ET_TRUE: break;
+        default: break;
+        }
+        if (!initialp) return nullptr;
+        if (AstNodeExpr* const condp = senItemp->condp()) {
+            initialp = new AstAnd{flp, condp->cloneTreePure(false), initialp};
+        }
+        const AstNodeExpr* const senp = senItemp->sensp();
+        const AstNodeExpr* const baseClassRefp
+            = hasClassMemberAccess(senp) ? getBaseClassRef(senp) : nullptr;
+        return wrapExprWithNullCheck(flp, initialp, baseClassRefp);
+    }
+
     // Like above, but for a whole SenTree
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) {
         FileLine* const flp = senTreep->fileline();

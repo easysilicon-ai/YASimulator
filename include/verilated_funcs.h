@@ -29,6 +29,7 @@
 #endif
 
 #include <string>
+#include <utility>
 
 //=========================================================================
 // Extern functions -- User may override -- See verilated.cpp
@@ -257,12 +258,40 @@ inline std::string VL_CVT_N_CSTR(const char* lhsp) VL_PURE {
     return lhsp ? std::string{lhsp} : ""s;
 }
 
-// Return queue from an unpacked array
-template <typename T, std::size_t N_Depth>
-inline VlQueue<T> VL_CVT_UNPACK_TO_Q(const VlUnpacked<T, N_Depth>& q) VL_PURE {
-    VlQueue<T> ret;
-    for (size_t i = 0; i < N_Depth; ++i) ret.push_back(q[i]);
-    return ret;
+/// Return nested queues from an unpacked array. N_Dim is the number of fixed unpacked dimensions
+/// that correspond to open-array dimensions in the destination type.
+template <std::size_t N_Dim>
+struct VlCvtUnpackedToQueue final {
+    template <typename T, std::size_t N_Depth>
+    static auto apply(const VlUnpacked<T, N_Depth>& array)
+        -> VlQueue<decltype(VlCvtUnpackedToQueue<N_Dim - 1>::apply(array[0]))> {
+        VlQueue<decltype(VlCvtUnpackedToQueue<N_Dim - 1>::apply(array[0]))> result;
+        for (size_t i = 0; i < N_Depth; ++i) {
+            result.push_back(VlCvtUnpackedToQueue<N_Dim - 1>::apply(array[i]));
+        }
+        return result;
+    }
+};
+
+template <>
+struct VlCvtUnpackedToQueue<1> final {
+    template <typename T, std::size_t N_Depth>
+    static VlQueue<T> apply(const VlUnpacked<T, N_Depth>& array) {
+        VlQueue<T> result;
+        for (size_t i = 0; i < N_Depth; ++i) result.push_back(array[i]);
+        return result;
+    }
+};
+
+template <std::size_t N_Dim, typename T, std::size_t N_Depth>
+using VlCvtUnpackedToQueueResult
+    = decltype(VlCvtUnpackedToQueue<N_Dim>::apply(std::declval<VlUnpacked<T, N_Depth>>()));
+
+template <std::size_t N_Dim, typename T, std::size_t N_Depth>
+inline VlCvtUnpackedToQueueResult<N_Dim, T, N_Depth>
+VL_CVT_UNPACK_TO_Q_N(const VlUnpacked<T, N_Depth>& array) VL_PURE {
+    static_assert(N_Dim > 0, "Unpacked-to-queue conversion needs at least one dimension");
+    return VlCvtUnpackedToQueue<N_Dim>::apply(array);
 }
 
 // Masked match functions

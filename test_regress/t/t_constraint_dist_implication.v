@@ -29,10 +29,12 @@ module t;
   initial begin
     automatic Tx obj = new;
     automatic int seen[6] = '{default: 0};
+    automatic int randomize_result;
     // Every call must succeed and keep strb.size() consistent with len,
     // regardless of the size drawn by the previous call
     repeat (100) begin
-      `checkh(obj.randomize(), 1)
+      randomize_result = obj.randomize();
+      `checkh(randomize_result, 1)
       `checkh(obj.strb.size(), int'(obj.len) + 1)
       for (int i = 0; i < obj.strb.size(); i++) begin
         if (obj.strb[i] === 16'h0) begin

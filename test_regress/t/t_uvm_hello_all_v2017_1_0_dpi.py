@@ -21,7 +21,8 @@ test.compile(v_flags2=[
     "--binary",
     test.build_jobs_groups,
     "--vpi",
-    "--CFLAGS -O0",
+    "--CFLAGS",
+    '"-O0 -Wno-deprecated-declarations"',
     "-Wall",
     "+incdir+t/uvm",  #
     "t/uvm/uvm_pkg_all_v2017_1_0_dpi.svh",

@@ -13,13 +13,13 @@ import sys
 test.scenarios('vlt')
 
 CXX = os.environ["CXX"]
+AR = test.cfg_ar
 
 test.run(
     cmd=[
         "cd " + test.obj_dir  #
         + " && " + CXX + " -c ../../t/t_flag_ldflags_a.cpp"  #
-        + " && ar -cr t_flag_ldflags_a.a t_flag_ldflags_a.o"  #
-        + " && ranlib t_flag_ldflags_a.a "
+        + " && " + AR + " -crs t_flag_ldflags_a.a t_flag_ldflags_a.o"
     ],
     check_finished=False)
 

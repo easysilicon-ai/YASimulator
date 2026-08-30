@@ -9,4 +9,6 @@ module t;
     id_15 = id_14;
 
   defparam id_8 = 1, id_9 = 1;
+
+  defparam id_13.id_14[0] = 1;
 endmodule

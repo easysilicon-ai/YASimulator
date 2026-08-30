@@ -30,17 +30,33 @@ class SoftRelax;
   constraint c_soft2 { soft a == 8'd80; }
 endclass
 
+// A low-priority soft may conflict with a middle soft that is itself discarded
+// for a higher soft.  The low soft must then be restored.
+class SoftConflictChain;
+  rand bit x;
+  rand bit y;
+  constraint soft_low { soft x == 1'b0; }
+  constraint soft_middle { soft x == 1'b1 && y == 1'b0; }
+  constraint soft_high { soft y == 1'b1; }
+endclass
+
 module t;
   initial begin
     int randomize_result;
     SoftRelax obj;
+    SoftConflictChain chain;
     obj = new;
+    chain = new;
     repeat (20) begin
       randomize_result = obj.randomize();
       `checkd(randomize_result, 1);
       `checkd(obj.a, 8'd80);
       `check_range(obj.b, 8'd101, 8'd199);
     end
+    randomize_result = chain.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(chain.x, 1'b0);
+    `checkd(chain.y, 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -17,6 +17,7 @@ project (t_hier_block_cmake)
 find_package(verilator REQUIRED)
 
 add_executable(t_hier_block_cmake  main.cpp ../t_hier_block.cpp)
+target_compile_definitions(t_hier_block_cmake PRIVATE TEST_THREADS=${TEST_THREADS})
 
 if(TEST_THREADS)
     set(VERILATOR_OPTIONS "${VERILATOR_OPTIONS}" --threads ${TEST_THREADS})

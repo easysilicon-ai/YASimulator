@@ -14,6 +14,8 @@
 
 module t;
   logic [2:0] state;
+  typedef enum logic [2:0] {IDLE, LOAD_A, LOAD_B, PREPARE, COMPUTE, OUTPUT, DONE} state_e;
+  state_e enum_state;
 
   covergroup cg;
     // Simple 2-value transitions
@@ -49,8 +51,16 @@ module t;
     }
   endgroup
 
+  covergroup cg_enum;
+    cp_enum: coverpoint enum_state {
+      bins idle_to_load_a = (IDLE => LOAD_A);
+      bins load_a_to_load_b = (LOAD_A => LOAD_B);
+    }
+  endgroup
+
   cg cg_inst = new;
   cg_array cg_array_inst = new;
+  cg_enum cg_enum_inst = new;
 
   initial begin
     // Drive sequence 0->1->2->3->4 which hits all bins
@@ -72,6 +82,14 @@ module t;
     state = 1; cg_array_inst.sample();  // 0=>1: tr
     state = 2; cg_array_inst.sample();  // vals
     state = 3; cg_array_inst.sample();  // vals
+
+    enum_state = IDLE;
+    cg_enum_inst.sample();
+    enum_state = LOAD_A;
+    cg_enum_inst.sample();
+    enum_state = LOAD_B;
+    cg_enum_inst.sample();
+    `checkr(cg_enum_inst.get_inst_coverage(), 100.0);
 
     $write("*-* All Finished *-*\n");
     $finish;

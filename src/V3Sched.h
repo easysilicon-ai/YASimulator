@@ -127,7 +127,9 @@ struct LogicByScope final : public std::vector<std::pair<AstScope*, AstActive*>>
 // For details see the internals documentation.
 struct LogicClasses final {
     LogicByScope m_static;  // Static variable initializers
+    LogicByScope m_initialArm;  // Suspendable always processes armed before initial blocks
     LogicByScope m_initial;  // initial blocks
+    LogicByScope m_initialReactive;  // program initial blocks executed in Reactive
     LogicByScope m_final;  // final blocks
     LogicByScope m_comb;  // Combinational logic (logic with implicit sensitivities)
     LogicByScope m_clocked;  // Clocked (or sequential) logic (logic with explicit sensitivities)
@@ -269,8 +271,11 @@ private:
     mutable AstCFunc* m_anySetExtp = nullptr;
     // The AstCFunc setting bits in a trigger vector that are set in another - create lazily
     mutable std::array<AstCFunc*, 4> m_orIntoVecps = {nullptr};
-    // The AstCFunc setting a trigger vector to all zeroes - create lazily
-    mutable AstCFunc* m_clearp = nullptr;
+    // The AstCFuncs setting a trigger vector to all zeroes - create lazily
+    mutable AstCFunc* m_clearVecp = nullptr;
+    mutable AstCFunc* m_clearExtp = nullptr;
+    // Assignments for the user-visible X transition snapshot at time zero
+    AstNodeStmt* m_timingInitialsp = nullptr;
 
     // The map from 'pre' input SenTree to trigger SenTree
     std::unordered_map<const AstSenTree*, AstSenTree*> m_mapPre;
@@ -280,7 +285,7 @@ private:
     // Methods to lazy construct functions processing trigger vectors
     AstCFunc* createDumpExtFunc() const;
     AstCFunc* createAnySetFunc(AstUnpackArrayDType* const dtypep) const;
-    AstCFunc* createClearFunc() const;
+    AstCFunc* createClearFunc(AstUnpackArrayDType* dtypep) const;
     AstCFunc* createOrIntoFunc(AstUnpackArrayDType* const oDtypep,
                                AstUnpackArrayDType* const iDtypep) const;
 
@@ -335,6 +340,7 @@ public:
         return m_senItem2TrigIdx.at(*senItemp);
     }
     AstCFunc* compBasep() const { return m_compVecp; }
+    AstNodeStmt* timingInitialsp() const { return m_timingInitialsp; }
     const std::string& name() const { return m_name; }
     const std::unordered_map<const AstSenTree*, AstSenTree*>& mapPre() const { return m_mapPre; }
     const std::unordered_map<const AstSenTree*, AstSenTree*>& mapVec() const { return m_mapVec; }

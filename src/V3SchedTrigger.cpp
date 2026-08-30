@@ -190,17 +190,19 @@ AstCFunc* TriggerKit::createAnySetFunc(AstUnpackArrayDType* const dtypep) const 
     // Done
     return funcp;
 }
-AstCFunc* TriggerKit::createClearFunc() const {
+AstCFunc* TriggerKit::createClearFunc(AstUnpackArrayDType* const dtypep) const {
     AstNetlist* const netlistp = v3Global.rootp();
     FileLine* const flp = netlistp->topScopep()->fileline();
     AstNodeDType* const u32DTypep = netlistp->findUInt32DType();
 
     // Create function
-    AstCFunc* const funcp = util::makeSubFunction(netlistp, "_trigger_clear__" + m_name, m_slow);
+    std::string name = "_trigger_clear__" + m_name;
+    if (dtypep != m_trigVecDTypep) name += "_ext";
+    AstCFunc* const funcp = util::makeSubFunction(netlistp, name, m_slow);
     funcp->isStatic(true);
 
     // Add arguments
-    AstVarScope* const oVscp = newArgument(funcp, m_trigVecDTypep, "out", VDirection::OUTPUT);
+    AstVarScope* const oVscp = newArgument(funcp, dtypep, "out", VDirection::OUTPUT);
 
     // Add loop counter variable
     AstVarScope* const nVscp = newLocal(funcp, u32DTypep, "n");
@@ -217,7 +219,9 @@ AstCFunc* TriggerKit::createClearFunc() const {
     // Loop body
     AstNodeExpr* const lhsp = new AstArraySel{flp, wr(oVscp), rd(nVscp)};
     AstNodeExpr* const rhsp = new AstConst{flp, AstConst::DTyped{}, m_wordDTypep};
-    AstNodeExpr* const limp = new AstConst{flp, AstConst::WidthedValue{}, 32, m_nVecWords};
+    AstNodeExpr* const limp
+        = new AstConst{flp, AstConst::WidthedValue{}, 32,
+                       static_cast<uint32_t>(dtypep->elementsConst())};
     loopp->addStmtsp(new AstAssign{flp, lhsp, rhsp});
     loopp->addStmtsp(util::incrementVar(nVscp));
     loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstLt{flp, rd(nVscp), limp}});
@@ -293,10 +297,18 @@ AstNodeExpr* TriggerKit::newAnySetCall(AstVarScope* const vscp) const {
 }
 AstNodeStmt* TriggerKit::newClearCall(AstVarScope* const vscp) const {
     if (!m_nVecWords) return nullptr;
-    UASSERT_OBJ(vscp->dtypep() == m_trigVecDTypep, vscp, "Bad trigger vector type");
-    if (!m_clearp) m_clearp = createClearFunc();
+    AstCFunc* funcp = nullptr;
+    if (vscp->dtypep() == m_trigVecDTypep) {
+        if (!m_clearVecp) m_clearVecp = createClearFunc(m_trigVecDTypep);
+        funcp = m_clearVecp;
+    } else if (vscp->dtypep() == m_trigExtDTypep) {
+        if (!m_clearExtp) m_clearExtp = createClearFunc(m_trigExtDTypep);
+        funcp = m_clearExtp;
+    } else {
+        vscp->v3fatalSrc("Bad trigger vector type");
+    }
     FileLine* const flp = v3Global.rootp()->topScopep()->fileline();
-    AstCCall* const callp = new AstCCall{flp, m_clearp};
+    AstCCall* const callp = new AstCCall{flp, funcp};
     callp->addArgsp(new AstVarRef{flp, vscp, VAccess::WRITE});
     callp->dtypeSetVoid();
     return callp->makeStmt();
@@ -698,6 +710,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     // List of trigger computation expressions
     std::vector<AstNodeExpr*> trigps;
     trigps.reserve(nSenseTriggers);
+    // User-visible X transitions delivered to pre-armed timing processes at time zero
+    std::vector<AstNodeExpr*> timingInitialTrigps;
+    if (v3Global.opt.xInitialEdge()) timingInitialTrigps.reserve(nSenseTriggers);
     // Statements to exectue at initialization time to fire initial triggers
     AstNodeStmt* initialTrigsp = nullptr;
     for (size_t i = 0; i < senItemps.size(); ++i) {
@@ -706,6 +721,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         // If this is just paddign, use constant zero
         if (!senItemp) {
             trigps.emplace_back(new AstConst{flp, AstConst::BitFalse{}});
+            if (v3Global.opt.xInitialEdge()) {
+                timingInitialTrigps.emplace_back(new AstConst{flp, AstConst::BitFalse{}});
+            }
             continue;
         }
 
@@ -726,6 +744,11 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                 initialTrigsp = AstNode::addNext(initialTrigsp, new AstAssign{flp, lhsp, rhsp});
             }
         }
+        if (v3Global.opt.xInitialEdge()) {
+            AstNodeExpr* const initialp = senExprBuilder.buildInitial(senItemp, true);
+            timingInitialTrigps.emplace_back(
+                initialp ? initialp : new AstConst{flp, AstConst::BitFalse{}});
+        }
 
         // Add a debug statement for this trigger
         std::stringstream ss;
@@ -739,6 +762,14 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     UASSERT(trigps.size() == nSenseTriggers, "Inconsistent number of trigger expressions");
 
     AstAssign* const trigStmtsp = createSenTrigVecAssignment(kit.m_vscp, trigps);
+    if (v3Global.opt.xInitialEdge()) {
+        UASSERT(timingInitialTrigps.size() == nSenseTriggers,
+                "Inconsistent number of initialization trigger expressions");
+        kit.m_timingInitialsp = kit.newClearCall(kit.m_vscp);
+        kit.m_timingInitialsp = AstNode::addNext(
+            kit.m_timingInitialsp,
+            createSenTrigVecAssignment(kit.m_vscp, timingInitialTrigps));
+    }
 
     // Add a print for each of the extra triggers
     for (unsigned i = 0; i < extraTriggers.size(); ++i) {

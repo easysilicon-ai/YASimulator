@@ -130,6 +130,61 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     static constexpr int COVER_BINS_LIMIT
         = 1000;  // Sanity limit to avoid hangs from e.g. signed underflow
 
+    static V3Number enumSizedValue(FileLine* const fl, const AstEnumDType* const enumDtp,
+                                   const V3Number& value) {
+        V3Number result{fl, enumDtp->width(), 0};
+        result.opAssign(value);
+        result.isSigned(false);
+        return result;
+    }
+
+    static std::set<V3Number> enumValueSet(const AstEnumDType* const enumDtp) {
+        std::set<V3Number> values;
+        for (const AstEnumItem* itemp = enumDtp->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), EnumItem)) {
+            const AstConst* const constp = VN_AS(itemp->valuep(), Const);
+            values.emplace(enumSizedValue(constp->fileline(), enumDtp, constp->num()));
+        }
+        return values;
+    }
+
+    static void validateEnumBinValue(const AstCoverpoint* const coverpointp,
+                                     const AstCoverBin* const binp,
+                                     const AstEnumDType* const enumDtp,
+                                     const std::set<V3Number>& enumValues,
+                                     const AstConst* const valuep) {
+        const V3Number value = enumSizedValue(valuep->fileline(), enumDtp, valuep->num());
+        if (enumValues.find(value) != enumValues.end()) return;
+        valuep->v3error("Bin value '" << value.ascii(true, true) << "' in " << binp->prettyNameQ()
+                                      << " does not belong to enum " << enumDtp->prettyDTypeNameQ()
+                                      << " used by coverpoint " << coverpointp->prettyNameQ()
+                                      << " (IEEE 1800-2023 19.5).");
+    }
+
+    static void validateEnumBins(const AstCoverpoint* const coverpointp) {
+        const AstEnumDType* const enumDtp
+            = VN_CAST(coverpointp->exprp()->dtypep()->skipRefToEnump(), EnumDType);
+        if (!enumDtp) return;
+        const std::set<V3Number> enumValues = enumValueSet(enumDtp);
+
+        for (const AstNode* nodep = coverpointp->binsp(); nodep; nodep = nodep->nextp()) {
+            const AstCoverBin* const binp = VN_AS(nodep, CoverBin);
+            // Wildcard patterns describe sets of enum encodings and need not themselves be
+            // enum members. Default and automatic bins have no explicit value list to check.
+            if (binp->isWildcard()) continue;
+            for (const AstNode* valuep = binp->rangesp(); valuep; valuep = valuep->nextp()) {
+                if (const AstConst* const constp = VN_CAST(valuep, Const)) {
+                    validateEnumBinValue(coverpointp, binp, enumDtp, enumValues, constp);
+                } else if (const AstInsideRange* const rangep = VN_CAST(valuep, InsideRange)) {
+                    if (const AstConst* const constp = VN_CAST(rangep->lhsp(), Const))
+                        validateEnumBinValue(coverpointp, binp, enumDtp, enumValues, constp);
+                    if (const AstConst* const constp = VN_CAST(rangep->rhsp(), Const))
+                        validateEnumBinValue(coverpointp, binp, enumDtp, enumValues, constp);
+                }
+            }
+        }
+    }
+
     void expandAutomaticBins(AstCoverpoint* coverpointp, AstNodeExpr* exprp) {
         // Find and expand any automatic bins
         AstNode* prevBinp = nullptr;
@@ -485,6 +540,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
 
         // Get the coverpoint expression
         AstNodeExpr* const exprp = coverpointp->exprp();
+
+        validateEnumBins(coverpointp);
 
         // Expand automatic bins before processing
         expandAutomaticBins(coverpointp, exprp);
@@ -1076,6 +1133,19 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return new AstConst{fl, num};
     }
 
+    // Return a constant representation for a transition-bin value, if available.
+    // Enum item references survive V3Width and therefore need resolving explicitly here.
+    static AstConst* transitionValueConst(AstNodeExpr* valuep, int targetWidth) {
+        if (AstConst* const constp = VN_CAST(valuep, Const)) {
+            return widenConst(valuep->fileline(), constp, targetWidth);
+        }
+        if (AstEnumItemRef* const refp = VN_CAST(valuep, EnumItemRef)) {
+            AstConst* const constp = VN_AS(refp->itemp()->valuep(), Const);
+            return widenConst(valuep->fileline(), constp, targetWidth);
+        }
+        return nullptr;
+    }
+
     // Build a range condition: minp <= exprp <= maxp.
     // Uses signed comparisons if exprp is signed; omits trivially-true bounds for unsigned.
     // All arguments are non-owning; clones exprp/minp/maxp as needed.
@@ -1147,9 +1217,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         for (AstNode* valp = itemp->valuesp(); valp; valp = valp->nextp()) {
             AstNodeExpr* singleCondp = nullptr;
 
-            AstConst* const constp = VN_AS(valp, Const);
-            singleCondp
-                = new AstEq{constp->fileline(), exprp->cloneTree(false), constp->cloneTree(false)};
+            AstNodeExpr* const valuep = VN_AS(valp, NodeExpr);
+            AstNodeExpr* comparep = transitionValueConst(valuep, exprp->widthMin());
+            if (!comparep) comparep = valuep->cloneTree(false);
+            singleCondp = new AstEq{valuep->fileline(), exprp->cloneTree(false), comparep};
 
             if (condp) {
                 condp = new AstOr{itemp->fileline(), condp, singleCondp};

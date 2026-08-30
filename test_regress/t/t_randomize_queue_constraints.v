@@ -26,6 +26,11 @@ class Foo;
   rand int m_intQueue[$];
   rand int m_intQueueSized[$:9];
   rand int m_idx;
+  // Exercise scalar diversity when fixed packed data dominates bounded hashes.
+  rand bit [1023:0] m_fixed;
+  rand bit [127:0] m_wide;
+
+  constraint fixed_c {m_fixed == '0;}
 
   function new;
     m_intQueue = '{10{0}};
@@ -61,6 +66,15 @@ module t_randomize_queue_constraints;
     $display("Queue: %p", foo.m_intQueueSized);
     `check_rand(foo, foo.m_intQueueSized[3], foo.m_intQueueSized[5] inside {[0:127]});
     $display("Queue: %p", foo.m_intQueueSized);
+
+    begin
+      automatic bit saw_dense_value;
+      repeat (10) begin
+        if (!bit'(foo.randomize())) $stop;
+        if ($countones(foo.m_wide) inside {[48:80]}) saw_dense_value = 1;
+      end
+      if (!saw_dense_value) $stop;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

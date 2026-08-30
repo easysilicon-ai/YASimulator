@@ -1569,8 +1569,9 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstPast* nodep) override {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
-            iterateCheckSizedSelf(nodep, "LHS", nodep->exprp(), SELF, BOTH,
-                                  /* deferUntyped */ true);
+            // A sampled value may be an aggregate. Preserve its complete data type;
+            // V3AssertPre separately rejects unsupported non-numeric, non-aggregate types.
+            userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
             nodep->dtypeFrom(nodep->exprp());
             if (nodep->ticksp()) {
                 iterateCheckSizedSelf(nodep, "Ticks", nodep->ticksp(), SELF, BOTH,
@@ -1775,8 +1776,10 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstStable* nodep) override {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
-            iterateCheckSizedSelf(nodep, "LHS", nodep->exprp(), SELF, BOTH,
-                                  /* deferUntyped */ true);
+            // $stable compares the complete sampled value, including unpacked aggregates.
+            // The later assertion lowering performs an aggregate equality, so do not force
+            // the argument through the numeric-width path here.
+            userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
             userIterate(nodep->sentreep(), nullptr);
             nodep->dtypeSetBit();
         }

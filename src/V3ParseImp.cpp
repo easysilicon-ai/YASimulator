@@ -189,9 +189,13 @@ void V3ParseImp::lexPpline(const char* textp) {
 
 void V3ParseImp::lexTimescaleParse(FileLine* fl, const char* textp) {
     // Parse `timescale of <number><units> / <number><units>
+    string text{textp};
+    const string::size_type last = text.find_last_not_of(" \t");
+    // As an extension, accept the trailing semicolon tolerated by other simulators.
+    if (last != string::npos && text[last] == ';') text.erase(last, 1);
     VTimescale unit;
     VTimescale prec;
-    VTimescale::parseSlashed(fl, textp, unit /*ref*/, prec /*ref*/);
+    VTimescale::parseSlashed(fl, text.c_str(), unit /*ref*/, prec /*ref*/);
     m_timeLastUnit = v3Global.opt.timeComputeUnit(unit);
     m_timeLastPrec = v3Global.opt.timeComputePrec(prec);
 }

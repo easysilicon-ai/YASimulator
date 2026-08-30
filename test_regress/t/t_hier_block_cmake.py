@@ -31,7 +31,7 @@ test.run(logfile=test.obj_dir + "/cmake.log",
 test.run(logfile=test.obj_dir + "/build.log",
          cmd=[
              'cd "' + test.obj_dir + '" && cmake --build', '.', ('-v' if test.verbose else ''),
-             '-j ' + str(test.max_procs), '--', "CXX_FLAGS=" + str(threads)
+             '-j ' + str(test.max_procs)
          ])
 
 test.run(logfile=test.obj_dir + "/run.log",

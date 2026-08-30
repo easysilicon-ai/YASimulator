@@ -694,6 +694,8 @@ class VlTest:
 
     # @lru_cache(maxsize=1024) broken with @staticmethod on older pythons we use
     _cached_aslr_off = None
+    _cached_cfg_ar = None
+    _cached_cfg_cxxflags_std = None
     _cached_cfg_with_ccache = None
 
     def __init__(self, py_filename, scenario, running_id):
@@ -1486,7 +1488,7 @@ class VlTest:
                 self.oprint("Compile vpi")
             cmd = [
                 os.environ['CXX'], *param['pli_flags'], "-D" + tool_define, "-DIS_VPI",
-                ("-ggdb" if Args.gdbsim else ""),
+                ("-ggdb" if Args.gdbsim else ""), self.cfg_cxxflags_std,
                 VtOs.getenv_def('CFLAGS', ''), self.pli_filename
             ]
             self.run(logfile=self.obj_dir + "/pli_compile.log", fails=param['fails'], cmd=cmd)
@@ -2670,6 +2672,24 @@ class VlTest:
                     else:
                         self.error(self.top_filename + ":" + str(flineno) +
                                    ": Unknown CHECK request: " + line)
+
+    @staticproperty
+    def cfg_ar() -> str:  # pylint: disable=no-method-argument
+        if VlTest._cached_cfg_ar is None:
+            mkf = VlTest._file_contents_static(os.environ['VERILATOR_ROOT'] +
+                                               "/include/verilated.mk")
+            match = re.search(r'^AR\s*=\s*(.*)$', mkf, re.MULTILINE)
+            VlTest._cached_cfg_ar = match.group(1).strip() if match else "ar"
+        return VlTest._cached_cfg_ar
+
+    @staticproperty
+    def cfg_cxxflags_std() -> str:  # pylint: disable=no-method-argument
+        if VlTest._cached_cfg_cxxflags_std is None:
+            mkf = VlTest._file_contents_static(os.environ['VERILATOR_ROOT'] +
+                                               "/include/verilated.mk")
+            match = re.search(r'^CFG_CXXFLAGS_STD\s*=\s*(.*)$', mkf, re.MULTILINE)
+            VlTest._cached_cfg_cxxflags_std = match.group(1).strip() if match else ""
+        return VlTest._cached_cfg_cxxflags_std
 
     @staticproperty
     def cfg_with_ccache() -> bool:  # pylint: disable=no-method-argument
