@@ -4928,7 +4928,7 @@ class AssertNfaVisitor final : public VNVisitor {
                          && specp->propStrength() == VPropStrength::DEFAULT;
         for (const AstNode* stmtp = propp->stmtsp(); supported && stmtp; stmtp = stmtp->nextp()) {
             if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
-                if (!varp->isIO()) supported = false;
+                if (!varp->isIO() || varp->svaLocalFormal()) supported = false;
             }
         }
         if (supported) {
