@@ -350,7 +350,26 @@ private:
             return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
                    && isNestedPropertyImplicationTree(implp->rhsp());
         }
-        return isFixedLinearSequence(nodep);
+        // A ranged sequence used as a property has one Boolean outcome: the first matching
+        // candidate succeeds, or exhausting the finite range fails. Match-item-bearing ranges
+        // use the same per-attempt search; they are not the multi-outcome antecedent case.
+        if (isFixedLinearSequence(nodep) || isFiniteRangedLinearSequence(nodep)) return true;
+        if (!isMultiEndpointLinearAntecedent(nodep)) return false;
+        const AstSExpr* const sexprp = VN_AS(nodep, SExpr);
+        return !VN_AS(sexprp->delayp(), Delay)->isUnbounded();
+    }
+
+    static bool nestedDisabledPropertyHasSingleOutcome(const AstProperty* const propp) {
+        if (!canLowerNestedDisabledProperty(propp)) return false;
+        const AstPropSpec* const specp = getPropertyExprp(propp);
+        const AstNodeExpr* nodep = VN_AS(specp->propp(), NodeExpr);
+        while (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            if (implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())) return false;
+            nodep = implp->rhsp();
+        }
+        return isFixedLinearSequence(nodep) || isFiniteRangedLinearSequence(nodep)
+               || (isMultiEndpointLinearAntecedent(nodep)
+                   && !VN_AS(VN_AS(nodep, SExpr)->delayp(), Delay)->isUnbounded());
     }
 
     // Return true only when lowerFixedLinearSequence can emit one exact Assertion VPI step
@@ -4181,7 +4200,7 @@ private:
         }
         if (const AstFuncRef* const refp = VN_CAST(nodep, FuncRef)) {
             const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
-            return canLowerNestedDisabledProperty(propp);
+            return nestedDisabledPropertyHasSingleOutcome(propp);
         }
         if (isSingleOutcomeFirstMatchOperand(nodep)) return true;
         PropertyBinaryParts parts{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
@@ -4360,7 +4379,7 @@ private:
         if (!propertyBinaryParts(const_cast<AstNodeExpr*>(nodep), parts)) return false;
         const bool hasNestedProperty = nodep->exists([](const AstFuncRef* const refp) {
             const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
-            return canLowerNestedDisabledProperty(propp);
+            return nestedDisabledPropertyHasSingleOutcome(propp);
         });
         if ((parts.kind == PropertyBinaryKind::AND || parts.kind == PropertyBinaryKind::OR)
             && !nodep->exists([](const AstImplication*) { return true; })
@@ -4547,7 +4566,7 @@ private:
                 PropertyBinaryParts nested{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
                 if (AstFuncRef* const refp = VN_CAST(operandp, FuncRef)) {
                     const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
-                    UASSERT_OBJ(canLowerNestedDisabledProperty(propp), refp,
+                    UASSERT_OBJ(nestedDisabledPropertyHasSingleOutcome(propp), refp,
                                 "Unsupported property operand reached binary lowering");
                     loweredp = lowerNestedDisabledProperty(
                         refp, new AstPExprClause{flp}, semanticClockp, newCancelp());
@@ -7758,7 +7777,9 @@ private:
                                                  std::set<const AstSequence*>& visiting) {
         if (!visiting.emplace(seqp).second) return false;
         const AstNodeExpr* const bodyp = getSequenceBodyExprp(seqp);
-        bool supported = bodyp && isFixedLinearSequence(bodyp)
+        bool supported = bodyp
+                         && (isFixedLinearSequence(bodyp)
+                             || isFiniteRangedLinearSequence(bodyp))
                          && !bodyp->exists([](const AstSClocked*) { return true; });
         if (supported) {
             bodyp->foreach([&](const AstFuncRef* const refp) {

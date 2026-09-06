@@ -29,12 +29,8 @@
                                                       : ... note: In instance 't'
    74 |     @(posedge clk) (a, saved = 1) |->
       |     ^
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:88:41: Unsupported: property instance inside a multi-cycle property expression
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:85:41: Unsupported: property instance inside a multi-cycle property expression
                                                        : ... note: In instance 't'
-   88 |   assert property (@(posedge clk) d |-> p_disabled_range);
-      |                                         ^~~~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:96:41: Unsupported: property instance inside a multi-cycle property expression
-                                                       : ... note: In instance 't'
-   96 |   assert property (@(posedge clk) e |-> p_disabled_ranged_implication);
+   85 |   assert property (@(posedge clk) e |-> p_disabled_ranged_implication);
       |                                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %Error: Exiting due to

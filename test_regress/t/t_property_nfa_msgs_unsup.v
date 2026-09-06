@@ -76,17 +76,6 @@ module t (
   endproperty
   assert property (p_cumulative_delay_limit);
 
-  // A ranged named sequence under an independently disabled nested property still needs a
-  // multi-endpoint child-outcome policy. Reject it cleanly without leaving the sequence marked
-  // as referenced after the enclosing property expression is removed.
-  sequence s_disabled_range;
-    b ##[1:2] c;
-  endsequence
-  property p_disabled_range;
-    disable iff (a) s_disabled_range;
-  endproperty
-  assert property (@(posedge clk) d |-> p_disabled_range);
-
   // A ranged antecedent can start multiple child consequences. The nested disabled-property
   // path intentionally accepts only one fixed antecedent endpoint until it owns that
   // multiplicity explicitly.
