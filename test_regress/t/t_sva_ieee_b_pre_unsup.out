@@ -2,28 +2,32 @@
    19 |     @(posedge clk2) b;
       |     ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:51:7: Unsupported: nested sequence match item inside first_match with match items (IEEE 1800-2023 16.9.8, 16.11)
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:47:7: Unsupported: nested sequence match item inside first_match with match items (IEEE 1800-2023 16.9.8, 16.11)
                                                    : ... note: In instance 't'
-   51 |       first_match((a, note_match()) throughout (b ##1 c), note_match()));
+   47 |       first_match((a, note_match()) throughout (b ##1 c), note_match()));
       |       ^~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:55:7: Unsupported: first_match with sequence match items on a non-linear or unbounded sequence (IEEE 1800-2023 16.9.8, 16.11)
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:52:7: Unsupported: first_match with sequence match items on a non-linear or unbounded sequence (IEEE 1800-2023 16.9.8, 16.11)
                                                    : ... note: In instance 't'
-   55 |       first_match(a ##[1:$] (b ##1 c), note_match()));
+   52 |       first_match(a ##[1:$] ((b ##1 c) or (c ##2 d)), note_match()));
+      |       ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:57:7: Unsupported: first_match with sequence match items on a non-linear or unbounded sequence (IEEE 1800-2023 16.9.8, 16.11)
+                                                   : ... note: In instance 't'
+   57 |       first_match(a ##[1:$] b[->2], note_match()));
       |       ^~~~~~~~~~~
 %Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:27:41: Unsupported: first_match with sequence match items embedded inside a complex property expression (IEEE 1800-2023 16.9.8, 16.11)
                                                     : ... note: In instance 't'
    27 |     (first_match((a ##1 b) or (c ##2 d)), note_match());
       |                                         ^
-%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:82:37: Unsupported: intersect match items in this sequence composition (IEEE 1800-2023 16.9.6, 16.10, 16.11)
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:79:37: Unsupported: intersect match items in this sequence composition (IEEE 1800-2023 16.9.6, 16.10, 16.11)
                                                     : ... note: In instance 't'
-   82 |       ((a, note_match()) ##[1:$] b) intersect (c ##1 d));
+   79 |       ((a, note_match()) ##[1:$] b) intersect (c ##1 d));
       |                                     ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:86:13: Unsupported: non-linear expect property expression (IEEE 1800-2023 16.17)
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:83:13: Unsupported: non-linear expect property expression (IEEE 1800-2023 16.17)
                                                     : ... note: In instance 't'
-   86 |     expect (@(posedge clk) (a ##[1:$] b) or (c ##1 d));
+   83 |     expect (@(posedge clk) (a ##[1:$] b) or (c ##1 d));
       |             ^
-%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:90:44: Unsupported: non-linear multiclocked sequence or property (IEEE 1800-2023 16.13)
+%Error-UNSUPPORTED: t/t_sva_ieee_b_pre_unsup.v:87:44: Unsupported: non-linear multiclocked sequence or property (IEEE 1800-2023 16.13)
                                                     : ... note: In instance 't'
-   90 |   a_multiclock_nonlinear: assert property (@(posedge clk)
+   87 |   a_multiclock_nonlinear: assert property (@(posedge clk)
       |                                            ^
 %Error: Exiting due to
