@@ -1726,3 +1726,8 @@ a stage complete:
   11 and 22, same-tick completion, and asynchronous disable cancellation followed by
   recovery. The existing fixed/ranged `throughout` NFA tests and goto repetition tests
   remain on their compact paths and pass unchanged.
+- 2026-09-07: Added the project-derived `first_match(a ##[N:$] b) |=> ##[L:H] c`
+  path. The earliest unbounded antecedent endpoint now feeds one bounded consequent
+  search while preserving property-local payload and overlapping root multiplicity.
+  Bare and match-item-bearing `first_match` antecedents share the same ownership path;
+  a ranged consequence match item executes only after its selected endpoint succeeds.

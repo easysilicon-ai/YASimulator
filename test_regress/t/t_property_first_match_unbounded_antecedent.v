@@ -20,17 +20,28 @@ module t (
   wire start = cyc == 1 || cyc == 4;
   wire endpoint = cyc == 5 || cyc == 7;
   wire disabled = cyc == 3;
+  wire start_earliest = cyc == 12;
+  wire endpoint_earliest = cyc == 14 || cyc == 16;
   int selected_calls = 0;
   int selected_sum = 0;
   int origin_sum = 0;
   int hits = 0;
   int assertion_passes = 0;
   int assertion_failures = 0;
+  int earliest_passes = 0;
+  int earliest_failures = 0;
+  int earliest_calls = 0;
+  int earliest_sum = 0;
 
   function void record_selected(int selected, int origin);
     selected_calls++;
     selected_sum += selected;
     origin_sum += origin;
+  endfunction
+
+  function void record_earliest(int selected);
+    earliest_calls++;
+    earliest_sum += selected;
   endfunction
 
   property p_unbounded_first;
@@ -54,12 +65,25 @@ module t (
     assertion_passes++;
   else assertion_failures++;
 
+  // Both cycles 14 and 16 are legal sequence endpoints.  first_match must publish only the
+  // earliest one; publishing every endpoint would produce an extra outcome and action.
+  property p_earliest_observable;
+    int selected;
+    @(posedge clk)
+        first_match(start_earliest ##[1:$] endpoint_earliest, selected = cyc)
+        |=> 1'b1 ##1 ((selected == 14), record_earliest(selected));
+  endproperty
+
+  a_earliest_observable: assert property (p_earliest_observable)
+    earliest_passes++;
+  else earliest_failures++;
+
   initial $assertvacuousoff;
 
   always @(posedge clk) cyc <= cyc + 1;
 
   always @(negedge clk) begin
-    if (cyc == 11) begin
+    if (cyc == 20) begin
       // The cycle-1 attempt is canceled at cycle 3. The cycle-4 attempt selects endpoint 7;
       // endpoint 5 is before its lower bound and cannot complete it.
       `checkd(hits, 1);
@@ -68,6 +92,10 @@ module t (
       `checkd(selected_calls, 1);
       `checkd(selected_sum, 7);
       `checkd(origin_sum, 4);
+      `checkd(earliest_passes, 1);
+      `checkd(earliest_failures, 0);
+      `checkd(earliest_calls, 1);
+      `checkd(earliest_sum, 14);
       $write("*-* All Finished *-*\n");
       $finish;
     end
