@@ -4763,7 +4763,8 @@ class AssertNfaVisitor final : public VNVisitor {
             if (!propp || !visitingProps.emplace(propp).second) return;
             const AstPropSpec* const specp = getPropertySpecp(propp);
             dynamic
-                = propertyHasLocalFormal(propp) || propertyHasLocalMatchPayload(propp)
+                = (specp && specp->disablep()) || propertyHasLocalFormal(propp)
+                  || propertyHasLocalMatchPayload(propp)
                   || isProcessMatchSpec(specp) || isProcessFirstMatchSpec(specp)
                   || isProcessFirstMatchConsequentSpec(specp)
                   || isProcessFirstMatchAntecedentSpec(specp) || isProcessFiniteWithinSpec(specp)
@@ -5879,7 +5880,7 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp->v3warn(E_UNSUPPORTED,
                             "Unsupported: property instance inside a multi-cycle property "
                             "expression");
-            VL_DO_DANGLING(pushDeletep(assertp->unlinkFrBack()), assertp);
+            replaceBodyOnBuildError(propp->fileline(), propp, /*errorEmitted=*/true);
             return nullptr;
         }
         if (isBareTopLevelUntil(propp)) return nullptr;
