@@ -1681,6 +1681,59 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetBit();
         }
     }
+    // Recognize finite sequence trees whose range or repetition creates multiple endpoint paths.
+    // V3AssertPre performs the bounded expansion and reports its implementation limit.
+    static bool isFiniteExpandedSequence(const AstNodeExpr* const nodep, bool& expanded) {
+        if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            return isFiniteExpandedSequence(exprStmtp->resultp(), expanded);
+        }
+        if (const AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            if (throughoutp->lhsp()->isMultiCycleSva()
+                || throughoutp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+                return false;
+            }
+            return isFiniteExpandedSequence(throughoutp->rhsp(), expanded);
+        }
+        if (VN_IS(nodep, SClocked) || VN_IS(nodep, SGotoRep)) return false;
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            const AstConst* const minp = VN_CAST(repp->countp(), Const);
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            if (repp->unbounded() || !minp || (repp->maxCountp() && !maxp)) return false;
+            const uint64_t minCount = minp->toUQuad();
+            const uint64_t maxCount = maxp ? maxp->toUQuad() : minCount;
+            if (!minCount || maxCount < minCount) return false;
+            bool operandExpanded = false;
+            if (!isFiniteExpandedSequence(repp->exprp(), operandExpanded)) return false;
+            expanded = operandExpanded || minCount != maxCount;
+            return true;
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            const AstConst* const lop = delayp ? VN_CAST(delayp->lhsp(), Const) : nullptr;
+            const AstConst* const hip
+                = delayp && delayp->isRangeDelay() ? VN_CAST(delayp->rhsp(), Const) : lop;
+            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded() || !lop || !hip) {
+                return false;
+            }
+            const uint64_t lo = lop->toUQuad();
+            const uint64_t hi = hip->toUQuad();
+            if (hi < lo) return false;
+            bool preExpanded = false;
+            bool endpointExpanded = false;
+            if ((sexprp->preExprp()
+                 && !isFiniteExpandedSequence(sexprp->preExprp(), preExpanded))
+                || !isFiniteExpandedSequence(sexprp->exprp(), endpointExpanded)) {
+                return false;
+            }
+            expanded = preExpanded || endpointExpanded || lo != hi;
+            return true;
+        }
+        if (nodep->isMultiCycleSva() || nodep->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        expanded = false;
+        return true;
+    }
     void visit(AstPropAlways* nodep) override {
         // IEEE 1800-2023 16.12.11
         assertAtExpr(nodep);
@@ -1801,7 +1854,12 @@ class WidthVisitor final : public VNVisitor {
             };
             const bool processLivenessAlways = processContext && !loUnbounded && !hiUnbounded
                                                && isLivenessOperand(propp);
-            if (hasPropertyOp && !processLinearAlways && !processLivenessAlways) {
+            bool hasFiniteExpansion = false;
+            const bool processExpandedAlways
+                = processContext && !loUnbounded && !hiUnbounded
+                  && isFiniteExpandedSequence(propp, hasFiniteExpansion) && hasFiniteExpansion;
+            if (hasPropertyOp && !processLinearAlways && !processLivenessAlways
+                && !processExpandedAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"
                               " always (IEEE 1800-2023 16.12.11)");

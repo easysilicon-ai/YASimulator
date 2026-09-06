@@ -2281,13 +2281,17 @@ private:
     // property-OR scheduler so the first successful endpoint resolves the attempt once, and
     // exhaustion reports exactly one failure.  Cover sequences deliberately use the separate
     // all-endpoint producer below.
-    static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
-        const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+    static bool isFiniteExpandedSequenceOutcomeOperand(const AstNodeExpr* const sequencep) {
         if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)) return false;
         size_t count = 0;
         return finiteRangeExpansionCount(
                    sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
                && count > 1;
+    }
+
+    static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        return isFiniteExpandedSequenceOutcomeOperand(sequencep);
     }
 
     static bool expandedSequencePropertyExceedsLimit(const AstPropSpec* specp) {
@@ -4331,6 +4335,7 @@ private:
                               || isLivenessPropertyOperand(operandp);
         if (!temporal) return false;
         if (isSingleOutcomeLinearImplication(operandp)) return true;
+        if (isFiniteExpandedSequenceOutcomeOperand(operandp)) return true;
         // A weak outer always can publish one EOS result only when every still-pending operand
         // also succeeds weakly.  A strong outer always rejects an incomplete window regardless
         // of the operand's strength, so either liveness polarity is safe there.
@@ -4672,7 +4677,8 @@ private:
         return resultp;
     }
 
-    AstNode* lowerBoundedAlways(AstPropAlways* alwaysp, AstSenItem* semanticClockp) {
+    AstNode* lowerBoundedAlways(AstPropAlways* alwaysp, AstSenItem* semanticClockp,
+                                const std::vector<AstVar*>& attemptLocals) {
         FileLine* const flp = alwaysp->fileline();
         const uint64_t lo = VN_AS(alwaysp->loBoundp(), Const)->toUQuad();
         const uint64_t hi = VN_AS(alwaysp->hiBoundp(), Const)->toUQuad();
@@ -4722,6 +4728,8 @@ private:
                     bool ignoredEosPass = false;
                     loweredp
                         = lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp);
+                } else if (isFiniteExpandedSequenceOutcomeOperand(operandp)) {
+                    loweredp = lowerExpandedSequenceProperty(operandp, attemptLocals);
                 } else if (VN_IS(operandp, Implication)) {
                     loweredp = lowerLinearImplicationTree(operandp, new AstPExprClause{flp},
                                                           semanticClockp);
@@ -4833,14 +4841,15 @@ private:
         return bodyp;
     }
 
-    AstNode* lowerBoundedAlwaysConsequent(AstImplication* implp, AstSenItem* semanticClockp) {
+    AstNode* lowerBoundedAlwaysConsequent(AstImplication* implp, AstSenItem* semanticClockp,
+                                          const std::vector<AstVar*>& attemptLocals) {
         FileLine* const flp = implp->fileline();
         AstNodeExpr* const antecedentp = implp->lhsp()->unlinkFrBack();
         AstPropAlways* const alwaysp = VN_AS(implp->rhsp()->unlinkFrBack(), PropAlways);
         AstNode* continuationp
             = isImmediatePropertyOutcomeOperand(alwaysp->propp())
                   ? lowerBooleanBoundedAlways(alwaysp, semanticClockp)
-                  : lowerBoundedAlways(alwaysp, semanticClockp);
+                  : lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals);
         if (!implp->isOverlapped()) {
             UASSERT_OBJ(semanticClockp, implp, "Bounded always implication has no semantic clock");
             continuationp = makeMulticlockWait(flp, semanticClockp,
@@ -8186,6 +8195,7 @@ private:
                       || isProcessFiniteExpandedFollowedBySpec(propExprp)
                       || isProcessMaterializedThroughoutSpec(propExprp)
                       || isProcessBoundedAlwaysConsequentSpec(propExprp)
+                      || isProcessBoundedAlwaysSpec(propExprp)
                       || isProcessNexttimeConsequentSpec(propExprp)
                       || isProcessLivenessPropertyBinaryConsequentSpec(propExprp)
                       || isProcessFixedPropertyBinary(VN_AS(propExprp->propp(), NodeExpr))
@@ -11136,9 +11146,11 @@ private:
             const bool strong = boundedAlwaysConsequentp->isStrong();
             AstImplication* const implicationp
                 = VN_AS(nodep->propp()->unlinkFrBack(), Implication);
+            const std::vector<AstVar*> attemptLocals = m_dynamicPropLocals;
             AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
             addDynamicAttemptLocals(bodyp);
-            bodyp->addStmtsp(lowerBoundedAlwaysConsequent(implicationp, semanticClockp));
+            bodyp->addStmtsp(
+                lowerBoundedAlwaysConsequent(implicationp, semanticClockp, attemptLocals));
             AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
             UASSERT_OBJ(assertionp, nodep,
                         "Bounded always consequence has no enclosing assertion");
@@ -11160,9 +11172,11 @@ private:
             } else {
                 FileLine* const flp = alwaysp->fileline();
                 const bool strong = alwaysp->isStrong();
+                const std::vector<AstVar*> attemptLocals = m_dynamicPropLocals;
                 AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
                 addDynamicAttemptLocals(bodyp);
-                bodyp->addStmtsp(lowerBoundedAlways(alwaysp, semanticClockp));
+                bodyp->addStmtsp(
+                    lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals));
                 AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
                 UASSERT_OBJ(assertionp, nodep, "Bounded always has no enclosing assertion");
                 nodep->propp(pexprp);

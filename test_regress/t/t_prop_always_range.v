@@ -1,0 +1,115 @@
+// DESCRIPTION: Verilator: Bounded always with a finite ranged sequence operand
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv, expv) do if ((gotv) !== (expv)) begin \
+  $write("%%Error: %s:%0d: got=%0d exp=%0d\n", \
+         `__FILE__, `__LINE__, (gotv), (expv)); \
+  `stop; \
+end while (0)
+// verilog_format: on
+
+module t;
+  timeunit 1ns;
+  timeprecision 1ps;
+
+  bit clk = 0;
+  bit cancel = 0;
+  bit a = 0;
+  bit b = 0;
+  int current = 0;
+  int initializer_calls = 0;
+  int passes = 0;
+  int failures = 0;
+
+  initial forever #1 clk = ~clk;
+  initial $assertvacuousoff;
+
+  function automatic int capture_initializer(input int value);
+    initializer_calls++;
+    return value;
+  endfunction
+
+  property p_always_range(local input int expected);
+    int origin = capture_initializer(expected);
+    int saved;
+    disable iff (cancel)
+        always [0:1]
+            ((a, saved = current) ##[1:2]
+             (b && current == saved + 10 && origin == expected));
+  endproperty
+
+  task automatic arm(input int expected);
+    assert property (@(posedge clk) p_always_range(expected)) begin
+      passes++;
+      $display("ALWAYS_RANGE_PASS");
+    end else begin
+      failures++;
+      $display("ALWAYS_RANGE_FAIL");
+    end
+  endtask
+
+  task automatic clear_inputs;
+    a = 0;
+    b = 0;
+    current = 0;
+  endtask
+
+  initial begin
+    #0.1;
+
+    // Offset 0 captures 10 and completes at the same tick that offset 1 captures 20. The two
+    // bounded-always children must not share the property local. Offset 1 then completes with 30.
+    a = 1;
+    current = 10;
+    arm(101);
+    @(negedge clk);
+    a = 1;
+    b = 1;
+    current = 20;
+    @(negedge clk);
+    a = 0;
+    b = 1;
+    current = 30;
+    @(negedge clk);
+    clear_inputs();
+    repeat (2) @(negedge clk);
+
+    // The offset-0 child exhausts both candidate endpoints, so the outer property fails once
+    // and cancels the still-live offset-1 child.
+    a = 1;
+    current = 40;
+    arm(202);
+    @(negedge clk);
+    a = 1;
+    current = 50;
+    @(negedge clk);
+    a = 0;
+    current = 60;
+    @(negedge clk);
+    clear_inputs();
+    repeat (2) @(negedge clk);
+
+    // Asynchronous disable cancels all ranged children without publishing an outer outcome.
+    a = 1;
+    current = 70;
+    arm(303);
+    @(negedge clk);
+    a = 1;
+    current = 80;
+    #0.2 cancel = 1;
+    #0.2 cancel = 0;
+    clear_inputs();
+    repeat (3) @(negedge clk);
+
+    `checkd(initializer_calls, 3);
+    `checkd(passes, 1);
+    `checkd(failures, 1);
+    $display("*-* All Finished *-*");
+    $finish;
+  end
+endmodule
