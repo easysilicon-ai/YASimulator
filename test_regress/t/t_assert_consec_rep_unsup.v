@@ -9,10 +9,9 @@ module t (
 );
   logic a, b;
 
-  // Unsupported: multi-cycle sequence expression inside consecutive repetition
-  assert property (@(posedge clk) (a ##1 b) [* 2] |-> a);
-
-  // Unsupported: the same operand restriction applies to unbounded repetition
-  assert property (@(posedge clk) (a ##1 b) [* 2:$] |-> a);
+  // A finite outer endpoint can bound a nested within consequence, but an unbounded outer
+  // window still needs an unbounded nonlinear endpoint composer.
+  assert property (@(posedge clk) (a ##[1:2] b) [* 2:$]
+                   |-> ((a ##1 b) within (a ##[1:$] b)));
 
 endmodule

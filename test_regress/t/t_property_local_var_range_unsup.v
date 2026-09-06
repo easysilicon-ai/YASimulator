@@ -11,9 +11,8 @@ module t (
   int cyc;
   logic valid;
 
-  // Range delay (##[1:3]) over a property-local match-item capture is
-  // not yet supported: per-attempt storage is needed to disambiguate
-  // overlapping in-flight attempts.
+  // Keep the now-supported ranged-delay shape next to the remaining composite
+  // boundaries so this negative test also protects against losing that support.
   property p_range;
     int prev;
     @(posedge clk) (valid,
@@ -22,8 +21,9 @@ module t (
   endproperty
   assert property (p_range);
 
-  // Composite sequence operator (sequence `and`) under a captured local
-  // variable reference is also out of scope for the v1 substitution.
+  // A fixed-linear sequence `and` with read-only payload is supported; branch
+  // match-item writes and the nested ranged compositions below remain separate
+  // dynamic-payload boundaries.
   property p_composite;
     int snap;
     @(posedge clk) (valid,
@@ -53,6 +53,24 @@ module t (
     ) |-> ##2 (1'b1 ##[1:3] (cyc > snap));
   endproperty
   assert property (p_nested_in_body);
+
+  // As an implication antecedent, every unbounded repetition endpoint must start a distinct
+  // consequent. This all-endpoints consumer still needs the general runtime endpoint producer.
+  property p_unbounded_repeated_nested_match_item;
+    int snap;
+    int endpoint;
+    @(posedge clk) ((valid, snap = cyc) ##0
+        (((1'b1 ##[1:3] (cyc > snap, endpoint = cyc)) ##1
+            (cyc > endpoint))[*2:$])) |-> 1'b1;
+  endproperty
+  assert property (p_unbounded_repeated_nested_match_item);
+
+  // This direct match item cannot use the static $past substitution when the consequent is an
+  // unbounded composite sequence.  Keep the remaining NFA diagnostic reachable until that
+  // endpoint graph moves to the dynamic attempt backend.
+  int direct_snap;
+  assert property (@(posedge clk) (valid, direct_snap = cyc) |->
+      ((cyc > direct_snap) within (1'b1 ##[1:$] valid)));
 
   always @(posedge clk) begin
     cyc <= cyc + 1;

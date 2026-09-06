@@ -58,6 +58,7 @@ public:
         return names[m_e];
     }
     bool isAccept() const { return m_e == ACCEPT_ON || m_e == SYNC_ACCEPT_ON; }
+    bool isSync() const { return m_e == SYNC_ACCEPT_ON || m_e == SYNC_REJECT_ON; }
 };
 
 //######################################################################
@@ -850,6 +851,7 @@ public:
         ARRAY_UNIQUE_INDEX,
         ARRAY_XOR,
         ASSOC_CLEAR,
+        ASSOC_DEFAULT_SET,
         ASSOC_ERASE,
         ASSOC_EXISTS,
         ASSOC_FIRST,
@@ -865,8 +867,11 @@ public:
         DYN_POP_FRONT,
         DYN_PUSH,
         DYN_PUSH_FRONT,
+        DYN_DEFAULT_SET,
         DYN_RENEW,
         DYN_RENEW_COPY,
+        DYN_RENEW_COPY_FILL,
+        DYN_RENEW_FILL,
         DYN_RESIZE,
         DYN_SIZE,
         DYN_SLICE,
@@ -922,6 +927,7 @@ public:
         SCHED_RESUME,
         SCHED_RESUME_ZERO_DELAY,
         SCHED_RESUMPTION,
+        SCHED_SAMPLING,
         SCHED_TRIGGER,
         UNPACKED_ASSIGN,
         UNPACKED_FILL,
@@ -1004,6 +1010,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {ARRAY_UNIQUE_INDEX, "unique_index", true}, \
            {ARRAY_XOR, "xor", true}, \
            {ASSOC_CLEAR, "clear", false}, \
+           {ASSOC_DEFAULT_SET, "default_set", false}, \
            {ASSOC_ERASE, "erase", false}, \
            {ASSOC_EXISTS, "exists", true}, \
            {ASSOC_FIRST, "first", false}, \
@@ -1019,8 +1026,11 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {DYN_POP_FRONT, "pop_front", false}, \
            {DYN_PUSH, "push", false}, \
            {DYN_PUSH_FRONT, "push_front", false}, \
+           {DYN_DEFAULT_SET, "default_set", false}, \
            {DYN_RENEW, "renew", false}, \
            {DYN_RENEW_COPY, "renew_copy", false}, \
+           {DYN_RENEW_COPY_FILL, "renew_copy_fill", false}, \
+           {DYN_RENEW_FILL, "renew_fill", false}, \
            {DYN_RESIZE, "resize", false}, \
            {DYN_SIZE, "size", true}, \
            {DYN_SLICE, "slice", true}, \
@@ -1076,6 +1086,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {SCHED_RESUME, "resume", false}, \
            {SCHED_RESUME_ZERO_DELAY, "resumeZeroDelay", false}, \
            {SCHED_RESUMPTION, "resumption", false}, \
+           {SCHED_SAMPLING, "sampling", false}, \
            {SCHED_TRIGGER, "trigger", false}, \
            {UNPACKED_ASSIGN, "assign", false}, \
            {UNPACKED_FILL, "fill", false}, \

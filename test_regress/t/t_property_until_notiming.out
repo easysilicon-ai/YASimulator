@@ -1,0 +1,14 @@
+%Error-NEEDTIMINGOPT: t/t_property_until_implication.v:30:46: Use --timing or --no-timing to specify how temporal assertion processes should be handled
+                                                            : ... note: In instance 't'
+   30 |   assert property (@(posedge clk) trig |=> c until d)
+      |                                              ^~~~~
+                      ... For error description see https://verilator.org/warn/NEEDTIMINGOPT?v=latest
+%Error-NEEDTIMINGOPT: t/t_property_until_implication.v:39:46: Use --timing or --no-timing to specify how temporal assertion processes should be handled
+                                                            : ... note: In instance 't'
+   39 |   assert property (@(posedge clk) trig |=> c until_with d)
+      |                                              ^~~~~~~~~~
+%Error-NEEDTIMINGOPT: t/t_property_until_implication.v:50:46: Use --timing or --no-timing to specify how temporal assertion processes should be handled
+                                                            : ... note: In instance 't'
+   50 |   assert property (@(posedge clk) trig |=> 0 until 1);
+      |                                              ^~~~~
+%Error: Exiting due to

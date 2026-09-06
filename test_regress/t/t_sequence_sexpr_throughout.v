@@ -26,10 +26,12 @@ module t (
   wire c    = crc[12];
 
   int count_fail1 = 0;
+  int count_fail1_ref = 0;
   int count_fail2 = 0;
   int count_fail3 = 0;
   int count_fail4 = 0;
   int count_fail5 = 0;
+  int count_fail5_attempts = 0;
   int count_fail6 = 0;
 
   // Test 1: a |-> (cond throughout (1'b1 ##3 1'b1))
@@ -37,6 +39,13 @@ module t (
   assert property (@(posedge clk) disable iff (cyc < 10)
       a |-> (cond throughout (1'b1 ##3 1'b1)))
     else count_fail1 <= count_fail1 + 1;
+
+  // The same property with throughout expanded over every fixed sequence
+  // position. This structurally independent form is the executable oracle for
+  // overlapping-attempt failure multiplicity.
+  assert property (@(posedge clk) disable iff (cyc < 10)
+      a |-> (cond ##1 cond ##1 cond ##1 cond))
+    else count_fail1_ref <= count_fail1_ref + 1;
 
   // Test 2: a |-> (cond throughout (1'b1 ##1 b))
   // If a fires, cond must hold for 2 ticks and b must be true at tick +1.
@@ -56,9 +65,16 @@ module t (
     else count_fail4 <= count_fail4 + 1;
 
   // Test 5: throughout with temporal 'and' on RHS
+  // Forty attempts fail, but four pairs resolve in the same time slots.  Assertion action
+  // blocks execute in Reactive, and the two nonblocking updates in each colliding pair read
+  // the same old value, so count_fail5 advances 36 times while the blocking attempt counter
+  // records all 40 outcomes.
   assert property (@(posedge clk) disable iff (cyc < 10)
       a |-> (a throughout ((b ##1 c) and (c ##1 b))))
-    else count_fail5 <= count_fail5 + 1;
+    else begin
+      count_fail5_attempts++;
+      count_fail5 <= count_fail5 + 1;
+    end
 
   // Test 6: nested throughout
   assert property (@(posedge clk) disable iff (cyc < 10)
@@ -86,13 +102,12 @@ module t (
     end else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
       `checkd(count_fail1, 28);
+      `checkd(count_fail1_ref, 28);
       `checkd(count_fail2, 33);
       `checkd(count_fail3, 31);
       `checkd(count_fail4, 35);
-      // count_fail5: NFA undercounts by 12; throughout+temporal-and first-step
-      // rejection is a known limitation of the SAnd combiner architecture
-      // (propagating isTopLevelStep causes double-counting; fix is future work).
-      `checkd(count_fail5, 25);  // All other sims: 36
+      `checkd(count_fail5, 36);
+      `checkd(count_fail5_attempts, 40);
       `checkd(count_fail6, 33);
       $write("*-* All Finished *-*\n");
       $finish;

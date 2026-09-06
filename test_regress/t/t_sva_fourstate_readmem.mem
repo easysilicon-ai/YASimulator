@@ -1,0 +1,9 @@
+// DESCRIPTION: Verilator: Four-state readmem data
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+1_23456789_abcdef01
+x_23456789_abcdef01
+z_23456789_abcdef01

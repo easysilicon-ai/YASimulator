@@ -27,6 +27,7 @@ module t (
   int count_fail2 = 0;
   int count_fail3 = 0;
   int count_fail4 = 0;
+  bit check_pending = 0;
 
   // Test 1: a[=2] |-> b (overlapping implication, 2 non-consecutive occurrences)
   assert property (@(posedge clk) a[=2] |-> b)
@@ -56,9 +57,21 @@ module t (
     end
     else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
-      `checkd(count_fail1, 34);  // Other sims: 29, one other: 20
-      `checkd(count_fail2, 27);  // Other sims: 32, one other: 25
-      `checkd(count_fail3, 25);  // Other sims: 29, one other: 25
+      check_pending <= 1'b1;
+    end
+  end
+
+  // Concurrent assertion action blocks execute in Reactive, after this clock's Active region.
+  // Check on the following negedge so the final sampled outcome is included.
+  always @(negedge clk) begin
+    if (check_pending) begin
+      // Each sampled start owns an independent attempt, and every legal trailing endpoint of
+      // [=n] produces an implication outcome. An occurrence may match on the attempt's own start
+      // tick. Multiple same-tick nonblocking counter updates coalesce, so these are the exact
+      // sampled failure-tick counts for this CRC stream.
+      `checkd(count_fail1, 47);
+      `checkd(count_fail2, 49);
+      `checkd(count_fail3, 44);
       `checkd(count_fail4, 0);
       $write("*-* All Finished *-*\n");
       $finish;

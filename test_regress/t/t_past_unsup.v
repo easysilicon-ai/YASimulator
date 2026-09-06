@@ -13,8 +13,8 @@ module t (/*AUTOARG*/
   input int num;
 
   always @ (posedge clk) begin
-    if ($past(d, 1, 1)) $stop;  // Unsup
-    if ($past(d, 1, 1, )) $stop;  // Unsup
-    if ($past(d, 1, 1, @(posedge clk))) $stop;  // Unsup
+    if ($past(d, 1, 1)) $stop;
+    if ($past(d, 1, 1, )) $stop;
+    if ($past(d, 1, 1, @(posedge clk))) $stop;
   end
 endmodule

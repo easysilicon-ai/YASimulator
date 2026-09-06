@@ -17,7 +17,9 @@ module t (
   bit a1, a2, a3, b1;
   int cyc;
   int seq_hits, seq_hits2, ref_hits, one_hits, dc_hits;
-  int rng_hits, rng_ref;
+  int rng_hits, rng_ref, or_hits, or_ref;
+  int goto_exact_hits, goto_exact_ref, goto_range_hits, goto_range_ref;
+  bit goto_seen_a;
 
   // verilog_format: off  // verible does not support clocking events inside sequence declarations
   sequence seq;
@@ -30,6 +32,18 @@ module t (
 
   sequence seq_rng;
     @(posedge clk) a ##[1:3] b;
+  endsequence
+
+  sequence seq_or;
+    @(posedge clk) (a ##1 b) or (a ##2 b);
+  endsequence
+
+  sequence seq_goto_exact;
+    @(posedge clk) a[->2];
+  endsequence
+
+  sequence seq_goto_range;
+    @(posedge clk) a[->1:2];
   endsequence
   // verilog_format: on
 
@@ -63,10 +77,28 @@ module t (
     @seq_rng;
     rng_hits = rng_hits + 1;
   end
+  initial forever begin
+    @seq_or;
+    or_hits = or_hits + 1;
+  end
+  initial forever begin
+    @seq_goto_exact;
+    goto_exact_hits = goto_exact_hits + 1;
+  end
+  initial forever begin
+    @seq_goto_range;
+    goto_range_hits = goto_range_hits + 1;
+  end
 
   always @(posedge clk) begin
     if (a2 && b1 && c) ref_hits = ref_hits + 1;
     if (b && (a1 || a2 || a3)) rng_ref = rng_ref + 1;
+    if (b && (a1 || a2)) or_ref = or_ref + 1;
+    if (a) begin
+      goto_range_ref = goto_range_ref + 1;
+      if (goto_seen_a) goto_exact_ref = goto_exact_ref + 1;
+      goto_seen_a = 1;
+    end
     a3 <= a2;
     a2 <= a1;
     a1 <= a;
@@ -92,6 +124,10 @@ module t (
     `checkd(dc_hits, 14);
     `checkd(rng_hits, 26);
     `checkd(rng_ref, 26);
+    `checkd(or_hits, 23);
+    `checkd(or_ref, 23);
+    `checkd(goto_exact_hits, goto_exact_ref);
+    `checkd(goto_range_hits, goto_range_ref);
     $write("*-* All Finished *-*\n");
   end
 endmodule

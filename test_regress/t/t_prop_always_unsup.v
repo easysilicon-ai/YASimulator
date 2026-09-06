@@ -8,9 +8,8 @@ module t (input clk);
   logic a;
   logic b;
 
-  // Nested sequence/property operators inside bounded always.
-  assert property (@(posedge clk) always [0:3] (a |-> b));
-  assert property (@(posedge clk) always [0:3] (a |=> b));
-  assert property (@(posedge clk) always [0:3] (a ##1 b));
+  // Non-linear and excessively large temporal operands retain clean diagnostics.
+  assert property (@(posedge clk) always [0:3] (a until b));
+  assert property (@(posedge clk) always [0:3] ((a ##[1:2] b) |-> b));
 
 endmodule

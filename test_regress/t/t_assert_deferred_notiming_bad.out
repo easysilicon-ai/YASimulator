@@ -1,0 +1,6 @@
+%Error-NOTIMING: t/t_assert_deferred_timing_bad.v:8:11: Observed deferred assertions require --timing
+                                                      : ... note: In instance 't'
+    8 |   initial assert #0 (1'b1);
+      |           ^~~~~~
+                 ... For error description see https://verilator.org/warn/NOTIMING?v=latest
+%Error: Exiting due to

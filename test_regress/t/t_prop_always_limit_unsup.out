@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:11:35: Unsupported: temporal bounded always window exceeds --assert-unroll-limit
+   11 |   assert property (@(posedge clk) always [0:1024] (a |-> ##1 b));
+      |                                   ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

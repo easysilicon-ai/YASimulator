@@ -148,6 +148,13 @@ define_property(
 
 define_property(
     TARGET
+    PROPERTY VERILATOR_ASSERTIONS
+    BRIEF_DOCS "Verilator assertions enabled"
+    FULL_DOCS "Verilator assertions enabled"
+)
+
+define_property(
+    TARGET
     PROPERTY VERILATOR_COVERAGE
     BRIEF_DOCS "Verilator coverage enabled"
     FULL_DOCS "Verilator coverage enabled"
@@ -418,6 +425,10 @@ function(verilate TARGET)
 
     if(NOT EXISTS "${VARGS_FILE}" OR NOT EXISTS "${VCMAKE_COPY}")
         set(VERILATOR_OUTDATED ON)
+    elseif("${VERILATOR_BIN}" IS_NEWER_THAN "${VCMAKE_COPY}")
+        # Compiler changes can alter both generated sources and manifest metadata.  Re-read the
+        # manifest during configure so target properties such as VM_ASSERT cannot remain stale.
+        set(VERILATOR_OUTDATED ON)
     else()
         file(READ "${VARGS_FILE}" PREVIOUS_VERILATOR_COMMAND)
         if(NOT VERILATOR_COMMAND STREQUAL PREVIOUS_VERILATOR_COMMAND)
@@ -460,6 +471,7 @@ function(verilate TARGET)
         json_get_list(JOPTIONS_CFLAGS "${MANIFEST}" options cflags)
         json_get_list(JOPTIONS_LDFLAGS "${MANIFEST}" options ldflags)
         json_get_bool(JOPTIONS_SYSTEM_C "${MANIFEST}" options system_c)
+        json_get_bool(JOPTIONS_ASSERTIONS "${MANIFEST}" options assertion_runtime)
         json_get_bool(JOPTIONS_COVERAGE "${MANIFEST}" options coverage)
         json_get_bool(JOPTIONS_USE_TIMING "${MANIFEST}" options use_timing)
         json_get_int(JOPTIONS_THREADS "${MANIFEST}" options threads)
@@ -496,6 +508,8 @@ function(verilate TARGET)
             "### Switches...\n"
             "# SystemC output mode?  0/1 (from --sc)\n"
             "set(${VERILATE_PREFIX}_SC ${JOPTIONS_SYSTEM_C})\n"
+            "# Assertion state runtime needed?  0/1\n"
+            "set(${VERILATE_PREFIX}_ASSERTIONS ${JOPTIONS_ASSERTIONS})\n"
             "# Coverage output mode?  0/1 (from --coverage)\n"
             "set(${VERILATE_PREFIX}_COVERAGE ${JOPTIONS_COVERAGE})\n"
             "# Timing mode?  0/1\n"
@@ -636,6 +650,11 @@ function(verilate TARGET)
         set_property(TARGET ${TARGET} PROPERTY VERILATOR_COVERAGE ON)
     endif()
 
+    if(${VERILATE_PREFIX}_ASSERTIONS)
+        # If any verilate() call generates assertion state, define VM_ASSERT in the final build
+        set_property(TARGET ${TARGET} PROPERTY VERILATOR_ASSERTIONS ON)
+    endif()
+
     if(${VERILATE_PREFIX}_SC)
         # If any verilate() call specifies SYSTEMC, define VM_SC in the final build
         set_property(TARGET ${TARGET} PROPERTY VERILATOR_SYSTEMC ON)
@@ -643,6 +662,10 @@ function(verilate TARGET)
 
     if(${VERILATE_PREFIX}_TRACE_FST)
         # If any verilate() call specifies TRACE_FST, define VM_TRACE_FST in the final build
+        get_target_property(VERILATOR_TARGET_TRACE_FST ${TARGET} VERILATOR_TRACE_FST)
+        if(NOT VERILATOR_TARGET_TRACE_FST)
+            set(VERILATOR_ADD_FST_LIBS ON)
+        endif()
         set_property(TARGET ${TARGET} PROPERTY VERILATOR_TRACE ON)
         set_property(TARGET ${TARGET} PROPERTY VERILATOR_TRACE_FST ON)
     endif()
@@ -727,6 +750,7 @@ function(verilate TARGET)
     target_compile_definitions(
         ${TARGET}
         PRIVATE
+            VM_ASSERT=$<BOOL:$<TARGET_PROPERTY:VERILATOR_ASSERTIONS>>
             VM_COVERAGE=$<BOOL:$<TARGET_PROPERTY:VERILATOR_COVERAGE>>
             VM_SC=$<BOOL:$<TARGET_PROPERTY:VERILATOR_SYSTEMC>>
             VM_TRACE=$<BOOL:$<TARGET_PROPERTY:VERILATOR_TRACE>>
@@ -739,8 +763,13 @@ function(verilate TARGET)
 
     target_link_libraries(${TARGET} PUBLIC ${VERILATOR_MT_CFLAGS})
 
-    if(${VERILATE_PREFIX}_TRACE_FST)
-        target_link_libraries(${TARGET} PUBLIC -llz4 -lz)
+    if(VERILATOR_ADD_FST_LIBS)
+        set(VERILATOR_LZ4_CFLAGS "@CFG_LZ4_CFLAGS@")
+        set(VERILATOR_LZ4_LIBS "@CFG_LZ4_LIBS@")
+        separate_arguments(VERILATOR_LZ4_CFLAGS NATIVE_COMMAND "${VERILATOR_LZ4_CFLAGS}")
+        separate_arguments(VERILATOR_LZ4_LIBS NATIVE_COMMAND "${VERILATOR_LZ4_LIBS}")
+        target_compile_options(${TARGET} PRIVATE ${VERILATOR_LZ4_CFLAGS})
+        target_link_libraries(${TARGET} PUBLIC ${VERILATOR_LZ4_LIBS} -lz)
     endif()
 
     target_compile_features(${TARGET} PRIVATE cxx_std_14)

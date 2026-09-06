@@ -31,6 +31,7 @@ class V3Width final {
 public:
     static void width(AstNetlist* nodep) VL_MT_DISABLED;
     static AstNode* widthParamsEdit(AstNode* nodep) VL_MT_DISABLED;
+    static AstNode* widthParamsLateEdit(AstNode* nodep, bool suppressWarnings) VL_MT_DISABLED;
     static AstNode* widthGenerateParamsEdit(AstNode* nodep) VL_MT_DISABLED;
     static AstNode* selectNonConstantRecurse(AstNode* nodep, bool inSel = false) VL_MT_DISABLED;
     static void streamAssignLowerEdit(AstNodeAssign* nodep) VL_MT_DISABLED;

@@ -75,9 +75,15 @@ public:
     struct VarForceInfo final {
         AstVarScope* m_forceVecVscp = nullptr;
         AstVarScope* m_forceRdVscp = nullptr;
+        AstVarScope* m_forceRdUnknownVscp = nullptr;
+        AstVarScope* m_forceRdZVscp = nullptr;
         AstVarScope* m_forceEnVscp = nullptr;
         AstVarScope* m_forceValVscp = nullptr;
+        AstVarScope* m_forceValUnknownVscp = nullptr;
+        AstVarScope* m_forceValZVscp = nullptr;
         AstVarScope* m_varVscp = nullptr;
+        AstVarScope* m_varUnknownVscp = nullptr;
+        AstVarScope* m_varZVscp = nullptr;
         AstVar* m_varp = nullptr;
         AstScope* m_scopep = nullptr;
         std::unordered_map<AstAssignForce*, ForceInfo> m_forces;
@@ -124,8 +130,12 @@ public:
 
     struct ForceHelperVars final {
         AstVar* m_rdVarp = nullptr;
+        AstVar* m_rdUnknownVarp = nullptr;
+        AstVar* m_rdZVarp = nullptr;
         AstVar* m_enVarp = nullptr;
         AstVar* m_valVarp = nullptr;
+        AstVar* m_valUnknownVarp = nullptr;
+        AstVar* m_valZVarp = nullptr;
     };
 
     struct ArraySelInfo final {
@@ -155,6 +165,7 @@ private:
     ForceHelperVarsByVar& m_forceHelperVarsByVar;
     std::vector<VarForceInfo> m_varInfos;  // Indexed by stable variable ID
     std::unordered_map<AstVarScope*, int> m_varToId;
+    std::unordered_map<AstVarScope*, std::pair<int, AstVarScope*>> m_maskToForceRead;
     std::unordered_set<AstVar*> m_clockedWrites;
     std::unordered_map<AstVar*, std::vector<ForceInfo*>> m_rhsDepToForces;
     std::unordered_map<AstScope*, ScopeVarCache> m_scopeVarCaches;
@@ -412,8 +423,26 @@ public:
             readExprp = new AstCond{flp, enRefp, valRefp, baseRefp};
         }
 
-        return new AstAssign{flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE},
-                             readExprp};
+        AstNodeStmt* const valueAssignp = new AstAssign{
+            flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE}, readExprp};
+        auto addMaskUpdate = [&](AstVarScope* baseVscp, AstVarScope* forceValVscp,
+                                 AstVarScope* forceRdVscp) {
+            if (!baseVscp) return;
+            AstVarRef* const maskBaseRefp = new AstVarRef{flp, baseVscp, VAccess::READ};
+            markNonReplaceable(maskBaseRefp);
+            AstNodeExpr* const maskEnRefp
+                = new AstVarRef{flp, varInfo.m_forceEnVscp, VAccess::READ};
+            AstNodeExpr* const maskValRefp = new AstVarRef{flp, forceValVscp, VAccess::READ};
+            AstNodeExpr* const maskReadp = new AstOr{
+                flp, new AstAnd{flp, maskEnRefp, maskValRefp},
+                new AstAnd{flp, new AstNot{flp, maskEnRefp->cloneTreePure(false)}, maskBaseRefp}};
+            valueAssignp->addNext(
+                new AstAssign{flp, new AstVarRef{flp, forceRdVscp, VAccess::WRITE}, maskReadp});
+        };
+        addMaskUpdate(varInfo.m_varUnknownVscp, varInfo.m_forceValUnknownVscp,
+                      varInfo.m_forceRdUnknownVscp);
+        addMaskUpdate(varInfo.m_varZVscp, varInfo.m_forceValZVscp, varInfo.m_forceRdZVscp);
+        return valueAssignp;
     }
 
     AstNodeStmt* createForceRdUpdateStmtUnpacked(const VarForceInfo& varInfo) const {
@@ -421,22 +450,53 @@ public:
         AstVar* const varp = varInfo.m_varVscp->varp();
         AstUnpackArrayDType* const arrDtypep = VN_AS(varp->dtypep()->skipRefp(), UnpackArrayDType);
         const std::vector<AstUnpackArrayDType*> dims = arrDtypep->unpackDimensions();
-        return foreachUnpackedLeaf(
-            dims, [&](const std::vector<int>& idx, int /*flat*/) -> AstNodeStmt* {
-                AstVarRef* const baseRefp = new AstVarRef{flp, varInfo.m_varVscp, VAccess::READ};
-                markNonReplaceable(baseRefp);
-                AstNodeExpr* const baseSelp = buildNestedArraySel(flp, baseRefp, idx);
-                AstNodeExpr* const enSelp = buildNestedArraySel(
-                    flp, new AstVarRef{flp, varInfo.m_forceEnVscp, VAccess::READ}, idx);
-                AstNodeExpr* const valSelp = buildNestedArraySel(
-                    flp, new AstVarRef{flp, varInfo.m_forceValVscp, VAccess::READ}, idx);
-                AstNodeExpr* const readExprp = new AstOr{
-                    flp, new AstAnd{flp, enSelp, valSelp},
-                    new AstAnd{flp, new AstNot{flp, enSelp->cloneTreePure(false)}, baseSelp}};
-                AstNodeExpr* const rdLhsSelp = buildNestedArraySel(
-                    flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE}, idx);
-                return new AstAssign{flp, rdLhsSelp, readExprp};
-            });
+        auto buildUpdates = [&](AstVarScope* baseVscp, AstVarScope* forceValVscp,
+                                AstVarScope* forceRdVscp) {
+            return foreachUnpackedLeaf(
+                dims, [&](const std::vector<int>& idx, int flat) -> AstNodeStmt* {
+                    AstVarRef* const baseRefp
+                        = new AstVarRef{flp, varInfo.m_varVscp, VAccess::READ};
+                    if (baseVscp != varInfo.m_varVscp) baseRefp->varScopep(baseVscp);
+                    if (baseVscp != varInfo.m_varVscp) baseRefp->varp(baseVscp->varp());
+                    markNonReplaceable(baseRefp);
+                    AstNodeExpr* const baseSelp = buildNestedArraySel(flp, baseRefp, idx);
+                    AstNodeExpr* const enSelp = buildNestedArraySel(
+                        flp, new AstVarRef{flp, varInfo.m_forceEnVscp, VAccess::READ}, idx);
+                    AstNodeExpr* const valSelp = buildNestedArraySel(
+                        flp, new AstVarRef{flp, forceValVscp, VAccess::READ}, idx);
+                    AstNodeExpr* const externalReadp = new AstOr{
+                        flp, new AstAnd{flp, enSelp, valSelp},
+                        new AstAnd{flp, new AstNot{flp, enSelp->cloneTreePure(false)}, baseSelp}};
+                    AstCMethodHard* const readExprp = new AstCMethodHard{
+                        flp, new AstVarRef{flp, varInfo.m_forceVecVscp, VAccess::READ},
+                        VCMethod::FORCE_READ_INDEX, externalReadp};
+                    readExprp->addPinsp(makeConst32(flp, flat));
+                    readExprp->dtypeFrom(baseSelp);
+                    AstNodeExpr* const rdLhsSelp = buildNestedArraySel(
+                        flp, new AstVarRef{flp, forceRdVscp, VAccess::WRITE}, idx);
+                    return new AstAssign{flp, rdLhsSelp, readExprp};
+                });
+        };
+        AstNodeStmt* const valueUpdates
+            = buildUpdates(varInfo.m_varVscp, varInfo.m_forceValVscp, varInfo.m_forceRdVscp);
+        if (varInfo.m_varUnknownVscp) {
+            valueUpdates->addNext(buildUpdates(varInfo.m_varUnknownVscp,
+                                               varInfo.m_forceValUnknownVscp,
+                                               varInfo.m_forceRdUnknownVscp));
+            valueUpdates->addNext(
+                buildUpdates(varInfo.m_varZVscp, varInfo.m_forceValZVscp, varInfo.m_forceRdZVscp));
+        }
+        return valueUpdates;
+    }
+
+    static AstVar* createFourStateHelperVar(FileLine* flp, VVarType varType, const string& name,
+                                            AstVar* maskSourcep) {
+        AstVar* const varp = new AstVar{flp, varType, name, maskSourcep->dtypep()};
+        varp->isInternal(true);
+        varp->noReset(true);
+        varp->sigPublic(true);
+        varp->trace(false);
+        return varp;
     }
 
     VarForceInfo& getOrCreateVarInfo(AstVarScope* vscp) {
@@ -473,10 +533,41 @@ public:
             helperVars.m_valVarp
                 = new AstVar{flp, enValType, varp->name() + "__VforceVal", varp->dtypep()};
             helperVars.m_valVarp->sigUserRWPublic(true);
+            if (varp->fourStateUnknownp() && varp->fourStateZp()) {
+                helperVars.m_rdUnknownVarp = createFourStateHelperVar(
+                    flp, VVarType::WIRE, varp->name() + "__VforceRd__VfourstateUnknown",
+                    varp->fourStateUnknownp());
+                helperVars.m_rdZVarp = createFourStateHelperVar(
+                    flp, VVarType::WIRE, varp->name() + "__VforceRd__VfourstateZ",
+                    varp->fourStateZp());
+                helperVars.m_valUnknownVarp = createFourStateHelperVar(
+                    flp, enValType, varp->name() + "__VforceVal__VfourstateUnknown",
+                    varp->fourStateUnknownp());
+                helperVars.m_valZVarp = createFourStateHelperVar(
+                    flp, enValType, varp->name() + "__VforceVal__VfourstateZ",
+                    varp->fourStateZp());
+                helperVars.m_rdVarp->fourStateUnknownp(helperVars.m_rdUnknownVarp);
+                helperVars.m_rdVarp->fourStateZp(helperVars.m_rdZVarp);
+                helperVars.m_valVarp->fourStateUnknownp(helperVars.m_valUnknownVarp);
+                helperVars.m_valVarp->fourStateZp(helperVars.m_valZVarp);
+            }
             varp->addNextHere(helperVars.m_rdVarp);
             varp->addNextHere(helperVars.m_enVarp);
             varp->addNextHere(helperVars.m_valVarp);
+            if (helperVars.m_rdUnknownVarp) {
+                varp->addNextHere(helperVars.m_rdUnknownVarp);
+                varp->addNextHere(helperVars.m_rdZVarp);
+                varp->addNextHere(helperVars.m_valUnknownVarp);
+                varp->addNextHere(helperVars.m_valZVarp);
+            }
         }
+
+        const bool fourState = varp->fourStateUnknownp() && varp->fourStateZp();
+        UASSERT_OBJ(fourState == (helperVars.m_rdUnknownVarp != nullptr)
+                        && fourState == (helperVars.m_rdZVarp != nullptr)
+                        && fourState == (helperVars.m_valUnknownVarp != nullptr)
+                        && fourState == (helperVars.m_valZVarp != nullptr),
+                    varp, "Incomplete four-state force helper set");
 
         info.m_forceRdVscp = findScopeVar(info.m_scopep, helperVars.m_rdVarp);
         info.m_forceEnVscp = findScopeVar(info.m_scopep, helperVars.m_enVarp);
@@ -492,6 +583,37 @@ public:
             info.m_scopep->addVarsp(info.m_forceEnVscp);
             info.m_scopep->addVarsp(info.m_forceValVscp);
         }
+        if (fourState) {
+            info.m_varUnknownVscp = findScopeVar(info.m_scopep, varp->fourStateUnknownp());
+            info.m_varZVscp = findScopeVar(info.m_scopep, varp->fourStateZp());
+            info.m_forceRdUnknownVscp = findScopeVar(info.m_scopep, helperVars.m_rdUnknownVarp);
+            info.m_forceRdZVscp = findScopeVar(info.m_scopep, helperVars.m_rdZVarp);
+            info.m_forceValUnknownVscp = findScopeVar(info.m_scopep, helperVars.m_valUnknownVarp);
+            info.m_forceValZVscp = findScopeVar(info.m_scopep, helperVars.m_valZVarp);
+            UASSERT_OBJ(info.m_varUnknownVscp && info.m_varZVscp, vscp,
+                        "Missing four-state base mask scope");
+            if (info.m_forceRdUnknownVscp || info.m_forceRdZVscp || info.m_forceValUnknownVscp
+                || info.m_forceValZVscp) {
+                UASSERT_OBJ(info.m_forceRdUnknownVscp && info.m_forceRdZVscp
+                                && info.m_forceValUnknownVscp && info.m_forceValZVscp,
+                            vscp, "Incomplete pre-existing four-state force helper scope set");
+            } else {
+                info.m_forceRdUnknownVscp
+                    = new AstVarScope{flp, info.m_scopep, helperVars.m_rdUnknownVarp};
+                info.m_forceRdZVscp = new AstVarScope{flp, info.m_scopep, helperVars.m_rdZVarp};
+                info.m_forceValUnknownVscp
+                    = new AstVarScope{flp, info.m_scopep, helperVars.m_valUnknownVarp};
+                info.m_forceValZVscp = new AstVarScope{flp, info.m_scopep, helperVars.m_valZVarp};
+                info.m_scopep->addVarsp(info.m_forceRdUnknownVscp);
+                info.m_scopep->addVarsp(info.m_forceRdZVscp);
+                info.m_scopep->addVarsp(info.m_forceValUnknownVscp);
+                info.m_scopep->addVarsp(info.m_forceValZVscp);
+            }
+            const int id = m_varToId.find(vscp)->second;
+            m_maskToForceRead.emplace(info.m_varUnknownVscp,
+                                      std::make_pair(id, info.m_forceRdUnknownVscp));
+            m_maskToForceRead.emplace(info.m_varZVscp, std::make_pair(id, info.m_forceRdZVscp));
+        }
         return info;
     }
 
@@ -503,6 +625,16 @@ public:
     const VarForceInfo* getVarInfo(AstVarScope* vscp) const {
         const auto it = m_varToId.find(vscp);
         return it != m_varToId.end() ? &m_varInfos[it->second] : nullptr;
+    }
+
+    const VarForceInfo* getMaskVarInfo(AstVarScope* vscp) const {
+        const auto it = m_maskToForceRead.find(vscp);
+        return it != m_maskToForceRead.end() ? &m_varInfos[it->second.first] : nullptr;
+    }
+
+    AstVarScope* getForceReadMask(AstVarScope* vscp) const {
+        const auto it = m_maskToForceRead.find(vscp);
+        return it != m_maskToForceRead.end() ? it->second.second : nullptr;
     }
 
     AstVarScope* findScopeVar(AstScope* scopep, const AstVar* varp) {
@@ -744,12 +876,16 @@ public:
                 };
                 addSenItem(info.m_forceEnVscp);
                 addSenItem(info.m_forceValVscp);
+                addSenItem(info.m_forceValUnknownVscp);
+                addSenItem(info.m_forceValZVscp);
                 AstVarRef* const origSenRefp = new AstVarRef{flp, info.m_varVscp, VAccess::READ};
                 markNonReplaceable(origSenRefp);
                 AstSenItem* const origItemp
                     = new AstSenItem{flp, VEdgeType::ET_CHANGED, origSenRefp};
                 if (!itemsp) varp->v3fatalSrc("force-rd-update missing force-enable sen item");
                 itemsp->addNext(origItemp);
+                addSenItem(info.m_varUnknownVscp);
+                addSenItem(info.m_varZVscp);
                 for (ForceInfo* const finfop : forceps) addSenItem(finfop->m_rhsVarVscp);
 
                 AstActive* const activep
@@ -1383,12 +1519,29 @@ class ForceReplaceVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
+        if (ForceState::isNotReplaceable(baseRefp)) {
+            iterateChildren(nodep);
+            return;
+        }
+        if (AstVarScope* const forceReadMaskVscp
+            = m_state.getForceReadMask(baseRefp->varScopep())) {
+            if (baseRefp->access().isReadOnly()) {
+                baseRefp->varp(forceReadMaskVscp->varp());
+                baseRefp->varScopep(forceReadMaskVscp);
+            } else if (m_inLogic && m_stmtp) {
+                const ForceState::VarForceInfo* const maskInfo
+                    = m_state.getMaskVarInfo(baseRefp->varScopep());
+                UASSERT_OBJ(maskInfo, baseRefp, "Missing force info for four-state mask");
+                m_stmtp->addNextHere(m_state.createForceRdUpdateStmt(*maskInfo));
+            }
+            iterateChildren(nodep);
+            return;
+        }
         AstVar* const varp = baseRefp->varp();
         const ForceState::VarForceInfo* const varInfo = m_state.getVarInfo(baseRefp->varScopep());
         // Skip non-forceable reads, reads we intentionally protected earlier, and intermediate
         // selections that still evaluate to an unpacked array rather than a scalar element.
-        if (ForceState::isNotReplaceable(baseRefp) || !varInfo
-            || !ForceState::isUnpackedArrayDType(varp->dtypep())
+        if (!varInfo || !ForceState::isUnpackedArrayDType(varp->dtypep())
             || VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
             iterateChildren(nodep);
             return;
@@ -1398,7 +1551,7 @@ class ForceReplaceVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
-        if (m_state.doingAssign() && varInfo->m_forceRdVscp) {
+        if (varInfo->m_forceRdVscp) {
             baseRefp->varp(varInfo->m_forceRdVscp->varp());
             baseRefp->varScopep(varInfo->m_forceRdVscp);
             iterateChildren(nodep);
@@ -1420,6 +1573,18 @@ class ForceReplaceVisitor final : public VNVisitor {
 
     void visit(AstVarRef* nodep) override {
         if (ForceState::isNotReplaceable(nodep)) return;
+        if (AstVarScope* const forceReadMaskVscp = m_state.getForceReadMask(nodep->varScopep())) {
+            if (nodep->access().isReadOnly()) {
+                nodep->varp(forceReadMaskVscp->varp());
+                nodep->varScopep(forceReadMaskVscp);
+            } else if (m_inLogic && m_stmtp) {
+                const ForceState::VarForceInfo* const maskInfo
+                    = m_state.getMaskVarInfo(nodep->varScopep());
+                UASSERT_OBJ(maskInfo, nodep, "Missing force info for four-state mask");
+                m_stmtp->addNextHere(m_state.createForceRdUpdateStmt(*maskInfo));
+            }
+            return;
+        }
         // The array an ArraySel selects from is left to visit(AstArraySel), which builds
         // the force-aware read for the whole select. The index is an ordinary read and
         // must still be substituted here, so check which child this is.

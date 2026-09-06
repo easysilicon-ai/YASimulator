@@ -866,6 +866,9 @@ public:
     // METHODS - Iterate on a tree
     AstNode* cloneTree(bool cloneNextLink,
                        bool needPure = false);  // Not const, as sets clonep() on original nodep
+    // Clone auxiliary AST owned outside op1p..op4p while an enclosing cloneTree() operation's
+    // cross-link map is active. Ordinary callers must use cloneTree(), which starts a new map.
+    AstNode* cloneTreeUsingCurrentCloneMap(bool cloneNextLink, bool needPure = false);
     AstNode* cloneTreePure(bool cloneNextLink) { return cloneTree(cloneNextLink, true); }
     bool gateTree() { return gateTreeIter(); }  // Is tree isGateOptimizable?
     inline bool sameTree(const AstNode* node2p) const;  // Does tree of this == node2p?

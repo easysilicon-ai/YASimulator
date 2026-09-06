@@ -15,7 +15,10 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 
 test.execute(check_finished=True)
 
-test.file_grep(test.stats, r'Assertions, assertOn checks combined\s+(\d+)', 4)
-test.file_grep(test.stats, r'Assertions, assertOn checks hoisted\s+(\d+)', 42)
+# Every assertion now has independently controllable runtime state. Checks for different
+# assertion handles must remain distinct so a selective $assertoff/VPI operation cannot affect
+# a sibling. Pure control flow can still be hoisted around each individual check.
+test.file_grep(test.stats, r'Assertions, assertOn checks combined\s+(\d+)', 0)
+test.file_grep(test.stats, r'Assertions, assertOn checks hoisted\s+(\d+)', 32)
 
 test.passes()

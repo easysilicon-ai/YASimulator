@@ -644,6 +644,13 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         iterateConst(nodep->exprp());
         puts(";\n");
     }
+    void visit(AstFourstateExpr* const nodep) override {
+        puts("FOUR_STATE_EXPR(VAL=");
+        iterateConst(nodep->valuep());
+        puts(", XZ=");
+        iterateConst(nodep->xzp());
+        puts(")");
+    }
 
     // Nodes involing AstText
     void visit(AstText* nodep) override {
@@ -1170,6 +1177,22 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts(" ");
         iterateConst(nodep->propp());
     }
+    void visit(AstPropNexttime* nodep) override {
+        puts(nodep->isStrong() ? "s_nexttime [" : "nexttime [");
+        iterateConst(nodep->ticksp());
+        puts("]");
+        putbs(" ");
+        iterateConst(nodep->propp());
+    }
+    void visit(AstSEventually* nodep) override {
+        puts(nodep->isStrong() ? "s_eventually [" : "eventually [");
+        iterateConst(nodep->loBoundp());
+        puts(":");
+        iterateConst(nodep->hiBoundp());
+        puts("]");
+        putbs(" ");
+        iterateConst(nodep->exprp());
+    }
     void visit(AstSExpr* nodep) override {
         iterateConstNull(nodep->preExprp());
         {
@@ -1212,6 +1235,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     void visit(AstTopScope* nodep) override { iterateChildrenConst(nodep); }
     void visit(AstScope* nodep) override { iterateChildrenConst(nodep); }
     void visit(AstVar* nodep) override {
+        if (nodep->svaLocalFormal()) puts("local ");
         if (nodep->isIO()) {
             putfs(nodep, nodep->verilogKwd());
             puts(" ");
@@ -1267,11 +1291,18 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
     void visit(AstCAwait* nodep) override {
-        AstCMethodHard* methodp = VN_CAST(nodep->exprp(), CMethodHard);
-        UASSERT_OBJ(methodp, nodep, "AstCAwait expression must be an AstCMethodHard");
+        AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
         puts("");  // this is for proper alignment
         puts("#");
-        iterateConst(methodp->pinsp());
+        if (methodp) {
+            iterateConst(methodp->pinsp());
+        } else {
+            // Some runtime schedulers are represented by opaque C++ await expressions. They
+            // have no equivalent Verilog expression, so retain a legal scheduling placeholder
+            // in the developer-only --debug-emitv output.
+            puts("0");
+        }
+        if (!m_suppressSemi) puts(";\n");
     }
     void visit(AstParseRef* nodep) override { puts(nodep->prettyName()); }
     void visit(AstVarScope*) override {}

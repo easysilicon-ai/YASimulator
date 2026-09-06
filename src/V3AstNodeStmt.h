@@ -46,6 +46,9 @@ class AstNodeAssign VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op1 := rhsp : AstNodeExpr
     // @astgen op2 := lhsp : AstNodeExpr
     // @astgen op3 := timingControlp : Optional[AstNode]
+    bool m_fourStateShadowsAdded = false;  // Assignment already carries explicit X/Z masks
+    uint32_t m_fourstateNetDriverId = 0;  // Paired A/B continuous-driver identity
+    uint8_t m_fourstateNetDriverPlane = 0;  // 1=A/value, 2=B/XZ
 protected:
     AstNodeAssign(VNType t, FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                   AstNode* timingControlp = nullptr)
@@ -63,6 +66,12 @@ public:
     virtual AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) = 0;
     bool hasDType() const override VL_MT_SAFE { return true; }
     virtual bool cleanRhs() const { return true; }
+    bool fourStateShadowsAdded() const { return m_fourStateShadowsAdded; }
+    void fourStateShadowsAdded(bool flag) { m_fourStateShadowsAdded = flag; }
+    uint32_t fourstateNetDriverId() const { return m_fourstateNetDriverId; }
+    void fourstateNetDriverId(uint32_t id) { m_fourstateNetDriverId = id; }
+    uint8_t fourstateNetDriverPlane() const { return m_fourstateNetDriverPlane; }
+    void fourstateNetDriverPlane(uint8_t plane) { m_fourstateNetDriverPlane = plane; }
     int instrCount() const override { return widthInstrs(); }
     bool sameNode(const AstNode*) const override { return true; }
     string verilogKwd() const override { return "="; }
@@ -97,6 +106,8 @@ class AstNodeCoverOrAssert VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op2 := sentreep : Optional[AstSenTree]
     // op3 used by some sub-types only
     // @astgen op4 := passsp: List[AstNode] // Statements when propp is passing/truthly
+    // @astgen ptr := m_assertStateVarp : Optional[AstVar]  // Per-instance control state
+    // @astgen ptr := m_assertCtlStatep : Optional[AstAssertCtlState] // Sparse state metadata
     string m_name;  // Name to report
     const VAssertType m_userType;  // Assertion/cover type for user enable/disable
     const VAssertDirectiveType m_directive;  // Assertion directive type
@@ -119,6 +130,10 @@ public:
                       || m_userType == VAssertType::INTERNAL;
     }
     ASTGEN_MEMBERS_AstNodeCoverOrAssert;
+    AstVar* assertStateVarp() const VL_MT_STABLE { return m_assertStateVarp; }
+    void assertStateVarp(AstVar* varp) { m_assertStateVarp = varp; }
+    AstAssertCtlState* assertCtlStatep() const VL_MT_STABLE { return m_assertCtlStatep; }
+    void assertCtlStatep(AstAssertCtlState* nodep) { m_assertCtlStatep = nodep; }
     string name() const override VL_MT_STABLE { return m_name; }  // * = Var name
     bool sameNode(const AstNode* samep) const override { return samep->name() == name(); }
     void name(const string& name) override { m_name = name; }
@@ -205,6 +220,83 @@ public:
 // === Concrete node types =====================================================
 
 // === AstNode ===
+class AstAssertCtlSpec final : public AstNode {
+    // The level expression is a value, while assertion-list targets are identifiers and must not
+    // enter ordinary expression name resolution.
+    // @astgen op1 := levelp : Optional[AstNodeExpr]
+    // @astgen op2 := targetsp : List[AstAssertCtlTarget]
+    // @astgen op3 := originp : Optional[AstNodeVarRef] // Internal hierarchy-origin anchor
+public:
+    AstAssertCtlSpec(FileLine* fl, AstNodeExpr* levelp, AstAssertCtlTarget* targetsp)
+        : ASTGEN_SUPER_AssertCtlSpec(fl) {
+        this->levelp(levelp);
+        addTargetsp(targetsp);
+    }
+    ASTGEN_MEMBERS_AstAssertCtlSpec;
+    bool sameNode(const AstNode* /*samep*/) const override { return true; }
+};
+class AstAssertCtlState final : public AstNode {
+    // Compiler-only metadata retained until hierarchy scopes have been elaborated.
+    // The child reference keeps the state alive through optimization and is rebound by inlining.
+    // @astgen op1 := stateRefp : AstVarRef
+    string m_name;  // Source assertion identifier
+    const VAssertType m_assertType;
+    const VAssertDirectiveType m_directive;
+    bool m_exactAttemptEvents = true;  // Backend preserves each root attempt's start time
+    bool m_exactStepEvents = true;  // Backend reports every assertion-clock transition
+
+public:
+    AstAssertCtlState(FileLine* fl, AstVar* stateVarp, const string& name, VAssertType assertType,
+                      VAssertDirectiveType directive)
+        : ASTGEN_SUPER_AssertCtlState(fl)
+        , m_name{name}
+        , m_assertType{assertType}
+        , m_directive{directive} {
+        this->stateRefp(new AstVarRef{fl, stateVarp, VAccess::READ});
+    }
+    ASTGEN_MEMBERS_AstAssertCtlState;
+    bool maybePointedTo() const override VL_MT_SAFE { return true; }
+    void dump(std::ostream& str = std::cout) const override;
+    void dumpJson(std::ostream& str = std::cout) const override;
+    AstVar* stateVarp() const VL_MT_STABLE { return stateRefp()->varp(); }
+    string name() const override VL_MT_STABLE { return m_name; }
+    VAssertType assertType() const { return m_assertType; }
+    VAssertDirectiveType directive() const { return m_directive; }
+    bool exactAttemptEvents() const { return m_exactAttemptEvents; }
+    void exactAttemptEvents(bool flag) { m_exactAttemptEvents = flag; }
+    bool exactStepEvents() const { return m_exactStepEvents; }
+    void exactStepEvents(bool flag) { m_exactStepEvents = flag; }
+    bool sameNode(const AstNode* samep) const override {
+        const AstAssertCtlState* const asamep = VN_DBG_AS(samep, AssertCtlState);
+        return name() == asamep->name() && assertType() == asamep->assertType()
+               && directive() == asamep->directive()
+               && exactAttemptEvents() == asamep->exactAttemptEvents()
+               && exactStepEvents() == asamep->exactStepEvents();
+    }
+};
+class AstAssertCtlTarget final : public AstNode {
+    // @astgen ptr := m_assertStateVarp : Optional[AstVar]  // Resolved exact assertion target
+    string m_name;  // Source hierarchical scope or assertion identifier
+    VAssertType m_assertType = VAssertType::INTERNAL;  // Resolved target assertion type
+    VAssertDirectiveType m_directive = VAssertDirectiveType::INTERNAL;  // Resolved directive
+
+public:
+    AstAssertCtlTarget(FileLine* fl, const string& name)
+        : ASTGEN_SUPER_AssertCtlTarget(fl)
+        , m_name{name} {}
+    ASTGEN_MEMBERS_AstAssertCtlTarget;
+    AstVar* assertStateVarp() const VL_MT_STABLE { return m_assertStateVarp; }
+    void assertStateVarp(AstVar* varp) { m_assertStateVarp = varp; }
+    VAssertType assertType() const { return m_assertType; }
+    void assertType(VAssertType type) { m_assertType = type; }
+    VAssertDirectiveType directive() const { return m_directive; }
+    void directive(VAssertDirectiveType directive) { m_directive = directive; }
+    string name() const override VL_MT_STABLE { return m_name; }
+    void name(const string& name) override { m_name = name; }
+    bool sameNode(const AstNode* samep) const override {
+        return name() == VN_DBG_AS(samep, AssertCtlTarget)->name();
+    }
+};
 class AstCaseItem final : public AstNode {
     // Single item of AstCase/AstRandCase
     // @astgen op1 := condsp : List[AstNodeExpr]
@@ -242,11 +334,14 @@ class AstAssertCtl final : public AstNodeStmt {
     // @astgen op1 := controlTypep : AstNodeExpr
     // @astgen op2 := assertTypesp : Optional[AstNodeExpr]
     // @astgen op3 := directiveTypesp : Optional[AstNodeExpr]
+    // @astgen op4 := specp : Optional[AstAssertCtlSpec]
     // Type of assertcontrol task; either known from parser or from evaluated
     // controlTypep expression.
     VAssertCtlType m_ctlType;  // $assert keyword type (control_type)
     VAssertType m_assertTypes;  // Types of assertions affected
     VAssertDirectiveType m_directiveTypes;  // Types of directives affected
+    bool m_hasLevel = false;  // Source specified the levels argument
+    bool m_hasItems = false;  // Source specified an assertion-list argument
 
 public:
     AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType, uint32_t directiveType,
@@ -266,8 +361,39 @@ public:
     void ctlAssertTypes(VAssertType types) { m_assertTypes = types; }
     VAssertDirectiveType ctlDirectiveTypes() const { return m_directiveTypes; }
     void ctlDirectiveTypes(VAssertDirectiveType types) { m_directiveTypes = types; }
+    bool hasLevel() const { return m_hasLevel; }
+    bool hasItems() const { return m_hasItems; }
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
+};
+class AstAwaitObserved final : public AstNodeStmt {
+    // Suspend until an assertion scheduling region; lowered to AstCAwait in V3Timing.
+    bool m_deferredReport = false;  // Pending deferred immediate assertion report
+    bool m_reactive = false;  // Resume in Reactive instead of Observed
+    bool m_committed = false;  // Resume even if the completed assertion attempt is killed
+public:
+    struct Reactive final {};
+    struct ReactiveCommitted final {};
+    explicit AstAwaitObserved(FileLine* fl, bool deferredReport = false)
+        : ASTGEN_SUPER_AwaitObserved(fl)
+        , m_deferredReport{deferredReport} {}
+    AstAwaitObserved(FileLine* fl, Reactive)
+        : ASTGEN_SUPER_AwaitObserved(fl)
+        , m_reactive{true} {}
+    AstAwaitObserved(FileLine* fl, ReactiveCommitted)
+        : ASTGEN_SUPER_AwaitObserved(fl)
+        , m_reactive{true}
+        , m_committed{true} {}
+    ASTGEN_MEMBERS_AstAwaitObserved;
+    bool isTimingControl() const override { return true; }
+    bool sameNode(const AstNode* samep) const override {
+        const AstAwaitObserved* const sp = VN_DBG_AS(samep, AwaitObserved);
+        return m_deferredReport == sp->m_deferredReport && m_reactive == sp->m_reactive
+               && m_committed == sp->m_committed;
+    }
+    bool deferredReport() const { return m_deferredReport; }
+    bool reactive() const { return m_reactive; }
+    bool committed() const { return m_committed; }
 };
 class AstBreak final : public AstNodeStmt {
 public:
@@ -413,6 +539,7 @@ class AstCase final : public AstNodeStmt {
     bool m_uniquePragma = false;  // unique case
     bool m_unique0Pragma = false;  // unique0 case
     bool m_priorityPragma = false;  // priority case
+    bool m_fourStateLowered = false;  // Four-state case items are exact Boolean predicates
 public:
     AstCase(FileLine* fl, VCaseType casex, AstNodeExpr* exprp, AstCaseItem* itemsp)
         : ASTGEN_SUPER_Case(fl)
@@ -426,7 +553,8 @@ public:
     int instrCount() const override { return INSTR_COUNT_BRANCH; }
     string verilogKwd() const override { return casez() ? "casez" : casex() ? "casex" : "case"; }
     bool sameNode(const AstNode* samep) const override {
-        return m_casex == VN_DBG_AS(samep, Case)->m_casex;
+        const AstCase* const asamep = VN_DBG_AS(samep, Case);
+        return m_casex == asamep->m_casex && m_fourStateLowered == asamep->m_fourStateLowered;
     }
     bool casex() const { return m_casex == VCaseType::CT_CASEX; }
     bool casez() const { return m_casex == VCaseType::CT_CASEZ; }
@@ -445,6 +573,8 @@ public:
     void unique0Pragma(bool flag) { m_unique0Pragma = flag; }
     bool priorityPragma() const { return m_priorityPragma; }
     void priorityPragma(bool flag) { m_priorityPragma = flag; }
+    bool fourStateLowered() const { return m_fourStateLowered; }
+    void fourStateLowered(bool flag) { m_fourStateLowered = flag; }
     string pragmaString() const;
 };
 class AstComment final : public AstNodeStmt {
@@ -972,18 +1102,59 @@ public:
     bool off() const { return m_off; }
 };
 class AstPExprClause final : public AstNodeStmt {
+public:
+    struct Step final {};
+    struct RecordedOutcome final {};
+
+private:
     const bool m_pass;  // True if will be replaced by passing assertion clause, false for
                         // assertion failure clause
     const bool m_vacuous;  // True if pass is vacuous
+    const bool m_step;  // True if this is an Assertion VPI step transition, not an outcome
+    const bool m_outcomeRecorded;  // Runtime already recorded this outcome and its attempt ID
+    const int32_t m_stateFrom;  // Assertion VPI source state identifier
+    const int32_t m_stateTo;  // Assertion VPI destination state identifier
 
 public:
     ASTGEN_MEMBERS_AstPExprClause;
     explicit AstPExprClause(FileLine* fl, bool pass = true, bool vacuous = false)
         : ASTGEN_SUPER_PExprClause(fl)
         , m_pass{pass}
-        , m_vacuous{vacuous} {}
+        , m_vacuous{vacuous}
+        , m_step{false}
+        , m_outcomeRecorded{false}
+        , m_stateFrom{0}
+        , m_stateTo{0} {}
+    AstPExprClause(FileLine* fl, RecordedOutcome, bool pass, bool vacuous = false)
+        : ASTGEN_SUPER_PExprClause(fl)
+        , m_pass{pass}
+        , m_vacuous{vacuous}
+        , m_step{false}
+        , m_outcomeRecorded{true}
+        , m_stateFrom{0}
+        , m_stateTo{0} {}
+    AstPExprClause(FileLine* fl, Step, bool success, int32_t stateFrom, int32_t stateTo)
+        : ASTGEN_SUPER_PExprClause(fl)
+        , m_pass{success}
+        , m_vacuous{false}
+        , m_step{true}
+        , m_outcomeRecorded{false}
+        , m_stateFrom{stateFrom}
+        , m_stateTo{stateTo} {}
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        const AstPExprClause* const clausep = VN_DBG_AS(samep, PExprClause);
+        return m_pass == clausep->m_pass && m_vacuous == clausep->m_vacuous
+               && m_step == clausep->m_step && m_outcomeRecorded == clausep->m_outcomeRecorded
+               && m_stateFrom == clausep->m_stateFrom && m_stateTo == clausep->m_stateTo;
+    }
     bool pass() const { return m_pass; }
     bool vacuous() const { return m_vacuous; }
+    bool step() const { return m_step; }
+    bool outcomeRecorded() const { return m_outcomeRecorded; }
+    int32_t stateFrom() const { return m_stateFrom; }
+    int32_t stateTo() const { return m_stateTo; }
 };
 class AstPrintTimeScale final : public AstNodeStmt {
     // Parents: stmtlist
@@ -1329,8 +1500,10 @@ class AstTraceDecl final : public AstNodeStmt {
     const VNumRange m_arrayRange;  // Property of var the trace details
     const VVarType m_varType;  // Type of variable (for localparam vs. param)
     const VDirection m_declDirection;  // Declared direction input/output etc
+    const VBasicDTypeKwd m_dtypeKwd;  // dtype keyword of traced signal
     const bool m_inDtypeFunc;  // Trace decl inside type init function
     int m_codeInc{0};  // Code increment for type
+
 public:
     AstTraceDecl(FileLine* fl, const string& showname,
                  AstVar* varp,  // For input/output state etc
@@ -1342,6 +1515,7 @@ public:
         , m_arrayRange{arrayRange}
         , m_varType{varp->varType()}
         , m_declDirection{varp->declDirection()}
+        , m_dtypeKwd{varp->fourstateOriginalDTypeKwd()}
         , m_inDtypeFunc{inDtypeFunc} {
         dtypeFrom(valuep);
         this->valuep(valuep);
@@ -1367,12 +1541,15 @@ public:
         if (m_codeInc) { return m_codeInc; }
         return (m_arrayRange.ranged() ? m_arrayRange.elements() : 1)
                * valuep()->dtypep()->widthWords()
+               * (1 + VN_IS(valuep(), FourstateExpr))  // Fourstate variables take twice
+                                                       // as much space as they are wide
                * (VL_EDATASIZE / 32);  // A code is always 32-bits
     }
     const VNumRange& bitRange() const { return m_bitRange; }
     const VNumRange& arrayRange() const { return m_arrayRange; }
     VVarType varType() const { return m_varType; }
     VDirection declDirection() const { return m_declDirection; }
+    VBasicDTypeKwd dtypeKwd() const { return m_dtypeKwd; }
     AstCCall* dtypeCallp() const { return m_dtypeCallp; }
     void dtypeCallp(AstCCall* const callp) { m_dtypeCallp = callp; }
     AstTraceDecl* dtypeDeclp() const { return m_dtypeDeclp; }
@@ -1560,7 +1737,10 @@ public:
     ASTGEN_MEMBERS_AstAssignW;
     AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) override {
         AstNode* const controlp = timingControlp() ? timingControlp()->cloneTree(false) : nullptr;
-        return new AstAssignW{fileline(), lhsp, rhsp, controlp};
+        AstAssignW* const newp = new AstAssignW{fileline(), lhsp, rhsp, controlp};
+        newp->fourstateNetDriverId(fourstateNetDriverId());
+        newp->fourstateNetDriverPlane(fourstateNetDriverPlane());
+        return newp;
     }
     bool isTimingControl() const override {
         return timingControlp() || lhsp()->exists([](const AstNodeVarRef* refp) {
@@ -1601,6 +1781,8 @@ class AstFork final : public AstNodeBlock {
     // @astgen op3 := forksp : List[AstBegin]
     const VJoinType m_joinType;  // Join keyword type
     bool m_immediateStart = false;  // Fork starts before its parent blocks or exits
+    bool m_deferredReport = false;  // Fork branch is an Observed deferred assertion report
+    bool m_deferredParent = false;  // Deferred report is associated with the parent process
 
 public:
     AstFork(FileLine* fl, VJoinType joinType, const string& name = "")
@@ -1609,7 +1791,9 @@ public:
     ASTGEN_MEMBERS_AstFork;
     bool sameNode(const AstNode* samep) const override {
         const AstFork* const asamep = VN_DBG_AS(samep, Fork);
-        return joinType() == asamep->joinType() && immediateStart() == asamep->immediateStart();
+        return joinType() == asamep->joinType() && immediateStart() == asamep->immediateStart()
+               && deferredReport() == asamep->deferredReport()
+               && deferredParent() == asamep->deferredParent();
     }
     bool isTimingControl() const override { return !joinType().joinNone(); }
     void dump(std::ostream& str) const override;
@@ -1617,6 +1801,10 @@ public:
     VJoinType joinType() const { return m_joinType; }
     bool immediateStart() const { return m_immediateStart; }
     void immediateStart(bool flag) { m_immediateStart = flag; }
+    bool deferredReport() const { return m_deferredReport; }
+    void deferredReport(bool flag) { m_deferredReport = flag; }
+    bool deferredParent() const { return m_deferredParent; }
+    void deferredParent(bool flag) { m_deferredParent = flag; }
 };
 
 // === AstNodeCoverOrAssert ===

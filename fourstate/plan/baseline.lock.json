@@ -1,0 +1,37 @@
+{
+  "spdx_copyright": "SPDX-FileCopyrightText: 2026-2026 Wilson Snyder",
+  "spdx_license": "SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0",
+  "schema_version": 1,
+  "recorded_at": "2026-09-05T16:00:00+08:00",
+  "host": {
+    "os": "Darwin 24.3.0 arm64",
+    "cxx": "Apple clang 16.0.0 (clang-1600.0.26.6)",
+    "python": "3.14.7"
+  },
+  "workspace": {
+    "head": "a70be274f000ecb76fa7e8c61fa2e168c05c5866",
+    "branch": "verilator_uvm1p2",
+    "dirty_entries_at_lock": 587,
+    "note": "The existing UVM, SVA, and four-state changes are intentionally preserved. Evaluation uses isolated worktrees."
+  },
+  "upstream_fourstate": {
+    "candidate": "b26c42a3aa7285a83d8a597bedbd497afeb2f989",
+    "merge_base_with_workspace": "3dbfa7708f15c5840230bb9176d60a235be4d4d3",
+    "source": "https://github.com/verilator/verilator/pull/7193",
+    "worktree": "/tmp/verilator-fourstate-upstream-b26c42a"
+  },
+  "build": {
+    "configure": "./configure --enable-ccwarn",
+    "make": "make -j8",
+    "locale": "LC_ALL=C LANG=C",
+    "known_host_limitations": [
+      "The host does not provide lz4.h, so FST tests cannot compile.",
+      "The host rejects the C.UTF-8 locale used by one documentation target; compiler binaries still linked."
+    ]
+  },
+  "oracles": {
+    "python_scalar": "Python 3.14.7 independent set-based reference",
+    "icarus": "Icarus Verilog 13.0 (stable) (v13_0)",
+    "slang": "pyslang 11.0.0 wheel exposing slang SVInt"
+  }
+}

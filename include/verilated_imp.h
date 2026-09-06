@@ -34,15 +34,16 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <queue>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
-#include <functional>
-#include <queue>
 // clang-format on
 
 class VerilatedScope;
@@ -207,6 +208,40 @@ protected:
     // Used by scopeInsert, scopeFind, scopeErase, scopeNameMap
     mutable VerilatedMutex m_nameMutex;  // Protect m_nameMap
     VerilatedScopeNameMap m_nameMap VL_GUARDED_BY(m_nameMutex);
+#if VM_ASSERT || VM_VPI
+    mutable VerilatedMutex m_assertProcessMutex;  // Protect m_assertProcesses
+    struct AssertionProcess final {
+        uint32_t mask;
+        VlAssertionState* statep;
+        QData startTime;
+        bool exactAttempt;
+        VlProcess* attemptRootp;
+        std::weak_ptr<VlProcess> process;
+        VlAssertionBinaryAttemptRef binaryAttemptp;
+    };
+    std::unordered_map<VlProcess*, AssertionProcess>
+        m_assertProcesses VL_GUARDED_BY(m_assertProcessMutex);
+    mutable VerilatedMutex m_assertStepMutex;  // Protect m_assertSteps
+    struct AssertionStep final {
+        bool enabled = false;
+        bool active = false;
+    };
+    std::unordered_map<VlAssertionState*, std::unordered_map<QData, AssertionStep>>
+        m_assertSteps VL_GUARDED_BY(m_assertStepMutex);
+    mutable VerilatedMutex m_assertStateMutex;  // Protect m_assertStates
+    std::set<VlAssertionState*> m_assertStates VL_GUARDED_BY(m_assertStateMutex);
+#if VM_VPI
+    mutable VerilatedMutex m_assertCallbackMutex;  // Protect m_assertCallbacks
+    struct AssertionCallback final {
+        VlAssertionState* statep;
+        VlAssertionCallbackReason reason;
+        std::shared_ptr<VlAssertionCallback> callbackp;
+    };
+    uint64_t m_assertCallbackNextId VL_GUARDED_BY(m_assertCallbackMutex) = 1;
+    std::unordered_map<uint64_t, AssertionCallback>
+        m_assertCallbacks VL_GUARDED_BY(m_assertCallbackMutex);
+#endif
+#endif  // VM_ASSERT || VM_VPI
 };
 
 //======================================================================

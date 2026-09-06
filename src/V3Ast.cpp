@@ -905,6 +905,22 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+AstNode* AstNode::cloneTreeUsingCurrentCloneMap(bool cloneNextLink, bool needPure) {
+    debugTreeChange(this, "-cloneAux: ", __LINE__, cloneNextLink);
+    AstNode* newp;
+    if (cloneNextLink && this->m_nextp) {
+        newp = cloneTreeIterList(needPure);
+    } else {
+        newp = cloneTreeIter(needPure);
+        newp->m_nextp = nullptr;
+        newp->m_headtailp = newp;
+    }
+    newp->m_backp = nullptr;
+    newp->cloneRelinkTree();
+    debugTreeChange(newp, "-cloneAuxOut: ", __LINE__, true);
+    return newp;
+}
+
 void AstNode::purityCheck() {
     if (VL_UNLIKELY(!isPure())) {
         this->v3warn(SIDEEFFECT,

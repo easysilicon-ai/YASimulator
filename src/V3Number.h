@@ -47,6 +47,8 @@ public:
         COMPLEX = VL_VFORMATATTR_COMPLEX,
         DOUBLE = VL_VFORMATATTR_DOUBLE,
         ENUM = VL_VFORMATATTR_ENUM,
+        FOURSTATE_UNSIGNED = VL_VFORMATATTR_FOURSTATE_UNSIGNED,
+        FOURSTATE_SIGNED = VL_VFORMATATTR_FOURSTATE_SIGNED,
         SCOPE = VL_VFORMATATTR_SCOPE,
         STRING = VL_VFORMATATTR_STRING,
         TIMEUNIT = VL_VFORMATATTR_TIMEUNIT
@@ -64,9 +66,10 @@ public:
     bool isComplex() const { return m_e == COMPLEX; }
     bool isDouble() const { return m_e == DOUBLE; }
     bool isEnum() const { return m_e == ENUM; }
-    bool isSigned() const { return m_e == SIGNED; }
+    bool isFourstate() const { return m_e == FOURSTATE_UNSIGNED || m_e == FOURSTATE_SIGNED; }
+    bool isSigned() const { return m_e == SIGNED || m_e == FOURSTATE_SIGNED; }
     bool isString() const { return m_e == STRING; }
-    bool isUnsigned() const { return m_e == UNSIGNED; }
+    bool isUnsigned() const { return m_e == UNSIGNED || m_e == FOURSTATE_UNSIGNED; }
 };
 constexpr bool operator==(const VFormatAttr& lhs, const VFormatAttr& rhs) {
     return lhs.m_e == rhs.m_e;
@@ -744,6 +747,7 @@ public:
     // "this" is the output, as we need the output width before some computations
     V3Number& opBitsNonXZ(const V3Number& lhs);  // 0/1->1, X/Z->0
     V3Number& opBitsOne(const V3Number& lhs);  // 1->1, 0/X/Z->0
+    V3Number& opBitsOneX(const V3Number& lhs);  // 1/X->1, 0/Z->0
     V3Number& opBitsXZ(const V3Number& lhs);  // 0/1->0, X/Z->1
     V3Number& opBitsZ(const V3Number& lhs);  // Z->1, 0/1/X->0
     //

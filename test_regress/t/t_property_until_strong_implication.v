@@ -29,10 +29,16 @@ module t (
   // the q tick), and q must eventually occur -- an attempt still waiting
   // at $finish is a liveness failure reported from a final block.
   assert property (@(posedge clk) trig |-> p s_until q)
-  else fail_su = fail_su + 1;
+  else begin
+    fail_su = fail_su + 1;
+    $display("FAIL_SU cyc=%0d", cyc);
+  end
 
   assert property (@(posedge clk) trig |-> p s_until_with q)
-  else fail_suw = fail_suw + 1;
+  else begin
+    fail_suw = fail_suw + 1;
+    $display("FAIL_SUW cyc=%0d", cyc);
+  end
 
   // Weak variants for contrast: identical stimulus, but no liveness
   // obligation, so the attempt left waiting at $finish does not fire.

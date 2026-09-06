@@ -113,7 +113,6 @@ for s in [
         'Unsupported: extern forkjoin',
         'Unsupported: extern task',
         'Unsupported: no_inline for tasks',
-        'Unsupported: property port \'local\'',
         'Unsupported: randsequence production function variable',
         'Unsupported: repeat event control',
         'Unsupported: static cast to',

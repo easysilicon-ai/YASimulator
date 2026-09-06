@@ -443,6 +443,14 @@ List Of Warnings
    in decreased performance.
 
 
+.. option:: CASTFOURSTATE
+
+   Warns that :vlopt:`--fourstate` compilation implicitly converts a four-state
+   value to a two-state context.  The conversion discards whether each bit is
+   ``X`` or ``Z``.  Use an explicit cast when this information loss is intended,
+   or keep the destination four-state when it is not.
+
+
 .. option:: CDCRSTLOGIC
 
    Historical, never issued since version 5.008.

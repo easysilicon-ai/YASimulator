@@ -336,6 +336,17 @@ class EmitCSyms final : EmitCBaseVisitorConst {
                                               + std::to_string(getUnpackedElements(varp->dtypep()))
                                         : "";
         appendVarProperties(stmt, vlEnumType, varp->vlEnumDir(), udim, pdim, bounds, entSize);
+        if (const AstVar* const xzp = varp->fourstateComplementp()) {
+            const std::string scopeName
+                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            stmt += "->fourStateAb(&(" + scopeName + "." + xzp->nameProtect() + "))";
+        } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
+            const std::string scopeName
+                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            stmt += "->fourStateMasks(&(" + scopeName + "."
+                    + varp->fourStateUnknownp()->nameProtect() + "), &(" + scopeName + "."
+                    + varp->fourStateZp()->nameProtect() + "))";
+        }
         return stmt;
     }
 
@@ -382,6 +393,17 @@ class EmitCSyms final : EmitCBaseVisitorConst {
 
         std::string row = "{\"" + name + "\", ";
         row += "offsetof(" + modClassName + ", " + member + "), ";
+        const auto maskOffset = [&](const AstVar* const maskp) {
+            return maskp ? "offsetof(" + modClassName + ", " + maskp->nameProtect() + ")"
+                         : "VlVarTableEntry::kNoOffset";
+        };
+        if (const AstVar* const xzp = varp->fourstateComplementp()) {
+            row += maskOffset(xzp) + ", ";
+            row += maskOffset(xzp) + ", ";
+        } else {
+            row += maskOffset(varp->fourStateUnknownp()) + ", ";
+            row += maskOffset(varp->fourStateZp()) + ", ";
+        }
         row += vlEnumType + ", ";
         row += "(" + dir + "), ";
         row += std::to_string(udim) + ", " + std::to_string(pdim) + ", {";
@@ -474,6 +496,11 @@ class EmitCSyms final : EmitCBaseVisitorConst {
 
         const std::string varName = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect())
                                     + "." + protect(varp->name());
+        const AstVar* const xzp = varp->fourstateComplementp();
+        const std::string xzVarName
+            = xzp ? VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + "."
+                        + xzp->nameProtect()
+                  : "";
 
         assert(!varp->isParam());  // Forceable params do not make sense
         stmt += ", &(";
@@ -485,7 +512,16 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += varp->vlEnumDir();  // VLVD_IN etc
         stmt += ", &(";
         stmt += varName + "__VforceRd";
-        stmt += "), \"" + V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty))
+        stmt += "), ";
+        if (xzp) {
+            stmt += "&(" + xzVarName + "__VforceRd), &(" + xzVarName + "__VforceRd), ";
+        } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
+            stmt += "&(" + varName + "__VforceRd__VfourstateUnknown), &(" + varName
+                    + "__VforceRd__VfourstateZ), ";
+        } else {
+            stmt += "nullptr, nullptr, ";
+        }
+        stmt += "\"" + V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty))
                 + "__VforceRd" + '"';
         stmt += ", {";
 
@@ -509,6 +545,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             const VarDims dims = dimsFor(svd);
             stmt
                 += insertVarStatement(svd, scopep, varp, dims.udim, dims.pdim, boundsString(dims));
+            if (xzp) stmt += "->fourStateAb(&(" + xzVarName + "__VforceEn))";
         }
         stmt += ",";
         // Find __VforceVal
@@ -531,6 +568,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             const VarDims dims = dimsFor(svd);
             stmt
                 += insertVarStatement(svd, scopep, varp, dims.udim, dims.pdim, boundsString(dims));
+            if (xzp) stmt += "->fourStateAb(&(" + xzVarName + "__VforceVal))";
         }
 
         stmt += "}";
@@ -540,6 +578,15 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += std::to_string(pdim);
         stmt += bounds;
         stmt += ")";
+        if (xzp) {
+            stmt += "->fourStateAb(&(" + xzVarName + "))";
+        } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
+            const std::string scopeName
+                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            stmt += "->fourStateMasks(&(" + scopeName + "."
+                    + varp->fourStateUnknownp()->nameProtect() + "), &(" + scopeName + "."
+                    + varp->fourStateZp()->nameProtect() + "))";
+        }
         return stmt;
     }
 
@@ -734,12 +781,25 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         iterateChildrenConst(nodep);
         varsExpand();
 
-        if (v3Global.opt.vpi()) buildVpiHierarchy();
-
-        if (v3Global.dpi()) {
-            // add dpi scopes to m_scopeNames if not already there
+        if (v3Global.dpi() || v3Global.opt.vpi()) {
+            // AstScopeName also supplies user hierarchy retained for Assertion VPI.
             for (const auto& scp : m_dpiScopeNames) m_scopeNames.emplace(scp.first, scp.second);
         }
+        if (v3Global.opt.vpi()) {
+            // Assertion metadata is registered by the symbol-table constructor, before the first
+            // eval.  Retain any otherwise-inlined user scopes needed by those handles.
+            for (const AstNetlist::AssertionVpiData& data : nodep->assertionVpiData()) {
+                varHierarchyScopes(data.scope);
+                const std::string symName = scopeSymString(data.scope);
+                const int timeunit = data.scopep->modp()->timeunit().powerOfTen();
+                m_scopeNames.emplace(  //
+                    std::piecewise_construct,  //
+                    std::forward_as_tuple(symName),  //
+                    std::forward_as_tuple(data.scopep, symName, data.scope, "<null>", timeunit,
+                                          "SCOPE_OTHER"));
+            }
+        }
+        if (v3Global.opt.vpi()) buildVpiHierarchy();
 
         // Sort by names, so line/process order matters less
         std::stable_sort(m_scopes.begin(), m_scopes.end(),
@@ -1259,6 +1319,35 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
 
     emitScopeHier(stmts, false);
 
+    if (!v3Global.rootp()->assertionVpiData().empty()) {
+        add("// Register assertion metadata before the first model evaluation");
+        for (const AstNetlist::AssertionVpiData& data : v3Global.rootp()->assertionVpiData()) {
+            const AstScope* stateScopep = data.scopep;
+            if (const AstClass* const classp = VN_CAST(data.scopep->modp(), Class)) {
+                const AstClassPackage* const classPackagep = classp->classOrPackagep();
+                const auto it = std::find_if(m_scopes.begin(), m_scopes.end(),
+                                             [classPackagep](const ScopeModPair& scope) {
+                                                 return scope.second == classPackagep;
+                                             });
+                UASSERT_OBJ(it != m_scopes.end(), data.stateVarp,
+                            "Missing assertion state scope for class package");
+                stateScopep = it->first;
+            }
+            const std::string state
+                = VIdProtect::protectIf(stateScopep->nameDotless(), stateScopep->protect()) + "."
+                  + data.stateVarp->nameProtect();
+            const std::string scopep = protect("__Vscopep_" + scopeSymString(data.scope));
+            add("_vm_contextp__->assertionVpiRegister(&(" + state + "), " + scopep + ", "
+                + std::to_string(data.assertType) + ", " + std::to_string(data.directive) + ", "
+                + std::to_string(data.vpiType) + ", " + std::to_string(data.exactAttemptEvents)
+                + ", " + std::to_string(data.exactStepEvents) + ", \""
+                + V3OutFormatter::quoteNameControls(data.name) + "\", \""
+                + V3OutFormatter::quoteNameControls(data.fullname) + "\", \""
+                + V3OutFormatter::quoteNameControls(data.filename) + "\", "
+                + std::to_string(data.lineno) + ", " + std::to_string(data.column) + ");");
+        }
+    }
+
     if (v3Global.dpi()) {
         for (const std::string vfinal : {"0", "1"}) {
             add("// Setup export functions - final: " + vfinal);
@@ -1311,6 +1400,10 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
                         "VPI scope '" << scopeName << "' spans multiple C++ instances");
                 const AstVar* const varp = svd.m_varp;
                 const VarDims dims = dimsFor(svd);
+
+                // A canonical four-state value is exposed as one VPI object. Its B/XZ
+                // complement is registered as metadata on that object, not as a second signal.
+                if (v3Global.opt.fourstate() && varp->isFourstateComplement()) continue;
 
                 // Force-control signals fold into the base signal's forceable insert.
                 const std::pair<bool, std::string> fc = isForceControlSignal(varp);

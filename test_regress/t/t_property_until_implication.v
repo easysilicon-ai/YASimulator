@@ -26,14 +26,23 @@ module t (
 
   // Weak non-overlapping until as implication consequent.
   // IEEE 1800-2023 16.12.12: c true at every tick until at least one tick
-  // before d holds. Cycle-aggregated reject fires when c=0 and d=0 in a cycle
-  // where the consequent attempt is still live.
+  // before d holds. Each live consequent attempt reports its own failure.
   assert property (@(posedge clk) trig |=> c until d)
-  else fail_nonoverlap = fail_nonoverlap + 1;
+  else begin
+    fail_nonoverlap = fail_nonoverlap + 1;
+`ifdef TEST_VERBOSE
+    $write("FAIL until cyc=%0d c=%0b d=%0b\n", cyc, c, d);
+`endif
+  end
 
   // Weak overlapping (until_with) as implication consequent.
   assert property (@(posedge clk) trig |=> c until_with d)
-  else fail_overlap = fail_overlap + 1;
+  else begin
+    fail_overlap = fail_overlap + 1;
+`ifdef TEST_VERBOSE
+    $write("FAIL until_with cyc=%0d c=%0b d=%0b\n", cyc, c, d);
+`endif
+  end
 
   // Exercises buildUntil's bit-coerce branch: V3Width leaves unsized constants
   // at their nominal 32-bit dtype, so hoist-temp assignments need an explicit
@@ -50,12 +59,10 @@ module t (
       crc <= 64'h5aef0c8d_d70a4497;
     end
     else if (cyc == 99) begin
-      // Counts reflect NFA per-cycle reject aggregation, not some other sim's
-      // per-attempt action_block firing; the two differ by a small constant
-      // (see PR description for the model gap). Test is a regression for
-      // "no internal error on `until` as |=> consequent" (issue #7548).
-      `checkd(fail_nonoverlap, 7);  // Other sims: 8, one other: 7
-      `checkd(fail_overlap, 22);  // Other sims: 24, one other: 22
+      // Overlapping antecedent attempts remain distinct, including attempts
+      // that fail on the same sampled tick.
+      `checkd(fail_nonoverlap, 8);
+      `checkd(fail_overlap, 24);
       $write("*-* All Finished *-*\n");
       $finish;
     end

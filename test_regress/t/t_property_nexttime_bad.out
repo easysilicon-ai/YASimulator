@@ -1,0 +1,10 @@
+%Error: t/t_property_nexttime_bad.v:12:45: nexttime tick count must be non-negative (IEEE 1800-2023 16.12.10)
+                                         : ... note: In instance 't'
+   12 |   assert property (@(posedge clk) nexttime [-1] 1'b1);
+      |                                             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_property_nexttime_bad.v:13:45: nexttime tick count is not an elaboration-time constant (IEEE 1800-2023 16.12.10)
+                                         : ... note: In instance 't'
+   13 |   assert property (@(posedge clk) nexttime [runtime_count] 1'b1);
+      |                                             ^~~~~~~~~~~~~
+%Error: Exiting due to

@@ -1860,7 +1860,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
         bool countOnes = false;
         bool countZeros = false;
-        for (AstNodeExpr* ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+        for (uint8_t i = 0; i < nodep->controlCount(); ++i) {
+            AstNodeExpr* const ctrlp = nodep->controlp(i);
             const AstConst* const cp = VN_CAST(ctrlp, Const);
             if (!cp) {
                 nodep->v3warn(E_UNSUPPORTED,
@@ -3241,6 +3242,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         nodep->v3fatalSrc(
             "Visit function missing? Constraint function missing for math node: " << nodep);
     }
+
+    // Silently omit this node as should not be considered here
+    void visit(AstCastWrap* nodep) override { iterateChildren(nodep); }
+
     void visit(AstNode* nodep) override {
         nodep->v3fatalSrc(
             "Visit function missing? Constraint function missing for node: " << nodep);

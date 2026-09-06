@@ -1,10 +1,20 @@
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:13:28: Unsupported: [=M:N] nonconsecutive range repetition (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:14:51: Unsupported: occurrence repetition suffix endpoint expansion exceeds --assert-unroll-limit
                                                       : ... note: In instance 't'
-   13 |     @(posedge clk) a |-> b [= 1: 2];
-      |                            ^~
+   14 |     @(posedge clk) a |-> (b, payload = 1) [= 1:2] ##[1:2] (payload == 1);
+      |                                                   ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:16:31: Unsupported: [=M:N] nonconsecutive range repetition (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:23:9: Unsupported: occurrence repetition suffix endpoint expansion exceeds --assert-unroll-limit
+                                                     : ... note: In instance 't'
+   23 |         ##1 ((payload == 1) or (payload == 2));
+      |         ^~
+%Warning-COVERIGN: t/t_assert_rep_range_unsup.v:31:61: Ignoring unsupported: occurrence repetition suffix endpoint expansion exceeds --assert-unroll-limit
+                                                     : ... note: In instance 't'
+   31 |   c_nc_suffix_limit: cover sequence (@(posedge clk) a[=1:2] ##[1:2] b);
+      |                                                             ^~
+                   ... For warning description see https://verilator.org/warn/COVERIGN?v=latest
+                   ... Use "/* verilator lint_off COVERIGN */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:36:52: Unsupported: finite followed-by antecedent endpoint expansion exceeds --assert-unroll-limit
                                                       : ... note: In instance 't'
-   16 |     @(posedge clk) a [= 1: 2] |-> b;
-      |                               ^~~
+   36 |   assert property (@(posedge clk) ((a[*1:2] ##1 b) #-# a));
+      |                                                    ^~~
 %Error: Exiting due to

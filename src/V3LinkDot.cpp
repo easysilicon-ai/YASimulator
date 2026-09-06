@@ -1921,9 +1921,21 @@ class LinkDotFindVisitor final : public VNVisitor {
                             && (nodep->isDeclTyped() || nodep->isNet()))
                            || (findvarp->isIO() && nodep->isIO())  // e.g. !(output && output)
                            || findvarp->gotNansiType());  // e.g. int x && int x
-                    const bool ansiBad
-                        = findvarp->isAnsi() || nodep->isAnsi();  // dup illegal with ANSI
-                    if (ansiBad || nansiBad) {
+                    const auto isAnsiNetPort = [](const AstVar* varp) {
+                        if (!varp->isAnsi() || !varp->isIO()) return false;
+                        if (varp->isNet()) return true;
+                        if (varp->varType() != VVarType::PORT) return false;
+                        const AstBasicDType* const basicp = varp->subDTypep()->basicp();
+                        return varp->isInput() || varp->isInout()
+                               || (varp->direction() == VDirection::OUTPUT
+                                   && (!varp->isDeclTyped() || (basicp && basicp->implicit())));
+                    };
+                    const bool ansiNetRedecl = (isAnsiNetPort(findvarp) && !nodep->isAnsi()
+                                                && !nodep->isIO() && nodep->isNet())
+                                               || (isAnsiNetPort(nodep) && !findvarp->isAnsi()
+                                                   && !findvarp->isIO() && findvarp->isNet());
+                    const bool ansiBad = (findvarp->isAnsi() || nodep->isAnsi()) && !ansiNetRedecl;
+                    if (ansiBad || (nansiBad && !ansiNetRedecl)) {
                         bool ansiWarn = ansiBad && !nansiBad;
                         if (ansiWarn) {
                             static int s_didAnsiWarn = false;
@@ -4487,6 +4499,33 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (foundp) {
                 UINFO(9, indent() << "found=se" << cvtToHex(foundp) << "  exp=" << expectWhat
                                   << "  n=" << foundp->nodep());
+            }
+            // A sequence method is syntactically indistinguishable from a dotted member.  A
+            // sequence declaration is represented as an AstNodeFTask scope, but triggered and
+            // matched are language-defined endpoint methods rather than declarations inside
+            // that scope (IEEE 1800-2023 16.13.6).  Preserve the sequence instance as the
+            // receiver of an AstMethodCall; V3Assert later lowers it to endpoint state.
+            if (!foundp && m_ds.m_dotPos == DP_FINAL
+                && (nodep->name() == "triggered" || nodep->name() == "matched")) {
+                if (AstSequence* const seqp = VN_CAST(m_ds.m_dotSymp->nodep(), Sequence)) {
+                    AstNodeExpr* receiverp = nullptr;
+                    if (AstFuncRef* const funcrefp = VN_CAST(m_ds.m_dotp->lhsp(), FuncRef)) {
+                        if (funcrefp->taskp() == seqp) receiverp = funcrefp->unlinkFrBack();
+                    }
+                    if (!receiverp) {
+                        AstFuncRef* const funcrefp
+                            = new AstFuncRef{nodep->fileline(), seqp->name()};
+                        funcrefp->taskp(seqp);
+                        receiverp = funcrefp;
+                    }
+                    seqp->isReferenced(true);
+                    AstMethodCall* const methodp = new AstMethodCall{
+                        nodep->fileline(), receiverp, VFlagChildDType{}, nodep->name()};
+                    nodep->replaceWith(methodp);
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    m_ds.m_dotText = "";
+                    return;
+                }
             }
             // What fell out?
             bool ok = false;

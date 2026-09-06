@@ -24,9 +24,11 @@ module t;
   initial begin
     automatic item obj = new;
     bit [4:0] seen;
+    int randomize_result;
 
     repeat (20) begin
-      `checkh(obj.randomize(), 1)
+      randomize_result = obj.randomize();
+      `checkh(randomize_result, 1)
       case (obj.addr)
         32'h0: seen[0] = 1;
         32'h4: seen[1] = 1;

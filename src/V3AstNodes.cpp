@@ -96,8 +96,27 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
     // Unlinked yet, so treat as impure
     if (!taskp) return false;
     // First compute the purity of arguments
+    size_t positionalIndex = 0;
     for (AstArg* argp = this->argsp(); argp; argp = VN_AS(argp->nextp(), Arg)) {
         if (!argp->isPure()) return false;
+        // A function body may be pure while an output argument still writes caller-visible state.
+        // In particular, --fourstate uses named hidden output arguments to return X/Z masks
+        // alongside the ordinary function value.  Treating such a call as pure can let dead-code
+        // elimination remove the call when only an output is subsequently observed.
+        const AstVar* portp = nullptr;
+        size_t portIndex = 0;
+        for (AstNode* stmtp = taskp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstVar* const candidatep = VN_CAST(stmtp, Var);
+            if (!candidatep || !candidatep->isIO() || candidatep->isFuncReturn()) continue;
+            if ((!argp->name().empty() && candidatep->name() == argp->name())
+                || (argp->name().empty() && portIndex == positionalIndex)) {
+                portp = candidatep;
+                break;
+            }
+            ++portIndex;
+        }
+        if (portp && portp->isWritable()) return false;
+        if (argp->name().empty()) ++positionalIndex;
     }
     return taskp->isPure();
 }
@@ -124,6 +143,25 @@ bool AstNode::isDisableQueuePushSelfStmt() {
 }
 
 void AstNodeStmt::dump(std::ostream& str) const { this->AstNode::dump(str); }
+
+void AstPExprClause::dump(std::ostream& str) const {
+    this->AstNode::dump(str);
+    str << (step() ? " [STEP]" : " [OUTCOME]") << (pass() ? " [PASS]" : " [FAIL]");
+    if (vacuous()) str << " [VACUOUS]";
+    if (outcomeRecorded()) str << " [RECORDED]";
+    if (step()) str << " [" << stateFrom() << "->" << stateTo() << "]";
+}
+void AstPExprClause::dumpJson(std::ostream& str) const {
+    dumpJsonBoolIf(str, "pass", pass());
+    dumpJsonBoolIf(str, "vacuous", vacuous());
+    dumpJsonBoolIf(str, "step", step());
+    dumpJsonBoolIf(str, "outcomeRecorded", outcomeRecorded());
+    if (step()) {
+        dumpJsonNum(str, "stateFrom", stateFrom());
+        dumpJsonNum(str, "stateTo", stateTo());
+    }
+    dumpJsonGen(str);
+}
 void AstNodeStmt::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 
 void AstNodeCCall::dump(std::ostream& str) const {
@@ -435,6 +473,7 @@ void AstCReset::dumpJson(std::ostream& str) const {
 void AstCase::dump(std::ostream& str) const {
     this->AstNode::dump(str);
     str << " " << verilogKwd();
+    if (fourStateLowered()) str << " [4STATE]";
 }
 void AstCase::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "kwd", verilogKwd());
@@ -443,6 +482,7 @@ void AstCase::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "unique", uniquePragma());
     dumpJsonBoolIf(str, "unique0", unique0Pragma());
     dumpJsonBoolIf(str, "priority", priorityPragma());
+    dumpJsonBoolIf(str, "fourStateLowered", fourStateLowered());
     dumpJsonGen(str);
 }
 
@@ -496,6 +536,22 @@ void AstPropAlways::dump(std::ostream& str) const {
     if (isStrong()) str << " [strong]";
 }
 void AstPropAlways::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, isStrong);
+    dumpJsonGen(str);
+}
+void AstPropNexttime::dump(std::ostream& str) const {
+    this->AstNodeExpr::dump(str);
+    if (isStrong()) str << " [strong]";
+}
+void AstPropNexttime::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, isStrong);
+    dumpJsonGen(str);
+}
+void AstSEventually::dump(std::ostream& str) const {
+    this->AstNodeExpr::dump(str);
+    if (isStrong()) str << " [strong]";
+}
+void AstSEventually::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isStrong);
     dumpJsonGen(str);
 }
@@ -601,6 +657,10 @@ AstNetlist::AstNetlist()
 const char* AstNetlist::broken() const {
     for (const AstVar* const varp : m_deferredParamVarps) {
         BROKEN_RTN(!varp || !varp->brokeExists());
+    }
+    for (const AssertionVpiData& data : m_assertionVpiData) {
+        BROKEN_RTN(!data.stateVarp || !data.stateVarp->brokeExists());
+        BROKEN_RTN(!data.scopep || !data.scopep->brokeExists());
     }
     return nullptr;
 }
@@ -907,33 +967,37 @@ string AstVar::cPubArgType(bool named, bool forReturn) const {
     return arg;
 }
 
-class dpiTypesToStringConverter VL_NOT_FINAL {
-public:
-    virtual string openArray(const AstVar*) const { return "const svOpenArrayHandle"; }
-    virtual string bitLogicVector(const AstVar* /*varp*/, bool isBit) const {
-        return isBit ? "svBitVecVal" : "svLogicVecVal";
-    }
-    virtual string primitive(const AstVar* varp) const {
-        string type;
-        const VBasicDTypeKwd keyword = varp->basicp()->keyword();
-        if (keyword.isDpiUnsignable() && !varp->basicp()->isSigned()) type = "unsigned ";
-        type += keyword.dpiType();
-        return type;
-    }
-    string convert(const AstVar* varp) const {
-        if (varp->isDpiOpenArray()) {
-            return openArray(varp);
-        } else if (const AstBasicDType* const basicp = varp->basicp()) {
-            if (basicp->isDpiBitVec() || basicp->isDpiLogicVec()) {
-                return bitLogicVector(varp, basicp->isDpiBitVec());
-            } else {
-                return primitive(varp);
-            }
+class dpiTypesToStringConverter VL_NOT_FINAL{public : virtual string openArray(const AstVar*)
+                                                 const {return "const svOpenArrayHandle";
+}
+virtual string bitLogicVector(const AstVar* /*varp*/, bool isBit) const {
+    return isBit ? "svBitVecVal" : "svLogicVecVal";
+}
+virtual string primitive(const AstVar* varp) const {
+    string type;
+    const VBasicDTypeKwd keyword
+        = varp->fourstateComplementp() ? varp->fourstateOriginalDTypeKwd()
+                                       : varp->basicp()->keyword();
+    if (keyword.isDpiUnsignable() && !varp->basicp()->isSigned()) type = "unsigned ";
+    type += keyword.dpiType();
+    return type;
+}
+string convert(const AstVar* varp) const {
+    if (varp->isDpiOpenArray()) {
+        return openArray(varp);
+    } else if (const AstBasicDType* const basicp = varp->basicp()) {
+        if (basicp->isDpiBitVec() || basicp->isDpiLogicVec()) {
+            const bool isBit = basicp->isDpiBitVec() && !varp->fourstateComplementp();
+            return bitLogicVector(varp, isBit);
         } else {
-            return "UNKNOWN";
+            return primitive(varp);
         }
+    } else {
+        return "UNKNOWN";
     }
-};
+}
+}
+;
 
 string AstVar::dpiArgType(bool named, bool forReturn) const {
     if (forReturn) {
@@ -1928,23 +1992,75 @@ void AstAlways::dump(std::ostream& str) const {
     this->AstNodeProcedure::dump(str);
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
     if (timingInitialArm()) str << " [TIMING_ARM]";
+    if (assertionItem()) str << " [ASSERTION_ITEM]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, timingInitialArm);
+    dumpJsonBoolFuncIf(str, assertionItem);
     dumpJsonGen(str);
 }
+static string assertCtlTargetName(AstNodeExpr* nodep) {
+    if (AstParseRef* const refp = VN_CAST(nodep, ParseRef)) {
+        if (refp->lhsp()) {
+            const string prefix = assertCtlTargetName(refp->lhsp());
+            return prefix.empty() ? refp->name() : prefix + "." + refp->name();
+        }
+        return refp->name();
+    }
+    if (AstDot* const dotp = VN_CAST(nodep, Dot)) {
+        AstNodeExpr* const leftp = VN_CAST(dotp->lhsp(), NodeExpr);
+        AstNodeExpr* const rightp = VN_CAST(dotp->rhsp(), NodeExpr);
+        if (!leftp || !rightp) {
+            nodep->v3error("Assertion-control target must be a hierarchical identifier"
+                           " (IEEE 1800-2023 20.12)");
+            return "";
+        }
+        return assertCtlTargetName(leftp) + (dotp->colon() ? "::" : ".")
+               + assertCtlTargetName(rightp);
+    }
+    if (AstSelBit* const selp = VN_CAST(nodep, SelBit)) {
+        const AstConst* const indexp = VN_CAST(selp->bitp(), Const);
+        if (!indexp) {
+            nodep->v3error("Assertion-control target array index must be constant"
+                           " (IEEE 1800-2023 20.12)");
+            return "";
+        }
+        return assertCtlTargetName(selp->fromp()) + "[" + cvtToStr(indexp->toSInt()) + "]";
+    }
+    nodep->v3error("Assertion-control target must be a hierarchical identifier"
+                   " (IEEE 1800-2023 20.12)");
+    return "";
+}
+
+static AstAssertCtlTarget* assertCtlTargets(FileLine* fl, AstNodeExpr* itemsp) {
+    AstAssertCtlTarget* headp = nullptr;
+    AstAssertCtlTarget* tailp = nullptr;
+    for (AstNodeExpr* itemp = itemsp; itemp; itemp = VN_CAST(itemp->nextp(), NodeExpr)) {
+        AstAssertCtlTarget* const targetp = new AstAssertCtlTarget{fl, assertCtlTargetName(itemp)};
+        if (tailp) {
+            tailp->addNext(targetp);
+        } else {
+            headp = targetp;
+        }
+        tailp = targetp;
+    }
+    return headp;
+}
+
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : ASTGEN_SUPER_AssertCtl(fl)
     , m_ctlType{VAssertCtlType::_TO_BE_EVALUATED}
     , m_assertTypes{VAssertType::INTERNAL}
-    , m_directiveTypes{VAssertDirectiveType::INTERNAL} {
+    , m_directiveTypes{VAssertDirectiveType::INTERNAL}
+    , m_hasLevel{levelp != nullptr}
+    , m_hasItems{itemsp != nullptr} {
     this->controlTypep(new AstConst{fl, ctlType});
     this->assertTypesp(new AstConst{fl, assertType});
     this->directiveTypesp(new AstConst{fl, directiveType});
-    // Parser creates these but are unused, nuke them
-    if (levelp) VL_DO_DANGLING(levelp->deleteTree(), levelp);
+    if (levelp || itemsp)
+        this->specp(new AstAssertCtlSpec{fl, levelp, assertCtlTargets(fl, itemsp)});
     if (itemsp) VL_DO_DANGLING(itemsp->deleteTree(), itemsp);
 }
 AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr* assertTypesp,
@@ -1952,12 +2068,14 @@ AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr*
     : ASTGEN_SUPER_AssertCtl(fl)
     , m_ctlType{VAssertCtlType::_TO_BE_EVALUATED}
     , m_assertTypes{VAssertType::INTERNAL}
-    , m_directiveTypes{VAssertDirectiveType::INTERNAL} {
+    , m_directiveTypes{VAssertDirectiveType::INTERNAL}
+    , m_hasLevel{levelp != nullptr}
+    , m_hasItems{itemsp != nullptr} {
     this->controlTypep(controlTypep);
     this->assertTypesp(assertTypesp);
     this->directiveTypesp(directiveTypep);
-    // Parser creates these but are unused, nuke them
-    if (levelp) VL_DO_DANGLING(levelp->deleteTree(), levelp);
+    if (levelp || itemsp)
+        this->specp(new AstAssertCtlSpec{fl, levelp, assertCtlTargets(fl, itemsp)});
     if (itemsp) VL_DO_DANGLING(itemsp->deleteTree(), itemsp);
 }
 void AstAssertCtl::dump(std::ostream& str) const {
@@ -1967,6 +2085,8 @@ void AstAssertCtl::dump(std::ostream& str) const {
         str << " [" << ctlAssertTypes().ascii() << "]";
         str << " [" << ctlDirectiveTypes().ascii() << "]";
     }
+    if (hasLevel()) str << " [LEVEL]";
+    if (hasItems()) str << " [ITEMS]";
 }
 void AstAssertCtl::dumpJson(std::ostream& str) const {
     if (ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {
@@ -1974,6 +2094,8 @@ void AstAssertCtl::dumpJson(std::ostream& str) const {
         dumpJsonStr(str, "ctlAssertTypes", ctlAssertTypes().ascii());
         dumpJsonStr(str, "ctlDirectiveTypes", ctlDirectiveTypes().ascii());
     }
+    dumpJsonBoolFuncIf(str, hasLevel);
+    dumpJsonBoolFuncIf(str, hasItems);
     dumpJsonGen(str);
 }
 void AstAttrOf::dump(std::ostream& str) const {
@@ -2084,6 +2206,15 @@ bool AstNodeExpr::isLValue() const {
 void AstNodeUniop::dump(std::ostream& str) const { this->AstNodeExpr::dump(str); }
 void AstNodeUniop::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 
+void AstCountBits::dump(std::ostream& str) const {
+    this->AstNodeQuadop::dump(str);
+    str << " controls=" << static_cast<unsigned>(controlCount());
+}
+void AstCountBits::dumpJson(std::ostream& str) const {
+    dumpJsonNumFunc(str, controlCount);
+    dumpJsonGen(str);
+}
+
 void AstCCast::dump(std::ostream& str) const {
     this->AstNodeUniop::dump(str);
     str << " sz" << size();
@@ -2098,6 +2229,14 @@ void AstLogNot::dump(std::ostream& str) const {
 }
 void AstLogNot::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromProperty);
+    dumpJsonGen(str);
+}
+void AstLogOr::dump(std::ostream& str) const {
+    this->AstNodeBiop::dump(str);
+    if (fromPropertyImplies()) str << " [fromPropertyImplies]";
+}
+void AstLogOr::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, fromPropertyImplies);
     dumpJsonGen(str);
 }
 void AstCvtArrayToArray::dump(std::ostream& str) const {
@@ -2290,12 +2429,26 @@ void AstNodeCoverOrAssert::dump(std::ostream& str) const {
     str << " ["s + this->userType().ascii() + "]";
     if (immediate()) str << " [IMMEDIATE]";
     if (senFromAlways()) str << " [SENALW]";
+    if (assertCtlStatep()) str << " [CTLSTATE]";
 }
 void AstNodeCoverOrAssert::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "type", "["s + this->userType().ascii() + "]");
     dumpJsonGen(str);
     dumpJsonBoolFuncIf(str, immediate);
     dumpJsonBoolFuncIf(str, senFromAlways);
+    dumpJsonBool(str, "assertCtlState", assertCtlStatep());
+}
+void AstAssertCtlState::dump(std::ostream& str) const {
+    this->AstNode::dump(str);
+    str << " [" << assertType().ascii() << "]";
+    if (exactAttemptEvents()) str << " [EXACTATTEMPT]";
+    if (exactStepEvents()) str << " [EXACTSTEP]";
+}
+void AstAssertCtlState::dumpJson(std::ostream& str) const {
+    dumpJsonStr(str, "type", "["s + assertType().ascii() + "]");
+    dumpJsonGen(str);
+    dumpJsonBoolFuncIf(str, exactAttemptEvents);
+    dumpJsonBoolFuncIf(str, exactStepEvents);
 }
 void AstCover::dump(std::ostream& str) const {
     this->AstNodeCoverOrAssert::dump(str);
@@ -2442,11 +2595,13 @@ void AstImplication::dump(std::ostream& str) const {
     this->AstNodeExpr::dump(str);
     if (isOverlapped()) str << " [overlapped]";
     if (isFollowedBy()) str << " [followed-by]";
+    if (isPropertyImplies()) str << " [property-implies]";
 }
 void AstImplication::dumpJson(std::ostream& str) const {
     this->AstNodeExpr::dumpJson(str);
     dumpJsonBoolFuncIf(str, isOverlapped);
     dumpJsonBoolFuncIf(str, isFollowedBy);
+    dumpJsonBoolFuncIf(str, isPropertyImplies);
 }
 void AstInitArray::dumpInitList(std::ostream& str) const {
     int n = 0;
@@ -2955,10 +3110,12 @@ void AstNetlist::deleteContents() {
     m_dpiExportTriggerp = nullptr;
     m_delaySchedulerp = nullptr;
     m_processSchedulerp = nullptr;
+    m_observedSchedulerp = nullptr;
     m_reactiveSchedulerp = nullptr;
     m_nbaEventp = nullptr;
     m_nbaEventTriggerp = nullptr;
     m_topScopep = nullptr;
+    m_assertionVpiData.clear();
     if (op1p()) op1p()->unlinkFrBackWithNext()->deleteTree();
     if (op2p()) op2p()->unlinkFrBackWithNext()->deleteTree();
     if (op3p()) op3p()->unlinkFrBackWithNext()->deleteTree();
@@ -3100,9 +3257,11 @@ void AstSFormatF::dumpJson(std::ostream& str) const {
 void AstSampled::dump(std::ostream& str) const {
     this->AstNodeExpr::dump(str);
     if (internal()) str << " [INTERNAL]";
+    if (assertLive()) str << " [ASSERT_LIVE]";
 }
 void AstSampled::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, internal);
+    dumpJsonBoolFuncIf(str, assertLive);
     dumpJsonGen(str);
 }
 void AstSel::dump(std::ostream& str) const {
@@ -3364,7 +3523,19 @@ void AstVar::dump(std::ostream& str) const {
     if (ignorePostWrite()) str << " [IGNPWR]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
     if (isStdRandomizeArg()) str << " [STDRANDARG]";
+    if (fourStateMask()) str << " [FOURSTATE_MASK]";
+    if (svaLocalFormal()) str << " [SVA_LOCAL_FORMAL]";
+    if (fourStateUnknownp()) str << " [FOURSTATE_X=" << nodeAddr(fourStateUnknownp()) << "]";
+    if (fourStateZp()) str << " [FOURSTATE_Z=" << nodeAddr(fourStateZp()) << "]";
+    if (tristateEnp()) str << " [TRISTATE_EN=" << nodeAddr(tristateEnp()) << "]";
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
+    if (isFourstateComplement()) str << " [4STATECOMPL]";
+    if (const AstVar* const complementp = fourstateComplementp()) {
+        str << " [4STATECOMPL@" << nodeAddr(complementp) << "]";
+    }
+    if (fourstateOriginalDTypeKwd() != VBasicDTypeKwd::UNKNOWN) {
+        str << " [orgKwd=" << fourstateOriginalDTypeKwd().ascii() << "]";
+    }
     str << " " << varType();
 }
 void AstVar::dumpJson(std::ostream& str) const {
@@ -3391,9 +3562,14 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, attrFileDescr);
     dumpJsonBoolFuncIf(str, icoMaybeWritten);
     dumpJsonBoolFuncIf(str, isDpiOpenArray);
+    dumpJsonBoolFuncIf(str, svaLocalFormal);
+    dumpJsonBool(str, "fourStateUnknown", fourStateUnknownp());
+    dumpJsonBool(str, "fourStateZ", fourStateZp());
+    dumpJsonBool(str, "tristateEnable", tristateEnp());
     dumpJsonBoolFuncIf(str, isFuncReturn);
     dumpJsonBoolFuncIf(str, isFuncLocal);
     dumpJsonBoolFuncIf(str, isStdRandomizeArg);
+    dumpJsonBoolFuncIf(str, fourStateMask);
     dumpJsonStr(str, "lifetime", lifetime().ascii());
     dumpJsonStr(str, "varType", varType().ascii());
     if (dtypep()) dumpJsonStr(str, "dtypeName", dtypep()->name());
@@ -3408,6 +3584,14 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
+    dumpJsonBoolFuncIf(str, isFourstateComplement);
+    if (const AstVar* const complementp = fourstateComplementp()) {
+        dumpJsonStr(str, "fourstateComplement", nodeAddr(complementp));
+    }
+    if (fourstateOriginalDTypeKwd() != VBasicDTypeKwd::UNKNOWN) {
+        dumpJsonStr(str, "originalDTypeKeyword", fourstateOriginalDTypeKwd().ascii());
+    }
+    if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
     dumpJsonGen(str);
 }
 void AstScope::dump(std::ostream& str) const {
@@ -3428,12 +3612,14 @@ void AstScopeName::dump(std::ostream& str) const {
     this->AstNodeExpr::dump(str);
     if (dpiExport()) str << " [DPIEX]";
     if (forFormat()) str << " [FMT]";
+    if (deferredFormat()) str << " [DEFERREDFMT]";
     str << " scopeAttr=\"" << m_scopeAttr << "\"";
     str << " scopeEntr=\"" << m_scopeEntr << "\"";
 }
 void AstScopeName::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, dpiExport);
     dumpJsonBoolFuncIf(str, forFormat);
+    dumpJsonBoolFuncIf(str, deferredFormat);
     dumpJsonStr(str, "scopeAttr", m_scopeAttr);
     dumpJsonStr(str, "scopeEntr", m_scopeEntr);
     dumpJsonGen(str);
@@ -3449,9 +3635,11 @@ void AstSenTree::dumpJson(std::ostream& str) const {
 void AstSenItem::dump(std::ostream& str) const {
     this->AstNode::dump(str);
     str << " [" << edgeType().ascii() << "]";
+    if (fourStateEdge()) str << " [FOURSTATE_EDGE]";
 }
 void AstSenItem::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "edgeType", edgeType().ascii());
+    dumpJsonBoolFuncIf(str, fourStateEdge);
     dumpJsonGen(str);
 }
 void AstStrengthSpec::dump(std::ostream& str) const {
@@ -3545,6 +3733,7 @@ void AstNodeFTask::dump(std::ostream& str) const {
     if (isStatic()) str << " [STATIC]";
     if (verilogTask()) str << " [VTASK]";
     if (verilogFunction()) str << " [VFUNC]";
+    if (forkTask()) str << " [FORKTASK]";
     if (needProcess()) str << " [NPRC]";
     if ((dpiImport() || dpiExport()) && cname() != name()) str << " [c=" << cname() << "]";
 }
@@ -3586,6 +3775,7 @@ void AstNodeFTask::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isExternDef);
     dumpJsonBoolFuncIf(str, isExternProto);
     dumpJsonBoolFuncIf(str, isVirtual);
+    dumpJsonBoolFuncIf(str, forkTask);
     dumpJsonBoolFuncIf(str, needProcess);
     dumpJsonBoolFuncIf(str, prototype);
     dumpJsonBoolFuncIf(str, recursive);
@@ -3675,10 +3865,14 @@ void AstFork::dump(std::ostream& str) const {
     this->AstNodeBlock::dump(str);
     str << " [" << joinType() << "]";
     if (immediateStart()) str << " [IMMEDIATE]";
+    if (deferredReport()) str << " [DEFERRED_REPORT]";
+    if (deferredParent()) str << " [DEFERRED_PARENT]";
 }
 void AstFork::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "joinType", joinType().ascii());
     dumpJsonBoolFuncIf(str, immediateStart);
+    dumpJsonBoolFuncIf(str, deferredReport);
+    dumpJsonBoolFuncIf(str, deferredParent);
     dumpJsonGen(str);
 }
 void AstStop::dump(std::ostream& str) const {
@@ -3692,10 +3886,14 @@ void AstStop::dumpJson(std::ostream& str) const {
 void AstTraceDecl::dump(std::ostream& str) const {
     this->AstNodeStmt::dump(str);
     if (codeAssigned()) str << " [code=" << code() << "]";
+    if (dtypeKwd() != VBasicDTypeKwd::UNKNOWN) str << " [dtypeKwd=" << dtypeKwd().ascii() << "]";
     if (dtypeCallp()) str << " [dtypeCallp=" << dtypeCallp() << "]";
 }
 void AstTraceDecl::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, code);
+    if (dtypeKwd() != VBasicDTypeKwd::UNKNOWN) {
+        dumpJsonStr(str, "dtypeKwd", dtypeKwd().ascii());
+    }
     dumpJsonGen(str);
 }
 void AstTraceInc::dump(std::ostream& str) const {

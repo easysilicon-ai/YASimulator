@@ -446,6 +446,7 @@ class HasherVisitor final : public VNVisitorConst {
         m_hash += hashNodeAndIterate(nodep, HASH_DTYPE, HASH_CHILDREN, [this, nodep]() {
             m_hash += nodep->name();
             m_hash += nodep->varType();
+            m_hash += nodep->svaLocalFormal();
         });
     }
     void visit(AstScope* nodep) override {
@@ -519,6 +520,13 @@ class HasherVisitor final : public VNVisitorConst {
     void visit(AstNodeProcedure* nodep) override {
         m_hash += hashNodeAndIterate(nodep, HASH_DTYPE, HASH_CHILDREN, []() {});
     }
+    void visit(AstAwaitObserved* nodep) override {
+        m_hash += hashNodeAndIterate(nodep, false, HASH_CHILDREN, [this, nodep]() {
+            m_hash += nodep->deferredReport();
+            m_hash += nodep->reactive();
+            m_hash += nodep->committed();
+        });
+    }
     void visit(AstBegin* nodep) override {
         m_hash += hashNodeAndIterate(nodep, false, HASH_CHILDREN, [this, nodep]() {  //
             m_hash += nodep->name();
@@ -529,6 +537,8 @@ class HasherVisitor final : public VNVisitorConst {
             m_hash += nodep->name();
             m_hash += nodep->joinType();
             m_hash += nodep->immediateStart();
+            m_hash += nodep->deferredReport();
+            m_hash += nodep->deferredParent();
         });
     }
     void visit(AstPin* nodep) override {

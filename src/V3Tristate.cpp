@@ -119,6 +119,9 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3Fourstate.h"
+#include "V3Unknown.h"
+
 #include "V3Tristate.h"
 
 #include "V3AstUserAllocator.h"
@@ -423,13 +426,33 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstNodeVarRef* m_varrefp;
         VStrength m_strength;
         AstDelay* m_delayp;  // Explicit delay on the continuous assignment
-        RefStrength(AstNodeVarRef* varrefp, VStrength strength, AstDelay* delayp)
+        AstNodeExpr* m_unknownp;  // Active X bits on the driver after Z extraction
+        RefStrength(AstNodeVarRef* varrefp, VStrength strength, AstDelay* delayp,
+                    AstNodeExpr* unknownp)
             : m_varrefp{varrefp}
             , m_strength{strength}
-            , m_delayp{delayp} {}
+            , m_delayp{delayp}
+            , m_unknownp{unknownp} {}
     };
     using RefStrengthVec = std::vector<RefStrength>;
     using VarMap = std::map<AstVar*, RefStrengthVec*>;
+    struct IfaceContribution final {
+        AstVar* m_enp;
+        AstVar* m_outp;
+        AstVar* m_unknownp;
+    };
+    struct FourstateDriver final {
+        AstVar* m_valuep;
+        AstVar* m_enablep;
+    };
+    struct FourstatePlaneResolution final {
+        AstAssignW* m_finalp = nullptr;
+        std::vector<FourstateDriver> m_drivers;
+    };
+    struct FourstateNetResolution final {
+        FourstatePlaneResolution m_value;
+        FourstatePlaneResolution m_xz;
+    };
     using Assigns = std::vector<AstAssignW*>;
     using VarToAssignsMap = std::map<AstVar*, Assigns>;
     enum : uint8_t {
@@ -452,10 +475,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     VStrength m_currentStrength = VStrength::STRONG;  // Current strength of assignment,
                                                       // Used only on LHS of assignment
     AstDelay* m_currentDelayp = nullptr;  // Delay of assignment currently collecting LHS drivers
+    AstNodeAssign* m_currentAssignp = nullptr;  // Assignment owning the current LHS driver
     const AstNode* m_logicp = nullptr;  // Current logic being built
     TristateGraph m_tgraph;  // Logic graph
-    // Map: interface AstVar* -> list of per-module (enVarp, outVarp) contribution pairs
-    std::map<AstVar*, std::vector<std::pair<AstVar*, AstVar*>>> m_ifaceContribs;
+    // Map: interface AstVar* -> per-module electrical contributions
+    std::map<AstVar*, std::vector<IfaceContribution>> m_ifaceContribs;
+    std::set<const AstVar*> m_fourStateMaskVars;  // Hidden X/Z metadata, not electrical nets
+    std::map<const AstNodeVarRef*, AstVar*> m_pinUnknowns;  // X mask paired with a pin driver
+    std::map<AstVar*, AstVar*> m_fourstateComplementToValue;  // X/Z plane to value plane
+    std::map<AstVar*, FourstateNetResolution> m_fourstateNetResolutions;
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
@@ -474,6 +502,11 @@ class TristateVisitor final : public TristateBaseVisitor {
         } else {
             m_modp->addStmtsp(newp);
         }
+    }
+    static void clearFourStateLinks(AstVar* varp) {
+        varp->fourStateUnknownp(nullptr);
+        varp->fourStateZp(nullptr);
+        varp->tristateEnp(nullptr);
     }
     void associateLogic(AstNode* fromp, AstNode* top) {
         if (m_logicp) m_tgraph.associate(fromp, top);
@@ -540,6 +573,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const newp
                 = new AstVar{invarp->fileline(), isTop ? VVarType::VAR : VVarType::MODULETEMP,
                              invarp->name() + "__en", invarp};
+            clearFourStateLinks(newp);
             // Inherited VDirection::INPUT
             UINFO(9, "       newenv " << newp);
             // If the variable belongs to a different module (e.g. interface),
@@ -605,11 +639,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const enFromp = getEnExprBasedOnOriginalp(fromp);
             enSelp->fromp(enFromp);
             return enSelp;
+        } else if (AstSampled* const sampledp = VN_CAST(nodep, Sampled)) {
+            AstNodeExpr* const exprp = VN_CAST(sampledp->exprp(), NodeExpr);
+            UASSERT_OBJ(exprp, sampledp, "Sampled tristate value is not an expression");
+            AstNodeExpr* const enExprp = getEnExprBasedOnOriginalp(exprp);
+            return new AstSampled{sampledp->fileline(), enExprp, enExprp->dtypep(),
+                                  sampledp->internal(), sampledp->assertLive()};
         } else {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported tristate construct: " << nodep->prettyTypeName()
                                                              << " in function " << __func__);
-            return nullptr;
+            // Keep the AST well formed after the diagnostic so later passes cannot report an
+            // unrelated internal error. Treat the unsupported expression as fully driven.
+            return newAllZerosOrOnes(nodep, true);
         }
     }
     AstVar* getCreateOutVarp(AstVar* invarp, bool isTop) {
@@ -618,9 +660,29 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const newp
                 = new AstVar{invarp->fileline(), isTop ? VVarType::VAR : VVarType::MODULETEMP,
                              invarp->name() + "__out", invarp};
+            clearFourStateLinks(newp);
             // Inherited VDirection::OUTPUT
             UINFO(9, "       newout " << newp);
             modAddStmtp(invarp, newp);
+            if (v3Global.opt.fourstate() && invarp->fourStateUnknownp()
+                && invarp->fourStateZp()) {
+                AstVar* const unknownp = new AstVar{
+                    invarp->fileline(), VVarType::MODULETEMP,
+                    newp->name() + "__VfourstateUnknown", VFlagBitPacked{}, invarp->width()};
+                AstVar* const zp
+                    = new AstVar{invarp->fileline(), VVarType::MODULETEMP,
+                                 newp->name() + "__VfourstateZ", VFlagBitPacked{}, invarp->width()};
+                for (AstVar* const maskp : {unknownp, zp}) {
+                    maskp->direction(VDirection::OUTPUT);
+                    maskp->declDirection(VDirection::OUTPUT);
+                    maskp->isInternal(true);
+                    maskp->noReset(true);
+                    maskp->trace(false);
+                    modAddStmtp(invarp, maskp);
+                }
+                newp->fourStateUnknownp(unknownp);
+                newp->fourStateZp(zp);
+            }
             m_varAux(invarp).outVarp = newp;  // find outvar given invarp
         }
         return m_varAux(invarp).outVarp;
@@ -638,7 +700,19 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* const key = nodep->varp();
         const auto pair = m_lhsmap.emplace(key, nullptr);
         if (pair.second) pair.first->second = new RefStrengthVec;
-        pair.first->second->push_back(RefStrength{nodep, m_currentStrength, m_currentDelayp});
+        AstNodeExpr* unknownp = nullptr;
+        if (v3Global.opt.fourstate()) {
+            const auto pinIt = m_pinUnknowns.find(nodep);
+            if (pinIt != m_pinUnknowns.end()) {
+                unknownp
+                    = new AstVarRef{nodep->fileline(), pinIt->second, VAccess::READ};
+            } else if (m_currentAssignp && nodep->varp()->fourStateUnknownp()
+                       && nodep->varp()->fourStateZp()) {
+                unknownp = V3Unknown::newFourStateUnknownMask(m_currentAssignp->rhsp());
+            }
+        }
+        pair.first->second->push_back(
+            RefStrength{nodep, m_currentStrength, m_currentDelayp, unknownp});
     }
 
     AstNodeExpr* newEnableDeposit(AstSel* selp, AstNodeExpr* enp) {
@@ -778,14 +852,21 @@ class TristateVisitor final : public TristateBaseVisitor {
                         string inlinedDots;
                     };
                     std::map<string, PartitionInfo> partitions;
-                    for (const RefStrength& rs : *refsp) {
+                    for (RefStrength& rs : *refsp) {
+                        RefStrength* partitionRefp = nullptr;
                         if (AstVarXRef* const xrefp = VN_CAST(rs.m_varrefp, VarXRef)) {
                             PartitionInfo& pi = partitions[xrefp->dotted()];
                             pi.refs.push_back(rs);
+                            partitionRefp = &pi.refs.back();
                             if (pi.inlinedDots.empty()) { pi.inlinedDots = xrefp->inlinedDots(); }
                         } else {
                             partitions[""].refs.push_back(rs);
+                            partitionRefp = &partitions[""].refs.back();
                         }
+                        // Transfer ownership of the unattached mask expression to the
+                        // partition that will consume it during driver aggregation.
+                        partitionRefp->m_unknownp = rs.m_unknownp;
+                        rs.m_unknownp = nullptr;
                     }
                     for (auto& kv : partitions) {
                         insertTristatesSignal(nodep, invarp, &kv.second.refs, true, kv.first,
@@ -808,18 +889,26 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             // Delete the map and vector list now that we have expanded it.
             m_lhsmap.erase(invarp);
+            for (RefStrength& rs : *refsp) {
+                if (rs.m_unknownp) VL_DO_DANGLING(rs.m_unknownp->deleteTree(), rs.m_unknownp);
+            }
             VL_DO_DANGLING(delete refsp, refsp);
         }
     }
 
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
+                                  AstVar* const unknownvarp,
                                   RefStrengthVec::iterator beginStrength,
-                                  RefStrengthVec::iterator endStrength) {
+                                  RefStrengthVec::iterator endStrength,
+                                  std::vector<FourstateDriver>* const fourstateDriversp) {
         // For each driver separate variables (normal and __en) are created and initialized with
         // values. In case of normal variable, the original expression is reused. Their values are
         // aggregated using | to form one expression, which are assigned to varp end envarp.
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        AstNodeExpr* unknownp = nullptr;
+        AstNodeExpr* known0p = nullptr;
+        AstNodeExpr* known1p = nullptr;
 
         for (auto it = beginStrength; it != endStrength; it++) {
             AstNodeVarRef* refp = it->m_varrefp;
@@ -828,6 +917,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const newLhsp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                                varp->name() + "__out" + cvtToStr(m_unique),
                                                varp};  // 2-state ok; sep enable
+            clearFourStateLinks(newLhsp);
             newLhsp->setDfgTriLowered();
             UINFO(9, "       newout " << newLhsp);
             nodep->addStmtsp(newLhsp);
@@ -850,9 +940,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const newEnLhsp
                 = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                              varp->name() + "__en" + cvtToStr(m_unique++), envarp};  // 2-state ok
+            clearFourStateLinks(newEnLhsp);
             newEnLhsp->setDfgTriLowered();
             UINFO(9, "       newenlhsp " << newEnLhsp);
             nodep->addStmtsp(newEnLhsp);
+            if (fourstateDriversp) {
+                fourstateDriversp->push_back({newLhsp, newEnLhsp});
+            }
 
             AstAssignW* const enLhspAssignp = new AstAssignW{
                 refp->fileline(), new AstVarRef{refp->fileline(), newEnLhsp, VAccess::WRITE},
@@ -860,6 +954,30 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (it->m_delayp) { enLhspAssignp->timingControlp(it->m_delayp->cloneTree(false)); }
             UINFO(9, "       newenlhspAssignp " << enLhspAssignp);
             nodep->addStmtsp(new AstAlways{enLhspAssignp});
+
+            AstVar* driverUnknownp = nullptr;
+            if (unknownvarp) {
+                driverUnknownp = new AstVar{
+                    varp->fileline(), VVarType::MODULETEMP,
+                    varp->name() + "__VfourstateUnknown" + cvtToStr(m_unique++),
+                    VFlagBitPacked{}, varp->width()};
+                driverUnknownp->setDfgTriLowered();
+                driverUnknownp->isInternal(true);
+                driverUnknownp->noReset(true);
+                driverUnknownp->trace(false);
+                nodep->addStmtsp(driverUnknownp);
+                AstNodeExpr* driverUnknownRhsp = it->m_unknownp;
+                it->m_unknownp = nullptr;
+                if (!driverUnknownRhsp) driverUnknownRhsp = newAllZerosOrOnes(varp, false);
+                AstAssignW* const unknownAssignp = new AstAssignW{
+                    refp->fileline(),
+                    new AstVarRef{refp->fileline(), driverUnknownp, VAccess::WRITE},
+                    driverUnknownRhsp};
+                if (it->m_delayp) {
+                    unknownAssignp->timingControlp(it->m_delayp->cloneTree(false));
+                }
+                nodep->addStmtsp(new AstAlways{unknownAssignp});
+            }
 
             // now append this driver to the driver logic.
             AstNodeExpr* const ref1p = new AstVarRef{refp->fileline(), newLhsp, VAccess::READ};
@@ -871,6 +989,35 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             AstNodeExpr* const ref3p = new AstVarRef{refp->fileline(), newEnLhsp, VAccess::READ};
             enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
+
+            if (driverUnknownp) {
+                AstNodeExpr* const enReadp
+                    = new AstVarRef{refp->fileline(), newEnLhsp, VAccess::READ};
+                AstNodeExpr* const unknownReadp
+                    = new AstVarRef{refp->fileline(), driverUnknownp, VAccess::READ};
+                AstNodeExpr* const activeUnknownp = new AstAnd{
+                    refp->fileline(), unknownReadp->cloneTreePure(false),
+                    enReadp->cloneTreePure(false)};
+                unknownp = unknownp ? static_cast<AstNodeExpr*>(
+                                          new AstOr{refp->fileline(), unknownp, activeUnknownp})
+                                    : activeUnknownp;
+                AstNodeExpr* const knownEnablep = new AstAnd{
+                    refp->fileline(), enReadp,
+                    new AstNot{refp->fileline(), unknownReadp}};
+                AstNodeExpr* const valueReadp
+                    = new AstVarRef{refp->fileline(), newLhsp, VAccess::READ};
+                AstNodeExpr* const currentKnown0p = new AstAnd{
+                    refp->fileline(), knownEnablep->cloneTreePure(false),
+                    new AstNot{refp->fileline(), valueReadp->cloneTreePure(false)}};
+                AstNodeExpr* const currentKnown1p
+                    = new AstAnd{refp->fileline(), knownEnablep, valueReadp};
+                known0p = known0p ? static_cast<AstNodeExpr*>(
+                                      new AstOr{refp->fileline(), known0p, currentKnown0p})
+                                  : currentKnown0p;
+                known1p = known1p ? static_cast<AstNodeExpr*>(
+                                      new AstOr{refp->fileline(), known1p, currentKnown1p})
+                                  : currentKnown1p;
+            }
         }
         AstAssignW* const assp = new AstAssignW{
             varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE}, orp};
@@ -881,6 +1028,21 @@ class TristateVisitor final : public TristateBaseVisitor {
             envarp->fileline(), new AstVarRef{envarp->fileline(), envarp, VAccess::WRITE}, enp};
         UINFO(9, "       newenassp " << enAssp);
         nodep->addStmtsp(new AstAlways{enAssp});
+
+        if (unknownvarp) {
+            AstNodeExpr* const conflictp
+                = new AstAnd{unknownvarp->fileline(), known0p, known1p};
+            AstNodeExpr* const resolvedUnknownp
+                = unknownp ? static_cast<AstNodeExpr*>(
+                                 new AstOr{unknownvarp->fileline(), unknownp, conflictp})
+                           : conflictp;
+            AstAssignW* const unknownAssp = new AstAssignW{
+                unknownvarp->fileline(),
+                new AstVarRef{unknownvarp->fileline(), unknownvarp, VAccess::WRITE},
+                resolvedUnknownp};
+            unknownAssp->fourStateShadowsAdded(true);
+            nodep->addStmtsp(new AstAlways{unknownAssp});
+        }
     }
 
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
@@ -907,6 +1069,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* lhsp = invarp;  // Variable to assign drive-value to (<in> or __out)
         const bool isTopInout = !isIfaceTri && (invarp->direction() == VDirection::INOUT)
                                 && invarp->isIO() && nodep->isTop();
+        if (v3Global.opt.fourstate() && isTopInout && invarp->fourstateComplementp()
+            && !v3Global.opt.pinsInoutEnables()) {
+            invarp->v3warn(
+                E_UNSUPPORTED,
+                "Unsupported: Four-state top-level inout requires --pins-inout-enables");
+        }
         if (!isIfaceTri) {
             if ((v3Global.opt.pinsInoutEnables() && isTopInout)
                 || (!nodep->isTop() && invarp->isIO())) {
@@ -931,13 +1099,46 @@ class TristateVisitor final : public TristateBaseVisitor {
             } else if (invarp->user1p()) {
                 envarp = VN_AS(invarp->user1p(), Var);  // From CASEEQ, foo === 1'bz
             }
+            if (v3Global.opt.fourstate() && !envarp && invarp->dtypep()->isFourstate()) {
+                // Four-state reconstruction needs the resolved drive enable after this pass.
+                // Keep the normal two-state value path unchanged and materialize only the
+                // enable that distinguishes an undriven Z bit from a driven zero bit.
+                envarp = getCreateEnVarp(invarp, isTopInout);
+            }
         }
 
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        AstNodeExpr* unknownp = nullptr;
 
-        std::sort(refsp->begin(), refsp->end(),
-                  [](RefStrength a, RefStrength b) { return a.m_strength > b.m_strength; });
+        std::stable_sort(refsp->begin(), refsp->end(),
+                         [](const RefStrength& a, const RefStrength& b) {
+                             return a.m_strength > b.m_strength;
+                         });
+
+        AstVar* fourstateValuep = nullptr;
+        bool xzPlane = false;
+        if (invarp->fourstateComplementp()) {
+            fourstateValuep = invarp;
+        } else {
+            const auto it = m_fourstateComplementToValue.find(invarp);
+            if (it != m_fourstateComplementToValue.end()) {
+                fourstateValuep = it->second;
+                xzPlane = true;
+            }
+        }
+        const bool equalStrengths
+            = refsp->empty()
+              || std::adjacent_find(refsp->begin(), refsp->end(),
+                                    [](const RefStrength& a, const RefStrength& b) {
+                                        return a.m_strength != b.m_strength;
+                                    }) == refsp->end();
+        if (fourstateValuep && !equalStrengths) {
+            invarp->v3warn(
+                E_UNSUPPORTED,
+                "Unsupported: Four-state multi-driver nets with unequal strengths");
+        }
+        std::vector<FourstateDriver> fourstateDrivers;
 
         RefStrengthVec::iterator beginStrength = refsp->begin();
         while (beginStrength != refsp->end()) {
@@ -963,6 +1164,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // var__strength variable
             AstVar* const varStrengthp = new AstVar{fl, VVarType::MODULETEMP, strengthVarName,
                                                     invarp};  // 2-state ok; sep enable;
+            clearFourStateLinks(varStrengthp);
             varStrengthp->setDfgTriLowered();
             UINFO(9, "       newstrength " << varStrengthp);
             nodep->addStmtsp(varStrengthp);
@@ -970,12 +1172,28 @@ class TristateVisitor final : public TristateBaseVisitor {
             // var__strength__en variable
             AstVar* const enVarStrengthp = new AstVar{
                 fl, VVarType::MODULETEMP, strengthVarName + "__en", invarp};  // 2-state ok;
+            clearFourStateLinks(enVarStrengthp);
             enVarStrengthp->setDfgTriLowered();
             UINFO(9, "       newenstrength " << enVarStrengthp);
             nodep->addStmtsp(enVarStrengthp);
 
-            aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                     endStrength);
+            AstVar* unknownVarStrengthp = nullptr;
+            if (v3Global.opt.fourstate() && lhsp->fourStateUnknownp()
+                && lhsp->fourStateZp()) {
+                unknownVarStrengthp = new AstVar{
+                    fl, VVarType::MODULETEMP, strengthVarName + "__VfourstateUnknown",
+                    VFlagBitPacked{}, invarp->width()};
+                unknownVarStrengthp->setDfgTriLowered();
+                unknownVarStrengthp->isInternal(true);
+                unknownVarStrengthp->noReset(true);
+                unknownVarStrengthp->trace(false);
+                nodep->addStmtsp(unknownVarStrengthp);
+            }
+
+            aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, unknownVarStrengthp,
+                                     beginStrength, endStrength,
+                                     fourstateValuep && equalStrengths ? &fourstateDrivers
+                                                                      : nullptr);
 
             AstNodeExpr* exprCurrentStrengthp;
             if (enp) {
@@ -987,6 +1205,19 @@ class TristateVisitor final : public TristateBaseVisitor {
                 exprCurrentStrengthp = new AstVarRef{fl, varStrengthp, VAccess::READ};
             }
             orp = (!orp) ? exprCurrentStrengthp : new AstOr{fl, orp, exprCurrentStrengthp};
+
+            if (unknownVarStrengthp) {
+                AstNodeExpr* currentUnknownp
+                    = new AstVarRef{fl, unknownVarStrengthp, VAccess::READ};
+                if (enp) {
+                    currentUnknownp
+                        = new AstAnd{fl, currentUnknownp,
+                                     new AstNot{fl, enp->cloneTreePure(false)}};
+                }
+                unknownp = unknownp ? static_cast<AstNodeExpr*>(
+                                          new AstOr{fl, unknownp, currentUnknownp})
+                                    : currentUnknownp;
+            }
 
             AstNodeExpr* const enVarStrengthRefp
                 = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
@@ -1011,12 +1242,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Create contribution vars in the interface module
             AstVar* const contribOutp = new AstVar{
                 fl, VVarType::MODULETEMP, invarp->name() + "__out" + cvtToStr(contribIdx), invarp};
+            clearFourStateLinks(contribOutp);
             contribOutp->setDfgTriLowered();
             UINFO(9, "       iface contribOut " << contribOutp);
             ifaceModp->addStmtsp(contribOutp);
 
             AstVar* const contribEnp = new AstVar{
                 fl, VVarType::MODULETEMP, invarp->name() + "__en" + cvtToStr(contribIdx), invarp};
+            clearFourStateLinks(contribEnp);
             contribEnp->setDfgTriLowered();
             UINFO(9, "       iface contribEn " << contribEnp);
             ifaceModp->addStmtsp(contribEnp);
@@ -1024,10 +1257,27 @@ class TristateVisitor final : public TristateBaseVisitor {
             // If the driving module accesses the interface through a modport,
             // add the new contribution vars to the modport so VarXRefs
             // can be resolved by V3LinkDot through the modport path.
+            AstVar* contribUnknownp = nullptr;
+            if (v3Global.opt.fourstate() && invarp->fourStateUnknownp()
+                && invarp->fourStateZp()) {
+                contribUnknownp = new AstVar{
+                    fl, VVarType::MODULETEMP,
+                    invarp->name() + "__VfourstateUnknown" + cvtToStr(contribIdx),
+                    VFlagBitPacked{}, invarp->width()};
+                contribUnknownp->setDfgTriLowered();
+                contribUnknownp->isInternal(true);
+                contribUnknownp->noReset(true);
+                contribUnknownp->trace(false);
+                ifaceModp->addStmtsp(contribUnknownp);
+            }
+
             if (ifaceModportp) {
                 UINFO(9, "       adding to modport " << ifaceModportp->name());
                 addModportVarRefIfMissing(ifaceModportp, contribOutp, VDirection::OUTPUT);
                 addModportVarRefIfMissing(ifaceModportp, contribEnp, VDirection::OUTPUT);
+                if (contribUnknownp) {
+                    addModportVarRefIfMissing(ifaceModportp, contribUnknownp, VDirection::OUTPUT);
+                }
             }
 
             // Assign drive value and enable to contribution vars.
@@ -1054,8 +1304,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                 assp->user2Or(U2_BOTH);
                 nodep->addStmtsp(new AstAlways{assp});
             }
+            if (contribUnknownp) {
+                AstNodeVarRef* const lhsp
+                    = ifaceDottedPath.empty()
+                          ? static_cast<AstNodeVarRef*>(
+                                new AstVarRef{fl, contribUnknownp, VAccess::WRITE})
+                          : static_cast<AstNodeVarRef*>(
+                                newVarXRef(fl, contribUnknownp, ifaceDottedPath, VAccess::WRITE,
+                                           ifaceInlinedDots));
+                if (!unknownp) unknownp = newAllZerosOrOnes(invarp, false);
+                AstAssignW* const assp = new AstAssignW{fl, lhsp, unknownp};
+                assp->fourStateShadowsAdded(true);
+                assp->user2Or(U2_BOTH);
+                nodep->addStmtsp(new AstAlways{assp});
+                unknownp = nullptr;
+            }
 
-            m_ifaceContribs[invarp].push_back({contribEnp, contribOutp});
+            m_ifaceContribs[invarp].push_back({contribEnp, contribOutp, contribUnknownp});
             return;
         }
 
@@ -1066,6 +1331,11 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Also run at intermediate levels when there's a pull, so the pull is baked into
         // the contribution flowing up the hierarchy.
         const bool hasPull = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
+        if (v3Global.opt.fourstate() && envarp && !hasPull && lhsp == invarp) {
+            // A pull resolves an otherwise undriven bit to a known value, so only a signal
+            // without pulls may reconstruct Z directly as the complement of this enable.
+            invarp->tristateEnp(envarp);
+        }
         if (!outvarp || hasPull) {
             AstNodeExpr* undrivenp;
             if (envarp) {
@@ -1101,12 +1371,52 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->addStmtsp(new AstAlways{enAssp});
         }
 
+        if (v3Global.opt.fourstate() && lhsp->fourStateUnknownp() && lhsp->fourStateZp()) {
+            AstNodeExpr* undrivenp
+                = envarp ? static_cast<AstNodeExpr*>(
+                               new AstNot{lhsp->fileline(),
+                                          new AstVarRef{lhsp->fileline(), envarp, VAccess::READ}})
+                         : static_cast<AstNodeExpr*>(newAllZerosOrOnes(lhsp, false));
+            if (hasPull) {
+                VL_DO_DANGLING(undrivenp->deleteTree(), undrivenp);
+                undrivenp = newAllZerosOrOnes(lhsp, false);
+            }
+            AstNodeExpr* const finalUnknownp
+                = unknownp ? static_cast<AstNodeExpr*>(
+                                 new AstOr{lhsp->fileline(), unknownp,
+                                           undrivenp->cloneTreePure(false)})
+                           : undrivenp->cloneTreePure(false);
+            AstAssignW* const unknownAssp = new AstAssignW{
+                lhsp->fileline(),
+                new AstVarRef{lhsp->fileline(), lhsp->fourStateUnknownp(), VAccess::WRITE},
+                finalUnknownp};
+            unknownAssp->fourStateShadowsAdded(true);
+            nodep->addStmtsp(new AstAlways{unknownAssp});
+            AstAssignW* const zAssp = new AstAssignW{
+                lhsp->fileline(),
+                new AstVarRef{lhsp->fileline(), lhsp->fourStateZp(), VAccess::WRITE}, undrivenp};
+            zAssp->fourStateShadowsAdded(true);
+            nodep->addStmtsp(new AstAlways{zAssp});
+        }
+
         // __out (child) or <in> (parent) = drive-value expression
         AstAssignW* const assp = new AstAssignW{
             lhsp->fileline(), new AstVarRef{lhsp->fileline(), lhsp, VAccess::WRITE}, orp};
+        if (v3Global.opt.fourstate() && lhsp->fourStateUnknownp() && lhsp->fourStateZp()) {
+            assp->fourStateShadowsAdded(true);
+        }
         assp->user2Or(U2_BOTH);  // Don't process further; already resolved
         UINFOTREE(9, assp, "", "lhsp-eqn");
         nodep->addStmtsp(new AstAlways{assp});
+
+        if (fourstateValuep && equalStrengths) {
+            FourstateNetResolution& resolution = m_fourstateNetResolutions[fourstateValuep];
+            FourstatePlaneResolution& plane = xzPlane ? resolution.m_xz : resolution.m_value;
+            UASSERT_OBJ(!plane.m_finalp, invarp,
+                        "Four-state net plane was resolved more than once");
+            plane.m_finalp = assp;
+            plane.m_drivers = std::move(fourstateDrivers);
+        }
 
         // If this is a top-level inout, make sure that the INOUT pins get __en and __out
         if (v3Global.opt.pinsInoutEnables() && isTopInout) {
@@ -1143,6 +1453,48 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Assignments with signal strength with LHS of type: "
                               << nodep->lhsp()->prettyTypeName());
+        }
+    }
+
+    void resolveFourstateNetDrivers() {
+        for (auto& item : m_fourstateNetResolutions) {
+            FourstatePlaneResolution& value = item.second.m_value;
+            FourstatePlaneResolution& xz = item.second.m_xz;
+            if (!value.m_finalp && !xz.m_finalp) continue;  // LCOV_EXCL_LINE
+            UASSERT_OBJ(value.m_finalp && xz.m_finalp, item.first,
+                        "Four-state net resolution is missing one plane");
+            UASSERT_OBJ(value.m_drivers.size() == xz.m_drivers.size(), item.first,
+                        "Four-state net resolution has mismatched driver planes");
+            if (value.m_drivers.size() < 2) continue;
+
+            std::vector<std::pair<AstNodeExpr*, AstNodeExpr*>> drivers;
+            drivers.reserve(value.m_drivers.size());
+            for (size_t i = 0; i < value.m_drivers.size(); ++i) {
+                const FourstateDriver& valueDriver = value.m_drivers[i];
+                const FourstateDriver& xzDriver = xz.m_drivers[i];
+                FileLine* const fl = valueDriver.m_valuep->fileline();
+                AstNodeExpr* const valuep = new AstAnd{
+                    fl, new AstVarRef{fl, valueDriver.m_valuep, VAccess::READ},
+                    new AstVarRef{fl, valueDriver.m_enablep, VAccess::READ}};
+                // Outside a partial driver's electrical enable the logical driver is Z (01).
+                // Inside it, retain the A/B state produced by V3Fourstate.
+                AstNodeExpr* const xzp = new AstOr{
+                    fl,
+                    new AstAnd{fl, new AstVarRef{fl, xzDriver.m_valuep, VAccess::READ},
+                               new AstVarRef{fl, xzDriver.m_enablep, VAccess::READ}},
+                    new AstNot{fl,
+                               new AstVarRef{fl, xzDriver.m_enablep, VAccess::READ}}};
+                drivers.emplace_back(valuep, xzp);
+            }
+
+            const std::pair<AstNodeExpr*, AstNodeExpr*> result
+                = V3Fourstate::newResolvedTriDrivers(std::move(drivers));
+            AstNodeExpr* const oldValuep = value.m_finalp->rhsp()->unlinkFrBack();
+            AstNodeExpr* const oldXzp = xz.m_finalp->rhsp()->unlinkFrBack();
+            value.m_finalp->rhsp(result.first);
+            xz.m_finalp->rhsp(result.second);
+            VL_DO_DANGLING(pushDeletep(oldValuep), oldValuep);
+            VL_DO_DANGLING(pushDeletep(oldXzp), oldXzp);
         }
     }
 
@@ -1572,6 +1924,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_alhs);
         VL_RESTORER(m_currentStrength);
         VL_RESTORER(m_currentDelayp);
+        VL_RESTORER(m_currentAssignp);
+        m_currentAssignp = nodep;
         if (VN_IS(nodep->rhsp(), CReset)) return;
         if (AstAssignW* const assignWp = VN_CAST(nodep, AssignW)) {
             m_currentDelayp = VN_CAST(assignWp->timingControlp(), Delay);
@@ -1752,27 +2106,22 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstNeqWild* nodep) override { visitEqNeqWild(nodep); }
 
     void visit(AstCountBits* nodep) override {
-        std::array<bool, 3> dropop;
-        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyZ();
-        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().isAnyZ();
-        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().isAnyZ();
+        std::array<bool, 3> dropop{};
+        uint8_t keptCount = 0;
+        for (uint8_t i = 0; i < nodep->controlCount(); ++i) {
+            AstNodeExpr* const controlp = nodep->controlp(i);
+            dropop[i] = VN_IS(controlp, Const) && VN_AS(controlp, Const)->num().isAnyZ();
+            if (!dropop[i]) ++keptCount;
+        }
         UINFO(4, " COUNTBITS(" << dropop[0] << dropop[1] << dropop[2] << " " << nodep);
         if (m_graphing) {
             iterateAndNextNull(nodep->lhsp());
-            if (!dropop[0]) iterateAndNextNull(nodep->rhsp());
-            if (!dropop[1]) iterateAndNextNull(nodep->thsp());
-            if (!dropop[2]) iterateAndNextNull(nodep->fhsp());
-        } else {
-            AstNodeExpr* nonXp = nullptr;
-            if (!dropop[0]) {
-                nonXp = nodep->rhsp();
-            } else if (!dropop[1]) {
-                nonXp = nodep->thsp();
-            } else if (!dropop[2]) {
-                nonXp = nodep->fhsp();
+            for (uint8_t i = 0; i < nodep->controlCount(); ++i) {
+                if (!dropop[i]) iterateAndNextNull(nodep->controlp(i));
             }
+        } else {
             // Replace 'z with non-Z
-            if (dropop[0] || dropop[1] || dropop[2]) {
+            if (keptCount != nodep->controlCount()) {
                 // Unsupported: A $countones('0) should compare with the enables, but we don't
                 // do so at present, we only compare if there is a z in the equation. Otherwise
                 // we'd need to attach an enable to every signal, then optimize them away later
@@ -1790,26 +2139,35 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->unlinkFrBack(&relinkHandle);
                 AstNodeExpr* newp = new AstCountOnes{
                     nodep->fileline(), new AstVarRef{nodep->fileline(), envarp, VAccess::READ}};
-                if (nonXp) {  // Need to still count '0 or '1 or 'x's
-                    if (dropop[0]) {
-                        nodep->rhsp()->unlinkFrBack()->deleteTree();
-                        nodep->rhsp(nonXp->cloneTreePure(true));
+                if (keptCount) {  // Need to still count '0 or '1 or 'x's
+                    const uint8_t oldCount = nodep->controlCount();
+                    std::array<AstNodeExpr*, 3> oldControlps{nodep->rhsp()->unlinkFrBack(),
+                                                             nodep->thsp()->unlinkFrBack(),
+                                                             nodep->fhsp()->unlinkFrBack()};
+                    std::array<AstNodeExpr*, 3> newControlps{};
+                    uint8_t writeIndex = 0;
+                    for (uint8_t i = 0; i < 3; ++i) {
+                        AstNodeExpr* const controlp = oldControlps[i];
+                        if (i < oldCount && !dropop[i]) {
+                            newControlps[writeIndex++] = controlp;
+                        } else {
+                            VL_DO_DANGLING(pushDeletep(controlp), controlp);
+                        }
                     }
-                    if (dropop[1]) {
-                        nodep->thsp()->unlinkFrBack()->deleteTree();
-                        nodep->thsp(nonXp->cloneTreePure(true));
+                    for (uint8_t i = keptCount; i < 3; ++i) {
+                        newControlps[i] = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
                     }
-                    if (dropop[2]) {
-                        nodep->fhsp()->unlinkFrBack()->deleteTree();
-                        nodep->fhsp(nonXp->cloneTreePure(true));
-                    }
+                    nodep->rhsp(newControlps[0]);
+                    nodep->thsp(newControlps[1]);
+                    nodep->fhsp(newControlps[2]);
+                    nodep->controlCount(keptCount);
                     newp = new AstAdd{nodep->fileline(), nodep, newp};
                 } else {
-                    // TODO: looks dubious that we still iterate this below...
                     pushDeletep(nodep);
                 }
                 UINFOTREE(9, newp, "", "countout");
                 relinkHandle.relink(newp);
+                if (!keptCount) return;
             }
             iterateChildren(nodep);
         }
@@ -1933,6 +2291,32 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_tgraph.setTristate(reAssignp->lhsp());
             }
 
+            // The visible half of an inout is converted to an input so every instance reads
+            // the value resolved by its parent.  Carry the parent's resolved X/Z masks back
+            // through parallel input pins as well; the separately generated output-mask pins
+            // below describe only this instance's contribution.
+            if (v3Global.opt.fourstate() && nodep->exprp()
+                && nodep->modVarp()->declDirection().isInout()
+                && nodep->modVarp()->fourStateUnknownp()
+                && nodep->modVarp()->fourStateZp()) {
+                const AstNodeExpr* const actualp = VN_AS(nodep->exprp(), NodeExpr);
+                for (const auto& item : {
+                         std::pair{nodep->modVarp()->fourStateUnknownp(), false},
+                         std::pair{nodep->modVarp()->fourStateZp(), true}}) {
+                    AstVar* const modMaskp = item.first;
+                    modMaskp->varType2In();
+                    AstNodeExpr* const maskActualp
+                        = item.second ? V3Unknown::newFourStateZMask(actualp)
+                                      : V3Unknown::newFourStateUnknownMask(actualp);
+                    AstPin* const maskPinp
+                        = new AstPin{nodep->fileline(), nodep->pinNum(), modMaskp->name(),
+                                     maskActualp};
+                    maskPinp->modVarp(modMaskp);
+                    maskPinp->user2Or(U2_BOTH);
+                    nodep->addNextHere(maskPinp);
+                }
+            }
+
             // pinReconnectSimple needs to presume input or output behavior; we need both
             // Therefore, create the enable, output and separate input pin,
             // then pinReconnectSimple all
@@ -1961,10 +2345,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Create new output pin
             const AstAssignW* outAssignp = nullptr;  // If reconnected, the related assignment
             AstPin* outpinp = nullptr;
+            AstVar* outUnknownActualp = nullptr;
+            AstVar* outZActualp = nullptr;
             AstVar* const outModVarp = m_varAux(nodep->modVarp()).outVarp;
             if (!outModVarp) {
-                // At top, no need for __out as might be input only. Otherwise resolvable.
-                if (!m_modp->isTop()) {
+                // An input-only port may need an enable input for === Z/casez tests without
+                // contributing a driver back to its parent, so it intentionally has no __out.
+                // At top, no __out is needed either because resolution is external.
+                if ((!inDeclProcessing || !v3Global.opt.fourstate()) && !m_modp->isTop()) {
                     nodep->v3warn(E_UNSUPPORTED, "Unsupported: tristate in top-level IO: "
                                                      << nodep->prettyNameQ());
                 }
@@ -1993,6 +2381,30 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFOTREE(9, outpinp, "", "pin-out");
                 UINFOTREE(9, outAssignp, "", "pin-oas");
                 // Must still iterate the outAssignp, as need to build output equation
+
+                if (v3Global.opt.fourstate() && outModVarp->fourStateUnknownp()
+                    && outModVarp->fourStateZp()) {
+                    for (const auto& item : {
+                             std::pair{outModVarp->fourStateUnknownp(), &outUnknownActualp},
+                             std::pair{outModVarp->fourStateZp(), &outZActualp}}) {
+                        AstVar* const modMaskp = item.first;
+                        AstVar* const localMaskp = new AstVar{
+                            nodep->fileline(), VVarType::MODULETEMP,
+                            nodep->name() + "__" + modMaskp->name() + cvtToStr(m_unique++),
+                            VFlagBitPacked{}, modMaskp->width()};
+                        localMaskp->isInternal(true);
+                        localMaskp->noReset(true);
+                        localMaskp->trace(false);
+                        m_modp->addStmtsp(localMaskp);
+                        AstPin* const maskPinp = new AstPin{
+                            nodep->fileline(), nodep->pinNum(), modMaskp->name(),
+                            new AstVarRef{nodep->fileline(), localMaskp, VAccess::WRITE}};
+                        maskPinp->modVarp(modMaskp);
+                        maskPinp->user2Or(U2_BOTH);
+                        outpinp->addNextHere(maskPinp);
+                        *item.second = localMaskp;
+                    }
+                }
             }
 
             // Existing pin becomes an input, and we mark each resulting signal as tristate
@@ -2026,6 +2438,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             if (exprrefp) {
                 UINFO(9, "outref " << exprrefp);
+                if (outUnknownActualp) m_pinUnknowns.emplace(exprrefp, outUnknownActualp);
                 // Mark as now tristated; iteration will pick it up from there
                 exprrefp->user1p(new AstVarRef{nodep->fileline(), enVarp, VAccess::READ});
                 if (!outAssignp) {
@@ -2164,10 +2577,24 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstVar* nodep) override {
         iterateChildren(nodep);
         UINFO(9, dbgState() << nodep);
+        if (v3Global.opt.fourstate() && nodep->fourstateComplementp()) {
+            m_fourstateComplementToValue.emplace(nodep->fourstateComplementp(), nodep);
+        }
+        if (v3Global.opt.fourstate() && m_fourStateMaskVars.count(nodep)) return;
         if (m_graphing) {
             // If tri0/1 force a pullup
             if (nodep->user2() & U2_GRAPHING) return;  // Already processed
             nodep->user2Or(U2_GRAPHING);
+
+            // V3Fourstate has already encoded each logical Z as A/B=0/1, so the legacy
+            // tristate graph can no longer discover an interface tri net from an AstConst
+            // containing Z.  Mark both halves explicitly.  This routes local and hierarchical
+            // drivers through the established per-interface-instance contribution mechanism.
+            if (v3Global.opt.fourstate() && VN_IS(m_modp, Iface) && nodep->isNet()
+                && (nodep->fourstateComplementp() || nodep->isFourstateComplement())) {
+                m_varAux(nodep).ifaceTristate = true;
+                m_tgraph.setTristate(nodep);
+            }
 
             if (nodep->isPulldown() || nodep->isPullup()) {
                 AstNode* const newp = new AstPull{
@@ -2204,6 +2631,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_unique);
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
+        VL_RESTORER_CLEAR(m_fourstateNetResolutions);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
         UASSERT_OBJ(m_tgraph.empty(), nodep, "Unsupported: NodeModule under NodeModule");
 
@@ -2213,6 +2641,46 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_unique = 0;
         m_logicp = nullptr;
         m_modp = nodep;
+        m_fourStateMaskVars.clear();
+        m_pinUnknowns.clear();
+        if (v3Global.opt.fourstate()) {
+            // A cross-module reference through an interface modport is resolved against the
+            // modport's explicit member list.  Make each source member's hidden X/Z storage
+            // reachable through the same modports before mask VarXRefs are linked later.
+            if (VN_IS(nodep, Iface)) {
+                for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    AstVar* const sourcep = VN_CAST(stmtp, Var);
+                    if (!sourcep || !sourcep->fourStateUnknownp()
+                        || !sourcep->fourStateZp()) {
+                        continue;
+                    }
+                    for (AstNode* candidatep = nodep->stmtsp(); candidatep;
+                         candidatep = candidatep->nextp()) {
+                        AstModport* const modportp = VN_CAST(candidatep, Modport);
+                        if (!modportp) continue;
+                        VDirection direction{VDirection::NONE};
+                        for (AstNode* itemp = modportp->varsp(); itemp;
+                             itemp = itemp->nextp()) {
+                            AstModportVarRef* const refp = VN_CAST(itemp, ModportVarRef);
+                            if (refp && refp->varp() == sourcep) {
+                                direction = refp->direction();
+                                break;
+                            }
+                        }
+                        if (direction == VDirection::NONE) continue;
+                        addModportVarRefIfMissing(modportp, sourcep->fourStateUnknownp(),
+                                                 direction);
+                        addModportVarRefIfMissing(modportp, sourcep->fourStateZp(), direction);
+                    }
+                }
+            }
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (!varp || !varp->fourStateUnknownp() || !varp->fourStateZp()) continue;
+                m_fourStateMaskVars.emplace(varp->fourStateUnknownp());
+                m_fourStateMaskVars.emplace(varp->fourStateZp());
+            }
+        }
         // Walk the graph, finding all variables and tristate constructs
         m_graphing = true;
         UINFO(9, dbgState() << "graphing mod " << nodep);
@@ -2234,6 +2702,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         iterateChildren(nodep);
         // Insert new logic for all tristates
         insertTristates(nodep);
+        resolveFourstateNetDrivers();
 
         m_tgraph.clearAndCheck();  // Recursion not supported
     }
@@ -2264,14 +2733,71 @@ class TristateVisitor final : public TristateBaseVisitor {
         checkUnhandled(nodep);
     }
 
+    void combineFourstateIfaceContribs(
+        AstVar* const valueVarp, const std::vector<IfaceContribution>& valueContribs,
+        AstVar* const xzVarp, const std::vector<IfaceContribution>& xzContribs) {
+        UASSERT_OBJ(valueContribs.size() == xzContribs.size(), valueVarp,
+                    "Four-state interface net has mismatched driver planes");
+        UASSERT_OBJ(!valueContribs.empty(), valueVarp,
+                    "Four-state interface net has no driver contributions");
+        AstNodeModule* const ifaceModp = findParentModule(valueVarp);
+        UASSERT_OBJ(ifaceModp && ifaceModp == findParentModule(xzVarp), valueVarp,
+                    "Four-state interface net planes have different owners");
+        FileLine* const fl = valueVarp->fileline();
+
+        std::vector<std::pair<AstNodeExpr*, AstNodeExpr*>> drivers;
+        drivers.reserve(valueContribs.size());
+        for (size_t i = 0; i < valueContribs.size(); ++i) {
+            const IfaceContribution& value = valueContribs[i];
+            const IfaceContribution& xz = xzContribs[i];
+            AstNodeExpr* const valuep
+                = new AstAnd{fl, new AstVarRef{fl, value.m_outp, VAccess::READ},
+                             new AstVarRef{fl, value.m_enp, VAccess::READ}};
+            AstNodeExpr* const xzp = new AstOr{
+                fl,
+                new AstAnd{fl, new AstVarRef{fl, xz.m_outp, VAccess::READ},
+                           new AstVarRef{fl, xz.m_enp, VAccess::READ}},
+                new AstNot{fl, new AstVarRef{fl, xz.m_enp, VAccess::READ}}};
+            drivers.emplace_back(valuep, xzp);
+        }
+
+        const std::pair<AstNodeExpr*, AstNodeExpr*> result
+            = V3Fourstate::newResolvedTriDrivers(std::move(drivers));
+        AstAssignW* const valueAssp = new AstAssignW{
+            fl, new AstVarRef{fl, valueVarp, VAccess::WRITE}, result.first};
+        AstAssignW* const xzAssp
+            = new AstAssignW{fl, new AstVarRef{fl, xzVarp, VAccess::WRITE}, result.second};
+        valueAssp->user2Or(U2_BOTH);
+        xzAssp->user2Or(U2_BOTH);
+        valueVarp->setDfgAllowMultidriveTri();
+        xzVarp->setDfgAllowMultidriveTri();
+        ifaceModp->addStmtsp(new AstAlways{valueAssp});
+        ifaceModp->addStmtsp(new AstAlways{xzAssp});
+    }
+
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
         // for each interface tristate signal into final resolution logic.
         // Key is the canonical AstVar in the interface module (shared across instances).
-        for (const std::pair<AstVar* const, std::vector<std::pair<AstVar*, AstVar*>>>& kv :
+        std::set<AstVar*> combinedFourstateVarps;
+        if (v3Global.opt.fourstate()) {
+            for (const auto& kv : m_ifaceContribs) {
+                AstVar* const valueVarp = kv.first;
+                AstVar* const xzVarp = valueVarp->fourstateComplementp();
+                if (!xzVarp) continue;
+                const auto xzIt = m_ifaceContribs.find(xzVarp);
+                UASSERT_OBJ(xzIt != m_ifaceContribs.end(), valueVarp,
+                            "Four-state interface net is missing its X/Z plane");
+                combineFourstateIfaceContribs(valueVarp, kv.second, xzVarp, xzIt->second);
+                combinedFourstateVarps.insert(valueVarp);
+                combinedFourstateVarps.insert(xzVarp);
+            }
+        }
+        for (const std::pair<AstVar* const, std::vector<IfaceContribution>>& kv :
              m_ifaceContribs) {
             AstVar* const invarp = kv.first;
-            const std::vector<std::pair<AstVar*, AstVar*>>& contribs = kv.second;
+            if (combinedFourstateVarps.count(invarp)) continue;
+            const std::vector<IfaceContribution>& contribs = kv.second;
             AstNodeModule* const ifaceModp = findParentModule(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             FileLine* const fl = invarp->fileline();
@@ -2281,10 +2807,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Build resolution: d = (out0 & en0) | (out1 & en1) | ... | (~combined_en & pull)
             AstNodeExpr* orp = nullptr;
             AstNodeExpr* enp = nullptr;
+            AstNodeExpr* unknownp = nullptr;
+            AstNodeExpr* known0p = nullptr;
+            AstNodeExpr* known1p = nullptr;
 
-            for (const std::pair<AstVar*, AstVar*>& contrib : contribs) {
-                AstVar* const contribEnp = contrib.first;
-                AstVar* const contribOutp = contrib.second;
+            for (const IfaceContribution& contrib : contribs) {
+                AstVar* const contribEnp = contrib.m_enp;
+                AstVar* const contribOutp = contrib.m_outp;
 
                 AstNodeExpr* const outRefp = new AstVarRef{fl, contribOutp, VAccess::READ};
                 AstNodeExpr* const enRefp = new AstVarRef{fl, contribEnp, VAccess::READ};
@@ -2294,15 +2823,50 @@ class TristateVisitor final : public TristateBaseVisitor {
 
                 AstNodeExpr* const enRef2p = new AstVarRef{fl, contribEnp, VAccess::READ};
                 enp = (!enp) ? enRef2p : new AstOr{fl, enp, enRef2p};
+
+                if (contrib.m_unknownp) {
+                    AstNodeExpr* const enReadp
+                        = new AstVarRef{fl, contribEnp, VAccess::READ};
+                    AstNodeExpr* const unknownReadp
+                        = new AstVarRef{fl, contrib.m_unknownp, VAccess::READ};
+                    AstNodeExpr* const activeUnknownp
+                        = new AstAnd{fl, unknownReadp->cloneTreePure(false),
+                                     enReadp->cloneTreePure(false)};
+                    unknownp = unknownp ? static_cast<AstNodeExpr*>(
+                                              new AstOr{fl, unknownp, activeUnknownp})
+                                        : activeUnknownp;
+                    AstNodeExpr* const knownEnablep
+                        = new AstAnd{fl, enReadp, new AstNot{fl, unknownReadp}};
+                    AstNodeExpr* const valueReadp
+                        = new AstVarRef{fl, contribOutp, VAccess::READ};
+                    AstNodeExpr* const currentKnown0p
+                        = new AstAnd{fl, knownEnablep->cloneTreePure(false),
+                                     new AstNot{fl, valueReadp->cloneTreePure(false)}};
+                    AstNodeExpr* const currentKnown1p
+                        = new AstAnd{fl, knownEnablep, valueReadp};
+                    known0p = known0p
+                                  ? static_cast<AstNodeExpr*>(
+                                        new AstOr{fl, known0p, currentKnown0p})
+                                  : currentKnown0p;
+                    known1p = known1p
+                                  ? static_cast<AstNodeExpr*>(
+                                        new AstOr{fl, known1p, currentKnown1p})
+                                  : currentKnown1p;
+                }
             }
 
             // Create or get __en var for this interface signal
             AstVar* envarp = VN_CAST(invarp->user1p(), Var);
             if (!envarp) {
                 envarp = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__en", invarp};
+                clearFourStateLinks(envarp);
                 envarp->setDfgTriLowered();
                 ifaceModp->addStmtsp(envarp);
                 invarp->user1p(envarp);
+            }
+
+            if (v3Global.opt.fourstate() && !m_varAux(invarp).pullp && !hasPerBitPulls(invarp)) {
+                invarp->tristateEnp(envarp);
             }
 
             // Assign combined enable
@@ -2312,16 +2876,51 @@ class TristateVisitor final : public TristateBaseVisitor {
             ifaceModp->addStmtsp(new AstAlways{enAssp});
 
             // Pull resolution
+            const bool hasPull = m_varAux(invarp).pullp || hasPerBitPulls(invarp);
             const AstPull* const pullp = m_varAux(invarp).pullp;
             const bool pull1 = pullp && pullp->direction() == 1;  // Else default is down
 
-            AstNodeExpr* undrivenp = new AstNot{fl, new AstVarRef{fl, envarp, VAccess::READ}};
-            undrivenp = new AstAnd{fl, undrivenp, newAllZerosOrOnes(invarp, pull1)};
-            orp = new AstOr{fl, orp, undrivenp};
+            AstNodeExpr* const undrivenp
+                = new AstNot{fl, new AstVarRef{fl, envarp, VAccess::READ}};
+            AstNodeExpr* const pullValuep = hasPerBitPulls(invarp)
+                                                ? static_cast<AstNodeExpr*>(
+                                                      createPerBitPullConst(invarp))
+                                                : static_cast<AstNodeExpr*>(
+                                                      newAllZerosOrOnes(invarp, pull1));
+            orp = new AstOr{fl, orp,
+                            new AstAnd{fl, undrivenp->cloneTreePure(false), pullValuep}};
+
+            if (v3Global.opt.fourstate() && invarp->fourStateUnknownp()
+                && invarp->fourStateZp()) {
+                if (!unknownp) unknownp = newAllZerosOrOnes(invarp, false);
+                AstNodeExpr* const conflictp
+                    = known0p && known1p
+                          ? static_cast<AstNodeExpr*>(new AstAnd{fl, known0p, known1p})
+                          : static_cast<AstNodeExpr*>(newAllZerosOrOnes(invarp, false));
+                AstNodeExpr* const zMaskp
+                    = hasPull ? static_cast<AstNodeExpr*>(newAllZerosOrOnes(invarp, false))
+                              : undrivenp->cloneTreePure(false);
+                AstNodeExpr* const finalUnknownp
+                    = new AstOr{fl, new AstOr{fl, unknownp, conflictp},
+                                zMaskp->cloneTreePure(false)};
+                AstAssignW* const unknownAssp = new AstAssignW{
+                    fl, new AstVarRef{fl, invarp->fourStateUnknownp(), VAccess::WRITE},
+                    finalUnknownp};
+                unknownAssp->fourStateShadowsAdded(true);
+                ifaceModp->addStmtsp(new AstAlways{unknownAssp});
+                AstAssignW* const zAssp = new AstAssignW{
+                    fl, new AstVarRef{fl, invarp->fourStateZp(), VAccess::WRITE}, zMaskp};
+                zAssp->fourStateShadowsAdded(true);
+                ifaceModp->addStmtsp(new AstAlways{zAssp});
+            }
 
             // Assign final value to invarp
             AstAssignW* const assp
                 = new AstAssignW{fl, new AstVarRef{fl, invarp, VAccess::WRITE}, orp};
+            if (v3Global.opt.fourstate() && invarp->fourStateUnknownp()
+                && invarp->fourStateZp()) {
+                assp->fourStateShadowsAdded(true);
+            }
             assp->user2Or(U2_BOTH);
             UINFOTREE(9, assp, "", "iface-lhsp-eqn");
             ifaceModp->addStmtsp(new AstAlways{assp});

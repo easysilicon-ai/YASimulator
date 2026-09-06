@@ -1,6 +1,5 @@
-%Error-UNSUPPORTED: t/t_property_recursive_unsup.v:19:12: Unsupported: Recursive property call: 'check'
-                                                        : ... note: In instance 't'
-   19 |   property check(int n);
-      |            ^~~~~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_property_recursive_unsup.v:25:35: disable iff is not legal in a recursive property declaration (IEEE 1800-2023 16.12.17)
+   25 |   assert property (@(posedge clk) check(1))
+      |                                   ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

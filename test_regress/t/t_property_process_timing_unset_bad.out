@@ -1,0 +1,6 @@
+%Error-NEEDTIMINGOPT: t/t_property_process_timing_bad.v:12:37: Use --timing or --no-timing to specify how temporal assertion processes should be handled
+                                                             : ... note: In instance 't'
+   12 |   assert property (@(posedge clk) a until b);
+      |                                     ^~~~~
+                      ... For error description see https://verilator.org/warn/NEEDTIMINGOPT?v=latest
+%Error: Exiting due to

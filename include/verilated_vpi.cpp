@@ -254,6 +254,8 @@ public:
         return m_fullname.c_str();
     }
     virtual void* varDatap() const { return m_varp->datap(); }
+    virtual void* fourStateUnknownDatap() const { return m_varp->fourStateUnknownDatap(); }
+    virtual void* fourStateZDatap() const { return m_varp->fourStateZDatap(); }
     CData* varCDatap() const {
         VL_DEBUG_IFDEF(assert(varp()->vltype() == VLVT_UINT8););
         return reinterpret_cast<CData*>(varDatap());
@@ -383,6 +385,8 @@ public:
 
 class VerilatedVpioVar VL_NOT_FINAL : public VerilatedVpioVarBase {
     uint8_t* m_prevDatap = nullptr;  // Previous value of data, for cbValueChange
+    uint8_t* m_prevFourStateUnknownDatap = nullptr;  // Previous X-or-Z mask
+    uint8_t* m_prevFourStateZDatap = nullptr;  // Previous Z mask
     uint32_t m_entSize = 0;  // memoized variable size
     uint32_t m_bitOffset = 0;
     int32_t m_partselBits = -1;  // Part-select width, -1 means no part-select active
@@ -391,6 +395,8 @@ class VerilatedVpioVar VL_NOT_FINAL : public VerilatedVpioVarBase {
 
 protected:
     void* m_varDatap = nullptr;  // varp()->datap() adjusted for array entries
+    void* m_fourStateUnknownDatap = nullptr;  // Adjusted hidden X-or-Z mask
+    void* m_fourStateZDatap = nullptr;  // Adjusted hidden Z mask
     std::vector<int32_t> m_index;
 
 public:
@@ -398,6 +404,8 @@ public:
         : VerilatedVpioVarBase{varp, scopep} {
         m_entSize = varp->entSize();
         m_varDatap = varp->datap();
+        m_fourStateUnknownDatap = varp->fourStateUnknownDatap();
+        m_fourStateZDatap = varp->fourStateZDatap();
         if (_vl_vpi_find_unescaped_dot(varp->name())) {
             m_name = _vl_vpi_member_local_name(varp->name());
         }
@@ -407,6 +415,8 @@ public:
         : VerilatedVpioVarBase{varp, scopep} {
         m_entSize = varp->entSize();
         m_varDatap = datap;
+        m_fourStateUnknownDatap = varp->fourStateUnknownDatap();
+        m_fourStateZDatap = varp->fourStateZDatap();
         m_name = name;
         m_fullNameOverride = fullname;
     }
@@ -415,6 +425,8 @@ public:
         if (vop) {
             m_entSize = vop->m_entSize;
             m_varDatap = vop->m_varDatap;
+            m_fourStateUnknownDatap = vop->m_fourStateUnknownDatap;
+            m_fourStateZDatap = vop->m_fourStateZDatap;
             m_index = vop->m_index;
             m_name = vop->m_name;
             m_fullNameOverride = vop->m_fullNameOverride;
@@ -425,6 +437,13 @@ public:
     }
     ~VerilatedVpioVar() override {
         if (m_prevDatap) VL_DO_CLEAR(delete[] m_prevDatap, m_prevDatap = nullptr);
+        if (m_prevFourStateUnknownDatap) {
+            VL_DO_CLEAR(delete[] m_prevFourStateUnknownDatap,
+                        m_prevFourStateUnknownDatap = nullptr);
+        }
+        if (m_prevFourStateZDatap) {
+            VL_DO_CLEAR(delete[] m_prevFourStateZDatap, m_prevFourStateZDatap = nullptr);
+        }
     }
     // cppcheck-suppress duplInheritedMember
     static VerilatedVpioVar* castp(vpiHandle h) {
@@ -492,12 +511,21 @@ public:
         for (int dim = maxDim(isIndexedDimUnpacked()); dim > indexedDim() + 1; dim--)
             chunkSize *= varp()->range(dim)->elements();
 
-        if (isIndexedDimUnpacked())
-            ret->m_varDatap = (static_cast<uint8_t*>(ret->m_varDatap))
-                              + entSize() * chunkSize * (index - get_range()->low());
-        else
+        if (isIndexedDimUnpacked()) {
+            const ptrdiff_t byteOffset = entSize() * chunkSize * (index - get_range()->low());
+            ret->m_varDatap = static_cast<uint8_t*>(ret->m_varDatap) + byteOffset;
+            if (ret->m_fourStateUnknownDatap) {
+                ret->m_fourStateUnknownDatap
+                    = static_cast<uint8_t*>(ret->m_fourStateUnknownDatap) + byteOffset;
+            }
+            if (ret->m_fourStateZDatap) {
+                ret->m_fourStateZDatap
+                    = static_cast<uint8_t*>(ret->m_fourStateZDatap) + byteOffset;
+            }
+        } else {
             // Packed arrays are stored left-to-right, not high index to low index
             ret->m_bitOffset += chunkSize * std::abs(index - get_range()->right());
+        }
 
         return ret;
     }
@@ -540,11 +568,21 @@ public:
         return m_fullname.c_str();
     }
     uint8_t* prevDatap() const { return m_prevDatap; }
+    uint8_t* prevFourStateUnknownDatap() const { return m_prevFourStateUnknownDatap; }
+    uint8_t* prevFourStateZDatap() const { return m_prevFourStateZDatap; }
     void* varDatap() const override { return m_varDatap; }
+    void* fourStateUnknownDatap() const override { return m_fourStateUnknownDatap; }
+    void* fourStateZDatap() const override { return m_fourStateZDatap; }
     void createPrevDatap() {
         if (VL_UNLIKELY(!m_prevDatap)) {
             m_prevDatap = new uint8_t[entSize()];
             std::memcpy(prevDatap(), m_varDatap, entSize());
+            if (m_fourStateUnknownDatap && m_fourStateZDatap) {
+                m_prevFourStateUnknownDatap = new uint8_t[entSize()];
+                m_prevFourStateZDatap = new uint8_t[entSize()];
+                std::memcpy(m_prevFourStateUnknownDatap, m_fourStateUnknownDatap, entSize());
+                std::memcpy(m_prevFourStateZDatap, m_fourStateZDatap, entSize());
+            }
         }
     }
 };
@@ -836,6 +874,206 @@ public:
     }
 };
 
+class VerilatedVpioAssertion final : public VerilatedVpio {
+    VlAssertionState* const m_statep;
+
+public:
+    explicit VerilatedVpioAssertion(VlAssertionState* statep)
+        : m_statep{statep} {}
+    ~VerilatedVpioAssertion() override = default;
+    static VerilatedVpioAssertion* castp(vpiHandle h) {
+        return dynamic_cast<VerilatedVpioAssertion*>(reinterpret_cast<VerilatedVpioAssertion*>(h));
+    }
+    uint32_t type() const override { return m_statep->vpiObjType(); }
+    const char* name() const override { return m_statep->name(); }
+    const char* fullname() const override { return m_statep->fullname(); }
+    VlAssertionState* statep() const { return m_statep; }
+};
+
+class VerilatedVpioAssertCoverage final : public VerilatedVpio {
+    VlAssertionState* const m_statep;
+
+public:
+    explicit VerilatedVpioAssertCoverage(VlAssertionState* statep)
+        : m_statep{statep} {}
+    ~VerilatedVpioAssertCoverage() override = default;
+    static VerilatedVpioAssertCoverage* castp(vpiHandle h) {
+        return dynamic_cast<VerilatedVpioAssertCoverage*>(
+            reinterpret_cast<VerilatedVpioAssertCoverage*>(h));
+    }
+    uint32_t type() const override { return vpiAssertCoverage; }
+    VlAssertionState* statep() const { return m_statep; }
+};
+
+class VerilatedVpioAssertMetric final : public VerilatedVpio {
+    VlAssertionState* const m_statep;
+    const VlAssertionEvent m_event;
+    const uint32_t m_type;
+
+public:
+    VerilatedVpioAssertMetric(VlAssertionState* statep, VlAssertionEvent event, uint32_t type)
+        : m_statep{statep}
+        , m_event{event}
+        , m_type{type} {}
+    ~VerilatedVpioAssertMetric() override = default;
+    static VerilatedVpioAssertMetric* castp(vpiHandle h) {
+        return dynamic_cast<VerilatedVpioAssertMetric*>(
+            reinterpret_cast<VerilatedVpioAssertMetric*>(h));
+    }
+    uint32_t type() const override { return m_type; }
+    uint64_t count() const { return m_statep->assertEventCount(m_event); }
+};
+
+static bool assertMetricEvent(PLI_INT32 type, VlAssertionEvent& event) {
+    switch (type) {
+    case vpiAssertAttemptCovered: event = VlAssertionEvent::ATTEMPT; return true;
+    case vpiAssertSuccessCovered: event = VlAssertionEvent::SUCCESS; return true;
+    case vpiAssertFailureCovered: event = VlAssertionEvent::FAILURE; return true;
+    case vpiAssertVacuousSuccessCovered: event = VlAssertionEvent::VACUOUS_SUCCESS; return true;
+    case vpiAssertDisableCovered: event = VlAssertionEvent::DISABLE; return true;
+    case vpiAssertKillCovered: event = VlAssertionEvent::KILL; return true;
+    default: return false;
+    }
+}
+
+class VerilatedVpioAssertionIter final : public VerilatedVpio {
+    const std::vector<VlAssertionState*> m_states;
+    const std::string m_scope;
+    std::vector<VlAssertionState*>::const_iterator m_it;
+
+    bool inScope(const VlAssertionState* statep) const {
+        if (m_scope.empty()) return true;
+        std::string assertionScope = statep->fullname();
+        const std::string name = statep->name();
+        if (!name.empty() && assertionScope.size() > name.size()
+            && assertionScope.compare(assertionScope.size() - name.size(), name.size(), name) == 0
+            && assertionScope[assertionScope.size() - name.size() - 1] == '.') {
+            assertionScope.erase(assertionScope.size() - name.size() - 1);
+        }
+        return assertionScope == m_scope;
+    }
+
+public:
+    explicit VerilatedVpioAssertionIter(const VerilatedVpioScope* scopep)
+        : m_states{Verilated::threadContextp()->assertionStatesSnapshot()}
+        , m_scope{scopep ? scopep->fullname() : ""} {
+        m_it = m_states.begin();
+    }
+    ~VerilatedVpioAssertionIter() override = default;
+    uint32_t type() const override { return vpiIterator; }
+    vpiHandle dovpi_scan() override {
+        while (m_it != m_states.end()) {
+            VlAssertionState* const statep = *m_it++;
+            if (statep->vpiObjType() && inScope(statep)) {
+                return (new VerilatedVpioAssertion{statep})->castVpiHandle();
+            }
+        }
+        delete this;  // IEEE 37.2.2 vpi_scan at end releases the iterator
+        return nullptr;
+    }
+};
+
+class VerilatedAssertionCallback final : public VlAssertionCallback {
+    VlAssertionCallbackReason m_reason;
+    const PLI_INT32 m_vpiReason;
+    vpi_assertion_callback_func* const m_cbRtnp;
+    PLI_BYTE8* const m_userDatap;
+    VerilatedVpioAssertion* const m_assertionp;
+
+public:
+    VerilatedAssertionCallback(VlAssertionState* statep, VlAssertionCallbackReason reason,
+                               PLI_INT32 vpiReason, vpi_assertion_callback_func* cbRtnp,
+                               PLI_BYTE8* userDatap)
+        : m_reason{reason}
+        , m_vpiReason{vpiReason}
+        , m_cbRtnp{cbRtnp}
+        , m_userDatap{userDatap}
+        , m_assertionp{new VerilatedVpioAssertion{statep}} {}
+    ~VerilatedAssertionCallback() override { delete m_assertionp; }
+
+    void invoke(VlAssertionCallbackReason reason, const VlAssertionAttempt* attemptp,
+                const VlAssertionStep* stepp) override {
+        if (VL_UNLIKELY(reason != m_reason)) return;  // LCOV_EXCL_LINE
+        const QData time = VL_TIME_Q();
+        s_vpi_time cbTime{vpiSimTime, static_cast<PLI_UINT32>(time >> 32U),
+                          static_cast<PLI_UINT32>(time), 0.0};
+        s_vpi_attempt_info attemptInfo{};
+        s_vpi_assertion_step_info stepInfo{};
+        p_vpi_attempt_info attemptInfop = nullptr;
+        if (attemptp) {
+            const QData startTime = attemptp->startTime();
+            attemptInfo.attemptStartTime
+                = s_vpi_time{vpiSimTime, static_cast<PLI_UINT32>(startTime >> 32U),
+                             static_cast<PLI_UINT32>(startTime), 0.0};
+            attemptInfop = &attemptInfo;
+        }
+        if (stepp) {
+            stepInfo.stateFrom = stepp->stateFrom();
+            stepInfo.stateTo = stepp->stateTo();
+            attemptInfo.detail.step = &stepInfo;
+        }
+        m_cbRtnp(m_vpiReason, &cbTime, m_assertionp->castVpiHandle(), attemptInfop, m_userDatap);
+    }
+};
+
+class VerilatedVpioAssertionCb final : public VerilatedVpio {
+    VerilatedContext* const m_contextp;
+    const uint64_t m_id;
+
+public:
+    VerilatedVpioAssertionCb(VerilatedContext* contextp, uint64_t id)
+        : m_contextp{contextp}
+        , m_id{id} {}
+    ~VerilatedVpioAssertionCb() override = default;
+    uint32_t type() const override { return vpiCallback; }
+    PLI_INT32 dovpi_remove_cb() override {
+        const bool removed = m_contextp->assertionCallbackUnregister(m_id);
+        delete this;
+        return removed ? 1 : 0;
+    }
+};
+
+static bool assertionCallbackReason(PLI_INT32 vpiReason, VlAssertionCallbackReason& reason) {
+    switch (vpiReason) {
+    case cbAssertionStart: reason = VlAssertionCallbackReason::START; return true;
+    case cbAssertionSuccess: reason = VlAssertionCallbackReason::SUCCESS; return true;
+    case cbAssertionFailure: reason = VlAssertionCallbackReason::FAILURE; return true;
+    case cbAssertionStepSuccess: reason = VlAssertionCallbackReason::STEP_SUCCESS; return true;
+    case cbAssertionStepFailure: reason = VlAssertionCallbackReason::STEP_FAILURE; return true;
+    case cbAssertionVacuousSuccess:
+        reason = VlAssertionCallbackReason::VACUOUS_SUCCESS;
+        return true;
+    case cbAssertionDisabledEvaluation:
+        reason = VlAssertionCallbackReason::DISABLED_EVALUATION;
+        return true;
+    case cbAssertionReset: reason = VlAssertionCallbackReason::RESET; return true;
+    case cbAssertionLock: reason = VlAssertionCallbackReason::LOCK; return true;
+    case cbAssertionUnlock: reason = VlAssertionCallbackReason::UNLOCK; return true;
+    case cbAssertionDisable: reason = VlAssertionCallbackReason::DISABLE; return true;
+    case cbAssertionEnable: reason = VlAssertionCallbackReason::ENABLE; return true;
+    case cbAssertionKill: reason = VlAssertionCallbackReason::KILL; return true;
+    case cbAssertionEnablePassAction:
+        reason = VlAssertionCallbackReason::ENABLE_PASS_ACTION;
+        return true;
+    case cbAssertionDisablePassAction:
+        reason = VlAssertionCallbackReason::DISABLE_PASS_ACTION;
+        return true;
+    case cbAssertionEnableFailAction:
+        reason = VlAssertionCallbackReason::ENABLE_FAIL_ACTION;
+        return true;
+    case cbAssertionDisableFailAction:
+        reason = VlAssertionCallbackReason::DISABLE_FAIL_ACTION;
+        return true;
+    case cbAssertionEnableNonvacuousAction:
+        reason = VlAssertionCallbackReason::ENABLE_NONVACUOUS_ACTION;
+        return true;
+    case cbAssertionDisableVacuousAction:
+        reason = VlAssertionCallbackReason::DISABLE_VACUOUS_ACTION;
+        return true;
+    default: return false;
+    }
+}
+
 //======================================================================
 
 using VerilatedPliCb = PLI_INT32 (*)(struct t_cb_data*);
@@ -877,7 +1115,7 @@ class VerilatedVpiPutHolder final {
         char init = 0;  // to ensure trivial constructor
         std::string str;
         std::vector<s_vpi_vecval> vec;
-        ~Storage() noexcept {/* handled by VerilatedVpiPutHolder */};
+        ~Storage() noexcept { /* handled by VerilatedVpiPutHolder */ };
     } m_storage{};
 
 public:
@@ -1026,6 +1264,8 @@ struct VerilatedVpiTimedCbsCmp final {
 
 class VerilatedVpiError;
 void vl_vpi_put_word(const VerilatedVpioVar* vop, QData word, size_t bitCount, size_t addOffset);
+void vl_vpi_put_word_to(const VerilatedVpioVar* vop, void* datap, QData word, size_t bitCount,
+                        size_t addOffset);
 
 // Information about how to access packed array data.
 // If underlying type is multi-word (VLVT_WDATA), the packed element might straddle word
@@ -1202,9 +1442,37 @@ public:
                 = vl_vpi_var_access_info<T>(varop, varop->bitSize(), 0);
             VarAccessInfo<T> prevInfo = currInfo;
             prevInfo.m_datap = prevDatap;
-            return vl_vpi_get_word_gen(currInfo) != vl_vpi_get_word_gen(prevInfo);
+            if (vl_vpi_get_word_gen(currInfo) != vl_vpi_get_word_gen(prevInfo)) return true;
+            if (varop->fourStateUnknownDatap()) {
+                const VarAccessInfo<T> currUnknownInfo = vl_vpi_var_access_info<T>(
+                    varop, varop->bitSize(), 0, varop->fourStateUnknownDatap());
+                VarAccessInfo<T> prevUnknownInfo = currUnknownInfo;
+                prevUnknownInfo.m_datap = reinterpret_cast<T*>(varop->prevFourStateUnknownDatap());
+                if (vl_vpi_get_word_gen(currUnknownInfo) != vl_vpi_get_word_gen(prevUnknownInfo)) {
+                    return true;
+                }
+                const VarAccessInfo<T> currZInfo = vl_vpi_var_access_info<T>(
+                    varop, varop->bitSize(), 0, varop->fourStateZDatap());
+                VarAccessInfo<T> prevZInfo = currZInfo;
+                prevZInfo.m_datap = reinterpret_cast<T*>(varop->prevFourStateZDatap());
+                if (vl_vpi_get_word_gen(currZInfo) != vl_vpi_get_word_gen(prevZInfo)) return true;
+            }
+            return false;
         }
-        return std::memcmp(varop->prevDatap(), varop->varDatap(), varop->entSize()) != 0;
+        if (std::memcmp(varop->prevDatap(), varop->varDatap(), varop->entSize()) != 0) return true;
+        if (varop->fourStateUnknownDatap()) {
+            if (std::memcmp(varop->prevFourStateUnknownDatap(), varop->fourStateUnknownDatap(),
+                            varop->entSize())
+                != 0) {
+                return true;
+            }
+            if (std::memcmp(varop->prevFourStateZDatap(), varop->fourStateZDatap(),
+                            varop->entSize())
+                != 0) {
+                return true;
+            }
+        }
+        return false;
     }
     static bool valueDiffersFromPrev(VerilatedVpioVar* varop) {
         switch (varop->varp()->vltype()) {
@@ -1234,8 +1502,26 @@ public:
             const T currWord = vl_vpi_get_word_gen(currInfo);
             vl_vpi_put_word_gen(prevInfo, currWord);
             assert(std::memcmp(varop->prevDatap(), varop->varDatap(), varop->entSize()) == 0);
+            if (varop->fourStateUnknownDatap()) {
+                const VarAccessInfo<T> currUnknownInfo = vl_vpi_var_access_info<T>(
+                    varop, varop->bitSize(), 0, varop->fourStateUnknownDatap());
+                VarAccessInfo<T> prevUnknownInfo = currUnknownInfo;
+                prevUnknownInfo.m_datap = reinterpret_cast<T*>(varop->prevFourStateUnknownDatap());
+                vl_vpi_put_word_gen(prevUnknownInfo, vl_vpi_get_word_gen(currUnknownInfo));
+                const VarAccessInfo<T> currZInfo = vl_vpi_var_access_info<T>(
+                    varop, varop->bitSize(), 0, varop->fourStateZDatap());
+                VarAccessInfo<T> prevZInfo = currZInfo;
+                prevZInfo.m_datap = reinterpret_cast<T*>(varop->prevFourStateZDatap());
+                vl_vpi_put_word_gen(prevZInfo, vl_vpi_get_word_gen(currZInfo));
+            }
         } else {
             std::memcpy(varop->prevDatap(), varop->varDatap(), varop->entSize());
+            if (varop->fourStateUnknownDatap()) {
+                std::memcpy(varop->prevFourStateUnknownDatap(), varop->fourStateUnknownDatap(),
+                            varop->entSize());
+                std::memcpy(varop->prevFourStateZDatap(), varop->fourStateZDatap(),
+                            varop->entSize());
+            }
         }
     }
     static void updatePrev(const VerilatedVpioVar* const varop) {
@@ -1323,11 +1609,22 @@ public:
         const std::size_t numChunks = (varBits / wordSize);
         for (std::size_t i{0}; i < numChunks; ++i) {
             vl_vpi_put_word(vop, word, wordSize, i * wordSize);
+            if (vop->fourStateUnknownDatap()
+                && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
+                vl_vpi_put_word_to(vop, vop->fourStateUnknownDatap(), word, wordSize,
+                                   i * wordSize);
+            }
         }
         // addOffset == varBits would trigger assertion in vl_vpi_var_access_info even if
         // bitCount == 0, so first check if there is a remainder
-        if (varBits % wordSize != 0)
+        if (varBits % wordSize != 0) {
             vl_vpi_put_word(vop, word, varBits % wordSize, numChunks * wordSize);
+            if (vop->fourStateUnknownDatap()
+                && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
+                vl_vpi_put_word_to(vop, vop->fourStateUnknownDatap(), word,
+                                   varBits % wordSize, numChunks * wordSize);
+            }
+        }
     }
 };
 
@@ -1622,14 +1919,16 @@ VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignal
     assert(forceReadSignalVop->partselBits() == baseSignalVop->partselBits());
     // entSize can differ because the force enable signal can have a different vltyp than the base
     // signal (e.g. the base signal can be of type VLVT_REAL, while the force enable signal is
-    // still of type VLVT_UINT8), but for now entSize is only used for unpacked arrays, which
-    // cannot be forced through VPI yet
+    // still of type VLVT_UINT8). withIndex uses each control signal's own entSize when selecting
+    // an unpacked element.
     // assert(forceEnableSignalVop->entSize() == baseSignalVop->entSize());
     assert(forceValueSignalVop->entSize() == baseSignalVop->entSize());
     assert(forceReadSignalVop->entSize() == baseSignalVop->entSize());
-    assert(forceEnableSignalVop->varDatap() == forceEnableSignalVarp->datap());
-    assert(forceValueSignalVop->varDatap() == forceValueSignalVarp->datap());
-    assert(forceReadSignalVop->varDatap() == forceReadSignalVarp->datap());
+    if (baseSignalVop->index().empty()) {
+        assert(forceEnableSignalVop->varDatap() == forceEnableSignalVarp->datap());
+        assert(forceValueSignalVop->varDatap() == forceValueSignalVarp->datap());
+        assert(forceReadSignalVop->varDatap() == forceReadSignalVarp->datap());
+    }
 #endif  // VL_DEBUG
 
     return VerilatedVpiImp::ForceControlSignalVops{
@@ -2041,7 +2340,43 @@ const char* VerilatedVpiError::strFromVpiCallbackReason(PLI_INT32 vpiVal) VL_PUR
     };
     // clang-format on
     if (VL_UNCOVERABLE(vpiVal < 0)) return names[0];
-    return names[(vpiVal <= cbAtEndOfSimTime) ? vpiVal : 0];
+    if (vpiVal <= cbAtEndOfSimTime) return names[vpiVal];
+    switch (vpiVal) {
+    case cbAssertionStart: return "cbAssertionStart";
+    case cbAssertionSuccess: return "cbAssertionSuccess";
+    case cbAssertionFailure: return "cbAssertionFailure";
+    case cbAssertionStepSuccess: return "cbAssertionStepSuccess";
+    case cbAssertionStepFailure: return "cbAssertionStepFailure";
+    case cbAssertionDisable: return "cbAssertionDisable";
+    case cbAssertionEnable: return "cbAssertionEnable";
+    case cbAssertionReset: return "cbAssertionReset";
+    case cbAssertionKill: return "cbAssertionKill";
+    case cbAssertionSysInitialized: return "cbAssertionSysInitialized";
+    case cbAssertionSysOn: return "cbAssertionSysOn";
+    case cbAssertionSysOff: return "cbAssertionSysOff";
+    case cbAssertionSysEnd: return "cbAssertionSysEnd";
+    case cbAssertionSysReset: return "cbAssertionSysReset";
+    case cbAssertionSysKill: return "cbAssertionSysKill";
+    case cbAssertionEnablePassAction: return "cbAssertionEnablePassAction";
+    case cbAssertionEnableFailAction: return "cbAssertionEnableFailAction";
+    case cbAssertionDisablePassAction: return "cbAssertionDisablePassAction";
+    case cbAssertionDisableFailAction: return "cbAssertionDisableFailAction";
+    case cbAssertionEnableNonvacuousAction: return "cbAssertionEnableNonvacuousAction";
+    case cbAssertionDisableVacuousAction: return "cbAssertionDisableVacuousAction";
+    case cbAssertionSysEnablePassAction: return "cbAssertionSysEnablePassAction";
+    case cbAssertionSysEnableFailAction: return "cbAssertionSysEnableFailAction";
+    case cbAssertionSysDisablePassAction: return "cbAssertionSysDisablePassAction";
+    case cbAssertionSysDisableFailAction: return "cbAssertionSysDisableFailAction";
+    case cbAssertionSysEnableNonvacuousAction: return "cbAssertionSysEnableNonvacuousAction";
+    case cbAssertionSysDisableVacuousAction: return "cbAssertionSysDisableVacuousAction";
+    case cbAssertionVacuousSuccess: return "cbAssertionVacuousSuccess";
+    case cbAssertionDisabledEvaluation: return "cbAssertionDisabledEvaluation";
+    case cbAssertionSysLock: return "cbAssertionSysLock";
+    case cbAssertionSysUnlock: return "cbAssertionSysUnlock";
+    case cbAssertionLock: return "cbAssertionLock";
+    case cbAssertionUnlock: return "cbAssertionUnlock";
+    default: return names[0];
+    }
 }
 
 const char* VerilatedVpiError::strFromVpiProp(PLI_INT32 vpiVal) VL_PURE {
@@ -2405,6 +2740,8 @@ void VerilatedVpiError::selfTest() VL_MT_UNSAFE_ONE {
 
     SELF_CHECK_ENUM_STR(strFromVpiCallbackReason, cbValueChange);
     SELF_CHECK_ENUM_STR(strFromVpiCallbackReason, cbAtEndOfSimTime);
+    SELF_CHECK_ENUM_STR(strFromVpiCallbackReason, cbAssertionStart);
+    SELF_CHECK_ENUM_STR(strFromVpiCallbackReason, cbAssertionUnlock);
 
     SELF_CHECK_ENUM_STR(strFromVpiProp, vpiType);
     SELF_CHECK_ENUM_STR(strFromVpiProp, vpiProtected);
@@ -2493,6 +2830,42 @@ vpiHandle vpi_register_cb(p_cb_data cb_data_p) {
                         VerilatedVpiError::strFromVpiCallbackReason(reason));
         return nullptr;
     }
+}
+
+vpiHandle vpi_register_assertion_cb(vpiHandle assertion, PLI_INT32 reason,
+                                    vpi_assertion_callback_func* cb_rtn, PLI_BYTE8* user_data) {
+    VerilatedVpiImp::assertOneCheck();
+    VL_VPI_ERROR_RESET_();
+    VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(assertion);
+    if (VL_UNLIKELY(!assertionp)) {
+        VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Assertion callback requires an assertion handle",
+                        __func__);
+        return nullptr;
+    }
+    if (VL_UNLIKELY(!cb_rtn)) {
+        VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Callback function pointer is null", __func__);
+        return nullptr;
+    }
+    VlAssertionCallbackReason runtimeReason = VlAssertionCallbackReason::LOCK;
+    if (!assertionCallbackReason(reason, runtimeReason)) {
+        VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Unsupported assertion callback type '%s'",
+                        __func__, VerilatedVpiError::strFromVpiCallbackReason(reason));
+        return nullptr;
+    }
+    if (!assertionp->statep()->assertionCallbackSupported(runtimeReason)) {
+        VL_VPI_WARNING_(__FILE__, __LINE__,
+                        "%s: Assertion backend cannot preserve exact attempt identity for '%s'",
+                        __func__, VerilatedVpiError::strFromVpiCallbackReason(reason));
+        return nullptr;
+    }
+    VerilatedContext* const contextp = Verilated::threadContextp();
+    const std::shared_ptr<VlAssertionCallback> callbackp
+        = std::make_shared<VerilatedAssertionCallback>(assertionp->statep(), runtimeReason, reason,
+                                                       cb_rtn, user_data);
+    const uint64_t id
+        = contextp->assertionCallbackRegister(assertionp->statep(), runtimeReason, callbackp);
+    if (VL_UNLIKELY(!id)) return nullptr;  // LCOV_EXCL_LINE
+    return (new VerilatedVpioAssertionCb{contextp, id})->castVpiHandle();
 }
 
 PLI_INT32 vpi_remove_cb(vpiHandle cb_obj) {
@@ -2748,6 +3121,15 @@ _vl_vpi_handle_dotted_indexed_member_by_name(const std::string& scopeAndName) {
 
 // for obtaining handles
 
+static VerilatedVpioAssertion* _vl_vpi_assertion_by_name(const std::string& fullname) {
+    for (VlAssertionState* const statep : Verilated::threadContextp()->assertionStatesSnapshot()) {
+        if (statep->vpiObjType() && fullname == statep->fullname()) {
+            return new VerilatedVpioAssertion{statep};
+        }
+    }
+    return nullptr;
+}
+
 vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
@@ -2783,6 +3165,9 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
             return memberp->castVpiHandle();
         }
         scopeAndName = std::string{voVarp->fullname()} + "." + scopeAndName;
+    }
+    if (VerilatedVpioAssertion* const assertionp = _vl_vpi_assertion_by_name(scopeAndName)) {
+        return assertionp->castVpiHandle();
     }
     {
         // This doesn't yet follow the hierarchy in the proper way
@@ -2960,9 +3345,38 @@ vpiHandle vpi_handle(PLI_INT32 type, vpiHandle object) {
         return (new VerilatedVpioConst{val})->castVpiHandle();
     }
     case vpiScope: {
+        if (const VerilatedVpioAssertion* const assertionp
+            = VerilatedVpioAssertion::castp(object)) {
+            const VerilatedScope* const scopep = assertionp->statep()->scopep();
+            if (!scopep) return nullptr;
+            if (scopep->type() == VerilatedScope::SCOPE_MODULE) {
+                return (new VerilatedVpioModule{scopep})->castVpiHandle();
+            }
+            return (new VerilatedVpioScope{scopep})->castVpiHandle();
+        }
         const VerilatedVpioVarBase* const vop = VerilatedVpioVarBase::castp(object);
         if (VL_UNLIKELY(!vop)) return nullptr;
         return (new VerilatedVpioScope{vop->scopep()})->castVpiHandle();
+    }
+    case vpiAssertCoverage: {
+        const VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (!assertionp) return nullptr;
+        return (new VerilatedVpioAssertCoverage{assertionp->statep()})->castVpiHandle();
+    }
+    case vpiAssertAttemptCovered:
+    case vpiAssertSuccessCovered:
+    case vpiAssertFailureCovered:
+    case vpiAssertVacuousSuccessCovered:
+    case vpiAssertDisableCovered:
+    case vpiAssertKillCovered: {
+        const VerilatedVpioAssertCoverage* const coveragep
+            = VerilatedVpioAssertCoverage::castp(object);
+        if (!coveragep) return nullptr;
+        VlAssertionEvent event = VlAssertionEvent::ATTEMPT;
+        if (!assertMetricEvent(type, event)) return nullptr;  // LCOV_EXCL_LINE
+        return (new VerilatedVpioAssertMetric{coveragep->statep(), event,
+                                              static_cast<uint32_t>(type)})
+            ->castVpiHandle();
     }
     case vpiParent: {
         const VerilatedVpioVar* const vop = VerilatedVpioVar::castp(object);
@@ -2987,6 +3401,11 @@ vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle object) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     switch (type) {
+    case vpiAssertion: {
+        const VerilatedVpioScope* const scopep = VerilatedVpioScope::castp(object);
+        if (object && !scopep) return nullptr;
+        return (new VerilatedVpioAssertionIter{scopep})->castVpiHandle();
+    }
     case vpiRange: {
         const VerilatedVpioVar* const vop = VerilatedVpioVar::castp(object);
         if (VL_UNLIKELY(!vop)) return nullptr;
@@ -3099,6 +3518,32 @@ PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
         if (VL_UNLIKELY(!vop)) return vpiUndefined;
         return vop->size();
     }
+    case vpiLineNo: {
+        const VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (VL_UNLIKELY(!assertionp)) return vpiUndefined;
+        return assertionp->statep()->lineno();
+    }
+    case vpiColumn: {
+        const VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (VL_UNLIKELY(!assertionp)) return vpiUndefined;
+        return assertionp->statep()->column();
+    }
+    case vpiCovered: {
+        const VerilatedVpioAssertMetric* const metricp = VerilatedVpioAssertMetric::castp(object);
+        if (VL_UNLIKELY(!metricp)) return vpiUndefined;
+        return metricp->count() != 0;
+    }
+    case vpiCoveredMax: {
+        const VerilatedVpioAssertMetric* const metricp = VerilatedVpioAssertMetric::castp(object);
+        if (VL_UNLIKELY(!metricp)) return vpiUndefined;
+        return 1;
+    }
+    case vpiCoveredCount: {
+        const VerilatedVpioAssertMetric* const metricp = VerilatedVpioAssertMetric::castp(object);
+        if (VL_UNLIKELY(!metricp)) return vpiUndefined;
+        return static_cast<PLI_INT32>(std::min<uint64_t>(
+            metricp->count(), static_cast<uint64_t>(std::numeric_limits<PLI_INT32>::max())));
+    }
     case vpiSigned: {
         const VerilatedVpioVarBase* const vop = VerilatedVpioVarBase::castp(object);
         if (VL_UNLIKELY(!vop)) return vpiUndefined;
@@ -3117,7 +3562,16 @@ PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
     }
 }
 
-PLI_INT64 vpi_get64(PLI_INT32 /*property*/, vpiHandle /*object*/) {
+PLI_INT64 vpi_get64(PLI_INT32 property, vpiHandle object) {
+    VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: vpi_get64 %d %p\n", property, object););
+    VerilatedVpiImp::assertOneCheck();
+    VL_VPI_ERROR_RESET_();
+    if (property == vpiCoveredCount) {
+        const VerilatedVpioAssertMetric* const metricp = VerilatedVpioAssertMetric::castp(object);
+        if (VL_UNLIKELY(!metricp)) return vpiUndefined;
+        return static_cast<PLI_INT64>(std::min<uint64_t>(
+            metricp->count(), static_cast<uint64_t>(std::numeric_limits<PLI_INT64>::max())));
+    }
     VL_VPI_UNIMP_();
     return vpiUndefined;
 }
@@ -3145,6 +3599,11 @@ PLI_BYTE8* vpi_get_str(PLI_INT32 property, vpiHandle object) {
         const PLI_INT32 constType = vpi_get(vpiConstType, object);
         VL_VPI_ERROR_RESET_();
         return const_cast<PLI_BYTE8*>(VerilatedVpiError::strFromVpiConstType(constType));
+    }
+    case vpiFile: {
+        const VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (VL_UNLIKELY(!assertionp)) return nullptr;
+        return const_cast<PLI_BYTE8*>(assertionp->statep()->filename());
     }
     default:
         VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Unsupported type %s, nothing will be returned",
@@ -3277,7 +3736,7 @@ static void vl_strprintf(std::string& buffer, char const* fmt, ...) {
 
 template <typename T>
 VarAccessInfo<T> vl_vpi_var_access_info(const VerilatedVpioVarBase* vop, size_t bitCount,
-                                        size_t addOffset) {
+                                        size_t addOffset, void* datap) {
     // VarAccessInfo generation
     // vop - variable to access (already indexed)
     // bitCount - how many bits to write/read
@@ -3294,7 +3753,7 @@ VarAccessInfo<T> vl_vpi_var_access_info(const VerilatedVpioVarBase* vop, size_t 
                          bitCount, varBits - addOffset});
 
     VarAccessInfo<T> info;
-    info.m_datap = reinterpret_cast<T*>(vop->varDatap());
+    info.m_datap = reinterpret_cast<T*>(datap);
     if (vop->varp()->vltype() == VLVT_WDATA) {
         assert(sizeof(T) == sizeof(EData));
         assert(bitCount <= wordBits);
@@ -3327,6 +3786,12 @@ VarAccessInfo<T> vl_vpi_var_access_info(const VerilatedVpioVarBase* vop, size_t 
         info.m_maskHi = 0;
     }
     return info;
+}
+
+template <typename T>
+VarAccessInfo<T> vl_vpi_var_access_info(const VerilatedVpioVarBase* vop, size_t bitCount,
+                                        size_t addOffset) {
+    return vl_vpi_var_access_info<T>(vop, bitCount, addOffset, vop->varDatap());
 }
 
 template <typename T>
@@ -3381,6 +3846,27 @@ QData vl_vpi_get_word(const VerilatedVpioVarBase* vop, size_t bitCount, size_t a
     }
 }
 
+QData vl_vpi_get_word_from(const VerilatedVpioVarBase* vop, void* datap, size_t bitCount,
+                           size_t addOffset) {
+    if (!datap) return 0;
+    switch (vop->varp()->vltype()) {
+    case VLVT_UINT8:
+        return vl_vpi_get_word_gen(vl_vpi_var_access_info<CData>(vop, bitCount, addOffset, datap));
+    case VLVT_UINT16:
+        return vl_vpi_get_word_gen(vl_vpi_var_access_info<SData>(vop, bitCount, addOffset, datap));
+    case VLVT_UINT32:
+        return vl_vpi_get_word_gen(vl_vpi_var_access_info<IData>(vop, bitCount, addOffset, datap));
+    case VLVT_UINT64:
+        return vl_vpi_get_word_gen(vl_vpi_var_access_info<QData>(vop, bitCount, addOffset, datap));
+    case VLVT_WDATA:
+        return vl_vpi_get_word_gen(vl_vpi_var_access_info<EData>(vop, bitCount, addOffset, datap));
+    default:
+        VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported vltype (%d)", __func__,
+                      vop->varp()->vltype());
+        return 0;
+    }
+}
+
 // word: data to be written
 // bitCount: maximum number of bits to write, will stop earlier if it reaches the var bounds
 // addOffset: additional write bitoffset
@@ -3394,6 +3880,60 @@ void vl_vpi_put_word(const VerilatedVpioVar* vop, QData word, size_t bitCount, s
     default:
         VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported vltype (%d)", __func__,
                       vop->varp()->vltype());
+    }
+}
+
+void vl_vpi_put_word_to(const VerilatedVpioVar* vop, void* datap, QData word, size_t bitCount,
+                        size_t addOffset) {
+    if (!datap) return;
+    switch (vop->varp()->vltype()) {
+    case VLVT_UINT8:
+        vl_vpi_put_word_gen(vl_vpi_var_access_info<CData>(vop, bitCount, addOffset, datap),
+                            static_cast<CData>(word));
+        break;
+    case VLVT_UINT16:
+        vl_vpi_put_word_gen(vl_vpi_var_access_info<SData>(vop, bitCount, addOffset, datap),
+                            static_cast<SData>(word));
+        break;
+    case VLVT_UINT32:
+        vl_vpi_put_word_gen(vl_vpi_var_access_info<IData>(vop, bitCount, addOffset, datap),
+                            static_cast<IData>(word));
+        break;
+    case VLVT_UINT64:
+        vl_vpi_put_word_gen(vl_vpi_var_access_info<QData>(vop, bitCount, addOffset, datap), word);
+        break;
+    case VLVT_WDATA:
+        vl_vpi_put_word_gen(vl_vpi_var_access_info<EData>(vop, bitCount, addOffset, datap),
+                            static_cast<EData>(word));
+        break;
+    default:
+        VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported vltype (%d)", __func__,
+                      vop->varp()->vltype());
+    }
+}
+
+void vl_vpi_get_four_state_word(const VerilatedVpioVarBase* vop, size_t bitCount, size_t addOffset,
+                                IData& aval, IData& bval) {
+    const IData value = static_cast<IData>(vl_vpi_get_word(vop, bitCount, addOffset));
+    const IData unknown = static_cast<IData>(
+        vl_vpi_get_word_from(vop, vop->fourStateUnknownDatap(), bitCount, addOffset));
+    if (vop->fourStateUnknownDatap()
+        && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
+        aval = value;
+        bval = unknown;
+        return;
+    }
+    const IData z = static_cast<IData>(
+        vl_vpi_get_word_from(vop, vop->fourStateZDatap(), bitCount, addOffset));
+    // IEEE VPI vector encoding: 0=(0,0), 1=(1,0), X=(1,1), Z=(0,1).
+    aval = (value & ~unknown) | (unknown & ~z);
+    bval = unknown;
+}
+
+void vl_vpi_clear_four_state_word(const VerilatedVpioVar* vop, size_t bitCount, size_t addOffset) {
+    vl_vpi_put_word_to(vop, vop->fourStateUnknownDatap(), 0, bitCount, addOffset);
+    if (vop->fourStateUnknownDatap() != vop->fourStateZDatap()) {
+        vl_vpi_put_word_to(vop, vop->fourStateZDatap(), 0, bitCount, addOffset);
     }
 }
 
@@ -3413,38 +3953,20 @@ void vl_vpi_get_value(const VerilatedVpioVarBase* vop, p_vpi_value valuep) {
         // Vector pointer must come from our memory pool
         // It only needs to persist until the next vpi_get_value
         static thread_local std::vector<t_vpi_vecval> t_out;
-        if (varp->vltype() == VLVT_WDATA) {
-            const int words = VL_WORDS_I(varBits);
-            t_out.resize(words);
-            valuep->value.vector = t_out.data();
-            for (int i = 0; i < words; ++i) {
-                t_out[i].aval = vl_vpi_get_word(vop, 32, i * 32);
-                t_out[i].bval = 0;
-            }
-            return;
-        }
-        if (varp->vltype() == VLVT_UINT64 && varBits > 32) {
-            t_out.resize(2);
-            valuep->value.vector = t_out.data();
-            const QData data = vl_vpi_get_word(vop, 64, 0);
-            t_out[1].aval = static_cast<IData>(data >> 32ULL);
-            t_out[1].bval = 0;
-            t_out[0].aval = static_cast<IData>(data);
-            t_out[0].bval = 0;
-            return;
-        }
-        t_out.resize(1);
+        const int words = VL_WORDS_I(varBits);
+        t_out.resize(words);
         valuep->value.vector = t_out.data();
-        t_out[0].aval = vl_vpi_get_word(vop, 32, 0);
-        t_out[0].bval = 0;
+        for (int i = 0; i < words; ++i) {
+            vl_vpi_get_four_state_word(vop, 32, i * 32, t_out[i].aval, t_out[i].bval);
+        }
         return;
     } else if (valuep->format == vpiBinStrVal) {
         t_outDynamicStr.resize(varBits);
-        const CData* datap = reinterpret_cast<CData*>(varDatap);
         for (size_t i = 0; i < varBits; ++i) {
-            const size_t pos = i + vop->bitOffset();
-            const char val = (datap[pos >> 3] >> (pos & 7)) & 1;
-            t_outDynamicStr[varBits - i - 1] = val ? '1' : '0';
+            IData aval;
+            IData bval;
+            vl_vpi_get_four_state_word(vop, 1, i, aval, bval);
+            t_outDynamicStr[varBits - i - 1] = !bval ? (aval ? '1' : '0') : (aval ? 'x' : 'z');
         }
         valuep->value.str = const_cast<PLI_BYTE8*>(t_outDynamicStr.c_str());
         return;
@@ -3452,12 +3974,33 @@ void vl_vpi_get_value(const VerilatedVpioVarBase* vop, p_vpi_value valuep) {
         const int chars = (varBits + 2) / 3;
         t_outDynamicStr.resize(chars);
         for (size_t i = 0; i < chars; ++i) {
-            const char val = vl_vpi_get_word(vop, 3, i * 3);
-            t_outDynamicStr[chars - i - 1] = '0' + val;
+            IData aval;
+            IData bval;
+            const int bits = std::min(3, varBits - static_cast<int>(i * 3));
+            const IData mask = (1U << bits) - 1U;
+            vl_vpi_get_four_state_word(vop, bits, i * 3, aval, bval);
+            t_outDynamicStr[chars - i - 1] = !bval ? static_cast<char>('0' + aval)
+                                             : bval == mask && aval == mask ? 'x'
+                                             : bval == mask && aval == 0    ? 'z'
+                                                                            : 'x';
         }
         valuep->value.str = const_cast<PLI_BYTE8*>(t_outDynamicStr.c_str());
         return;
     } else if (valuep->format == vpiDecStrVal) {
+        if (vop->fourStateUnknownDatap()) {
+            bool unknown = false;
+            for (int offset = 0; offset < varBits; offset += 32) {
+                if (vl_vpi_get_word_from(vop, vop->fourStateUnknownDatap(), 32, offset)) {
+                    unknown = true;
+                    break;
+                }
+            }
+            if (unknown) {
+                t_outDynamicStr = "x";
+                valuep->value.str = const_cast<PLI_BYTE8*>(t_outDynamicStr.c_str());
+                return;
+            }
+        }
         if (varp->vltype() == VLVT_UINT8) {
             vl_strprintf(t_outDynamicStr, "%hhu",
                          static_cast<unsigned char>(vl_vpi_get_word(vop, 8, 0)));
@@ -3477,8 +4020,15 @@ void vl_vpi_get_value(const VerilatedVpioVarBase* vop, p_vpi_value valuep) {
         const int chars = (varBits + 3) >> 2;
         t_outDynamicStr.resize(chars);
         for (size_t i = 0; i < chars; ++i) {
-            const char val = vl_vpi_get_word(vop, 4, i * 4);
-            t_outDynamicStr[chars - i - 1] = "0123456789abcdef"[static_cast<int>(val)];
+            IData aval;
+            IData bval;
+            const int bits = std::min(4, varBits - static_cast<int>(i * 4));
+            const IData mask = (1U << bits) - 1U;
+            vl_vpi_get_four_state_word(vop, bits, i * 4, aval, bval);
+            t_outDynamicStr[chars - i - 1] = !bval ? "0123456789abcdef"[aval]
+                                             : bval == mask && aval == mask ? 'x'
+                                             : bval == mask && aval == 0    ? 'z'
+                                                                            : 'x';
         }
         valuep->value.str = const_cast<PLI_BYTE8*>(t_outDynamicStr.c_str());
         return;
@@ -3509,7 +4059,10 @@ void vl_vpi_get_value(const VerilatedVpioVarBase* vop, p_vpi_value valuep) {
         valuep->value.real = *(vop->varRealDatap());
         return;
     } else if (valuep->format == vpiScalarVal) {
-        valuep->value.scalar = vl_vpi_get_word(vop, 32, 0) ? vpi1 : vpi0;
+        IData aval;
+        IData bval;
+        vl_vpi_get_four_state_word(vop, 1, 0, aval, bval);
+        valuep->value.scalar = !bval ? (aval ? vpi1 : vpi0) : (aval ? vpiX : vpiZ);
         return;
     } else if (valuep->format == vpiSuppressVal) {
         return;
@@ -3669,37 +4222,63 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
 
         const VerilatedVpioVar* const valueVop
             = (forceFlag == vpiForceFlag) ? forceValueSignalVop : baseSignalVop;
+        const bool isFourState = valueVop->fourStateUnknownDatap() && valueVop->fourStateZDatap();
 
-        const auto updateVforceRd
-            = [forceEnableSignalVop, forceValueSignalVop, forceReadSignalVop, baseSignalVop]() {
-                  if (baseSignalVop->varp()->vltype() == VLVT_REAL) {
-                      const double readData = VerilatedVpiImp::getReadDataWord<double>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop, 64, 0);
-                      *forceReadSignalVop->varRealDatap() = readData;
-                      return;
-                  }
+        const auto updateVforceRdMaskRange = [forceEnableSignalVop, forceValueSignalVop,
+                                              forceReadSignalVop,
+                                              baseSignalVop](size_t bitCount, size_t addOffset) {
+            if (!forceReadSignalVop->fourStateUnknownDatap()
+                || !forceReadSignalVop->fourStateZDatap()) {
+                return;
+            }
+            const QData enable = vl_vpi_get_word(forceEnableSignalVop, bitCount, addOffset);
+            auto updateMask = [&](void* readDatap, void* forceDatap, void* baseDatap) {
+                const QData forceMask
+                    = vl_vpi_get_word_from(forceValueSignalVop, forceDatap, bitCount, addOffset);
+                const QData baseMask
+                    = vl_vpi_get_word_from(baseSignalVop, baseDatap, bitCount, addOffset);
+                const QData readMask = (enable & forceMask) | (~enable & baseMask);
+                vl_vpi_put_word_to(forceReadSignalVop, readDatap, readMask, bitCount, addOffset);
+            };
+            updateMask(forceReadSignalVop->fourStateUnknownDatap(),
+                       forceValueSignalVop->fourStateUnknownDatap(),
+                       baseSignalVop->fourStateUnknownDatap());
+            updateMask(forceReadSignalVop->fourStateZDatap(),
+                       forceValueSignalVop->fourStateZDatap(), baseSignalVop->fourStateZDatap());
+        };
 
-                  const std::size_t wordSize
-                      = 8ULL * VerilatedVpiImp::vlTypeSize(forceReadSignalVop->varp()->vltype());
-                  assert(wordSize > 0);
-                  const uint32_t varBits = baseSignalVop->bitSize();
-                  const std::size_t numChunks = (varBits / wordSize);
-                  for (std::size_t i{0}; i < numChunks; ++i) {
-                      const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop, wordSize,
-                          i * wordSize);
-                      vl_vpi_put_word(forceReadSignalVop, readData, wordSize, i * wordSize);
-                  }
-                  // addOffset == varBits would trigger assertion in vl_vpi_var_access_info even if
-                  // bitCount == 0, so first check if there is a remainder
-                  if (varBits % wordSize != 0) {
-                      const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop,
-                          varBits % wordSize, numChunks * wordSize);
-                      vl_vpi_put_word(forceReadSignalVop, readData, varBits % wordSize,
-                                      numChunks * wordSize);
-                  }
-              };
+        const auto updateVforceRd = [forceEnableSignalVop, forceValueSignalVop, forceReadSignalVop,
+                                     baseSignalVop, &updateVforceRdMaskRange]() {
+            if (baseSignalVop->varp()->vltype() == VLVT_REAL) {
+                const double readData = VerilatedVpiImp::getReadDataWord<double>(
+                    baseSignalVop, forceEnableSignalVop, forceValueSignalVop, 64, 0);
+                *forceReadSignalVop->varRealDatap() = readData;
+                return;
+            }
+
+            const std::size_t wordSize
+                = 8ULL * VerilatedVpiImp::vlTypeSize(forceReadSignalVop->varp()->vltype());
+            assert(wordSize > 0);
+            const uint32_t varBits = baseSignalVop->bitSize();
+            const std::size_t numChunks = (varBits / wordSize);
+            for (std::size_t i{0}; i < numChunks; ++i) {
+                const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
+                    baseSignalVop, forceEnableSignalVop, forceValueSignalVop, wordSize,
+                    i * wordSize);
+                vl_vpi_put_word(forceReadSignalVop, readData, wordSize, i * wordSize);
+                updateVforceRdMaskRange(wordSize, i * wordSize);
+            }
+            // addOffset == varBits would trigger assertion in vl_vpi_var_access_info even if
+            // bitCount == 0, so first check if there is a remainder
+            if (varBits % wordSize != 0) {
+                const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
+                    baseSignalVop, forceEnableSignalVop, forceValueSignalVop, varBits % wordSize,
+                    numChunks * wordSize);
+                vl_vpi_put_word(forceReadSignalVop, readData, varBits % wordSize,
+                                numChunks * wordSize);
+                updateVforceRdMaskRange(varBits % wordSize, numChunks * wordSize);
+            }
+        };
 
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)>
             putForceableSignalWord
@@ -3715,6 +4294,33 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
 
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)> put_word
             = baseSignalVop->varp()->isForceable() ? putForceableSignalWord : vl_vpi_put_word;
+        const auto putFourStateWord = [&](QData aval, QData bval, size_t bitCount,
+                                          size_t addOffset) {
+            if (valueVop->fourStateUnknownDatap()
+                && valueVop->fourStateUnknownDatap() == valueVop->fourStateZDatap()) {
+                put_word(valueVop, aval, bitCount, addOffset);
+                vl_vpi_put_word_to(valueVop, valueVop->fourStateUnknownDatap(), bval, bitCount,
+                                   addOffset);
+                if (baseSignalVop->varp()->isForceable()) updateVforceRdMaskRange(bitCount,
+                                                                                  addOffset);
+                return;
+            }
+            const QData z = bval & ~aval;
+            put_word(valueVop, aval & ~z, bitCount, addOffset);
+            vl_vpi_put_word_to(valueVop, valueVop->fourStateUnknownDatap(), bval, bitCount,
+                               addOffset);
+            vl_vpi_put_word_to(valueVop, valueVop->fourStateZDatap(), z, bitCount, addOffset);
+            if (baseSignalVop->varp()->isForceable()) {
+                updateVforceRdMaskRange(bitCount, addOffset);
+            }
+        };
+        const auto putKnownWord = [&](QData word, size_t bitCount, size_t addOffset) {
+            put_word(valueVop, word, bitCount, addOffset);
+            vl_vpi_clear_four_state_word(valueVop, bitCount, addOffset);
+            if (baseSignalVop->varp()->isForceable()) {
+                updateVforceRdMaskRange(bitCount, addOffset);
+            }
+        };
 
         if (forceFlag == vpiForceFlag) {
             // Enable __VforceEn
@@ -3781,39 +4387,33 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
 
         if (valuep->format == vpiVectorVal) {
             if (VL_UNLIKELY(!valuep->value.vector)) return nullptr;
-            if (valueVop->varp()->vltype() == VLVT_WDATA) {
-                const int words = VL_WORDS_I(varBits);
-                for (int i = 0; i < words; ++i)
-                    put_word(valueVop, valuep->value.vector[i].aval, 32, i * 32);
-                return object;
-            } else if (valueVop->varp()->vltype() == VLVT_UINT64 && varBits > 32) {
-                const QData val = (static_cast<QData>(valuep->value.vector[1].aval) << 32)
-                                  | static_cast<QData>(valuep->value.vector[0].aval);
-                put_word(valueVop, val, 64, 0);
-                return object;
-            } else {
-                put_word(valueVop, valuep->value.vector[0].aval, 32, 0);
-                return object;
+            const int words = VL_WORDS_I(varBits);
+            for (int i = 0; i < words; ++i) {
+                putFourStateWord(valuep->value.vector[i].aval, valuep->value.vector[i].bval, 32,
+                                 i * 32);
             }
+            return object;
         } else if (valuep->format == vpiBinStrVal) {
             const int len = std::strlen(valuep->value.str);
-            CData* const datap = reinterpret_cast<CData*>(valueVop->varDatap());
             for (int i = 0; i < varBits; ++i) {
-                const bool set = (i < len) && (valuep->value.str[len - i - 1] == '1');
-                const size_t pos = valueVop->bitOffset() + i;
-
-                if (set)
-                    datap[pos >> 3] |= 1 << (pos & 7);
-                else
-                    datap[pos >> 3] &= ~(1 << (pos & 7));
+                const char digit = i < len ? valuep->value.str[len - i - 1] : '0';
+                const bool unknown = digit == 'x' || digit == 'X' || digit == 'z' || digit == 'Z';
+                const bool z = digit == 'z' || digit == 'Z';
+                const QData aval = unknown ? (isFourState && !z) : digit == '1';
+                putFourStateWord(aval, unknown, 1, i);
             }
             if (baseSignalVop->varp()->isForceable()) updateVforceRd();
             return object;
         } else if (valuep->format == vpiOctStrVal) {
             const int len = std::strlen(valuep->value.str);
-            for (int i = 0; i < len; ++i) {
-                unsigned char digit = valuep->value.str[len - i - 1] - '0';
-                if (digit > 7) {  // If str was < '0', then as unsigned, digit > 7
+            for (int i = 0; i < len && i * 3 < varBits; ++i) {
+                const char source = valuep->value.str[len - i - 1];
+                const bool unknown
+                    = isFourState
+                      && (source == 'x' || source == 'X' || source == 'z' || source == 'Z');
+                const bool z = source == 'z' || source == 'Z';
+                unsigned char digit = source - '0';
+                if (!unknown && digit > 7) {  // If source < '0', unsigned digit is also > 7
                     VL_VPI_WARNING_(__FILE__, __LINE__,
                                     "%s: Non octal character '%c' in '%s' as value %s for '%s'",
                                     __func__, digit + '0', valuep->value.str,
@@ -3821,7 +4421,10 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                                     valueVop->fullname());
                     digit = 0;
                 }
-                put_word(valueVop, digit, 3, i * 3);
+                const int bits = std::min(3, varBits - i * 3);
+                const QData mask = (1ULL << bits) - 1ULL;
+                putFourStateWord(unknown ? (z ? 0 : mask) : digit, unknown ? mask : 0, bits,
+                                 i * 3);
             }
             return object;
         } else if (valuep->format == vpiDecStrVal) {
@@ -3842,7 +4445,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                     __func__, remainder, valuep->value.str,
                     VerilatedVpiError::strFromVpiVal(valuep->format), valueVop->fullname());
             }
-            put_word(valueVop, val, 64, 0);
+            putKnownWord(val, 64, 0);
             return object;
         } else if (valuep->format == vpiHexStrVal) {
             const int chars = (varBits + 3) >> 2;
@@ -3852,6 +4455,8 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             const int len = std::strlen(val);
             for (int i = 0; i < chars; ++i) {
                 char hex;
+                bool unknown = false;
+                bool z = false;
                 // compute hex digit value
                 if (i < len) {
                     const char digit = val[len - i - 1];
@@ -3861,6 +4466,10 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                         hex = digit - 'a' + 10;
                     } else if (digit >= 'A' && digit <= 'F') {
                         hex = digit - 'A' + 10;
+                    } else if (digit == 'x' || digit == 'X' || digit == 'z' || digit == 'Z') {
+                        unknown = true;
+                        z = digit == 'z' || digit == 'Z';
+                        hex = 0;
                     } else {
                         VL_VPI_WARNING_(__FILE__, __LINE__,
                                         "%s: Non hex character '%c' in '%s' as value %s for '%s'",
@@ -3873,7 +4482,9 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                     hex = 0;
                 }
                 // assign hex digit value to destination
-                put_word(valueVop, hex, 4, i * 4);
+                const int bits = std::min(4, varBits - i * 4);
+                const QData mask = (1ULL << bits) - 1ULL;
+                putFourStateWord(unknown ? (z ? 0 : mask) : hex, unknown ? mask : 0, bits, i * 4);
             }
             return object;
         } else if (valuep->format == vpiStringVal) {
@@ -3887,12 +4498,12 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             for (int i = 0; i < chars; ++i) {
                 // prepend with 0 values before placing string the least significant bytes
                 const char c = (i < len) ? valuep->value.str[len - i - 1] : 0;
-                put_word(valueVop, c, 8, i * 8);
+                putKnownWord(c, 8, i * 8);
             }
 
             return object;
         } else if (valuep->format == vpiIntVal) {
-            put_word(valueVop, valuep->value.integer, 64, 0);
+            putKnownWord(valuep->value.integer, 64, 0);
             return object;
         } else if (valuep->format == vpiRealVal) {
             if (valueVop->varp()->vltype() == VLVT_REAL) {
@@ -3901,7 +4512,10 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 return object;
             }
         } else if (valuep->format == vpiScalarVal) {
-            put_word(valueVop, (valuep->value.scalar == vpi1 ? 1 : 0), 1, 0);
+            const bool unknown = valuep->value.scalar == vpiX || valuep->value.scalar == vpiZ;
+            const bool z = valuep->value.scalar == vpiZ;
+            const QData aval = unknown ? (isFourState && !z) : valuep->value.scalar == vpi1;
+            putFourStateWord(aval, unknown, 1, 0);
             return object;
         }
         VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported format (%s) as requested for '%s'",
@@ -4713,6 +5327,141 @@ PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
     case vpiStop: {
         VL_STOP_MT("", 0, "*VPI*");
         return 1;  // LCOV_EXCL_LINE
+    }
+    case vpiAssertionLock:
+    case vpiAssertionUnlock:
+    case vpiAssertionDisable:
+    case vpiAssertionEnable:
+    case vpiAssertionReset:
+    case vpiAssertionDisablePassAction:
+    case vpiAssertionEnablePassAction:
+    case vpiAssertionDisableFailAction:
+    case vpiAssertionEnableFailAction:
+    case vpiAssertionDisableVacuousAction:
+    case vpiAssertionEnableNonvacuousAction: {
+        va_list ap;
+        va_start(ap, operation);
+        const vpiHandle object = va_arg(ap, vpiHandle);
+        va_end(ap);
+        VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (!assertionp) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion control requires an assertion handle", __func__);
+            return 0;
+        }
+        uint32_t controlType = 0;
+        switch (operation) {
+        case vpiAssertionLock: controlType = 1; break;
+        case vpiAssertionUnlock: controlType = 2; break;
+        case vpiAssertionEnable: controlType = 3; break;
+        case vpiAssertionDisable: controlType = 4; break;
+        case vpiAssertionReset: break;
+        case vpiAssertionEnablePassAction: controlType = 6; break;
+        case vpiAssertionDisablePassAction: controlType = 7; break;
+        case vpiAssertionEnableFailAction: controlType = 8; break;
+        case vpiAssertionDisableFailAction: controlType = 9; break;
+        case vpiAssertionEnableNonvacuousAction: controlType = 10; break;
+        case vpiAssertionDisableVacuousAction: controlType = 11; break;
+        default: VL_UNREACHABLE;
+        }
+        if (operation == vpiAssertionReset) {
+            assertionp->statep()->assertReset(Verilated::threadContextp());
+        } else {
+            assertionp->statep()->assertCtl(
+                Verilated::threadContextp(), controlType,
+                std::numeric_limits<VerilatedAssertType_t>::max(),
+                std::numeric_limits<VerilatedAssertDirectiveType_t>::max(), 0, 0);
+        }
+        return 1;
+    }
+    case vpiAssertionKill: {
+        va_list ap;
+        va_start(ap, operation);
+        const vpiHandle object = va_arg(ap, vpiHandle);
+        const p_vpi_time attemptTimep = va_arg(ap, p_vpi_time);
+        va_end(ap);
+        VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (!assertionp) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion control requires an assertion handle", __func__);
+            return 0;
+        }
+        if (!attemptTimep || attemptTimep->type != vpiSimTime) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion kill requires a vpiSimTime attempt start time",
+                            __func__);
+            return 0;
+        }
+        if (!assertionp->statep()->assertionCallbackSupported(VlAssertionCallbackReason::KILL)) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion backend cannot select an exact attempt for kill",
+                            __func__);
+            return 0;
+        }
+        const QData startTime = VL_SET_QII(attemptTimep->high, attemptTimep->low);
+        assertionp->statep()->assertAttemptKill(Verilated::threadContextp(), startTime);
+        return 1;
+    }
+    case vpiAssertionEnableStep:
+    case vpiAssertionDisableStep: {
+        va_list ap;
+        va_start(ap, operation);
+        const vpiHandle object = va_arg(ap, vpiHandle);
+        const p_vpi_time attemptTimep = va_arg(ap, p_vpi_time);
+        const PLI_INT32 stepMode = operation == vpiAssertionEnableStep ? va_arg(ap, PLI_INT32) : 0;
+        va_end(ap);
+        VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object);
+        if (!assertionp) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion step control requires an assertion handle", __func__);
+            return 0;
+        }
+        if (!attemptTimep || attemptTimep->type != vpiSimTime) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion step control requires a vpiSimTime attempt start time",
+                            __func__);
+            return 0;
+        }
+        if (operation == vpiAssertionEnableStep && stepMode != vpiAssertionClockSteps) {
+            VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Unsupported assertion step mode '%d'",
+                            __func__, stepMode);
+            return 0;
+        }
+        if (!assertionp->statep()->assertionCallbackSupported(
+                VlAssertionCallbackReason::STEP_SUCCESS)) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion backend cannot preserve exact step identity", __func__);
+            return 0;
+        }
+        const QData startTime = VL_SET_QII(attemptTimep->high, attemptTimep->low);
+        const bool changed = Verilated::threadContextp()->assertionStepCtl(
+            assertionp->statep(), startTime, operation == vpiAssertionEnableStep);
+        if (!changed) {
+            VL_VPI_WARNING_(__FILE__, __LINE__,
+                            "%s: Assertion step mode cannot be modified after the attempt starts",
+                            __func__);
+            return 0;
+        }
+        return 1;
+    }
+    case vpiCoverageReset: {
+        va_list ap;
+        va_start(ap, operation);
+        const vpiHandle object = va_arg(ap, vpiHandle);
+        va_end(ap);
+        if (VerilatedVpioAssertion* const assertionp = VerilatedVpioAssertion::castp(object)) {
+            assertionp->statep()->assertEventReset();
+            return 1;
+        }
+        if (VerilatedVpioAssertCoverage* const coveragep
+            = VerilatedVpioAssertCoverage::castp(object)) {
+            coveragep->statep()->assertEventReset();
+            return 1;
+        }
+        VL_VPI_WARNING_(__FILE__, __LINE__,
+                        "%s: Assertion coverage reset requires an assertion coverage handle",
+                        __func__);
+        return 0;
     }
     default: {
         VL_VPI_WARNING_(__FILE__, __LINE__, "%s: Unsupported type %s, ignoring", __func__,

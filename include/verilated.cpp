@@ -1161,6 +1161,10 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
             QData ld = 0;
             std::vector<EData> strwide;
             WDataInP lwp{nullptr};
+            std::vector<EData> fourstateValue;
+            std::vector<EData> fourstateXz;
+            WDataInP lxzp{nullptr};
+            bool fourstateArg = false;
             int lsb = 0;
             double real = 0.0;
             if (formatAttr == VL_VFORMATATTR_COMPLEX) {  // printed as string
@@ -1217,6 +1221,29 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 } else {
                     lwp = WDataInP::external(va_arg(ap, EData*));
                     ld = VL_SET_QW(lwp);  // Low 64 bits, for %c/%t
+                }
+                if (formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED
+                    || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED) {
+                    fourstateArg = true;
+                    const bool fourstateSigned = formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED;
+                    const int packedBits = lbits;
+                    lbits /= 2;
+                    fourstateValue.assign(VL_WORDS_I(lbits), 0);
+                    fourstateXz.assign(VL_WORDS_I(lbits), 0);
+                    WDataOutP valuep = WDataOutP::external(fourstateValue.data());
+                    WDataOutP xzp = WDataOutP::external(fourstateXz.data());
+                    for (int bit = 0; bit < lbits; ++bit) {
+                        if (VL_BITISSETLIMIT_W(lwp, packedBits, bit)) {
+                            valuep[bit / VL_EDATASIZE] |= EData{1} << (bit % VL_EDATASIZE);
+                        }
+                        if (VL_BITISSETLIMIT_W(lwp, packedBits, bit + lbits)) {
+                            xzp[bit / VL_EDATASIZE] |= EData{1} << (bit % VL_EDATASIZE);
+                        }
+                    }
+                    lwp = valuep;
+                    lxzp = xzp;
+                    ld = VL_SET_QW(lwp);
+                    formatAttr = fourstateSigned ? VL_VFORMATATTR_SIGNED : VL_VFORMATATTR_UNSIGNED;
                 }
                 if (fmt == 'p') {
                     if (widthSet && width == 0) {  // For %0p, IEEE our choice, use 'h%0h
@@ -1292,7 +1319,25 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
             case 'd': {  // Signed/unsigned decimal
                 int digits = 0;
                 std::string append;
-                if (formatAttr == VL_VFORMATATTR_SIGNED) {
+                if (fourstateArg) {
+                    bool allX = true;
+                    bool allZ = true;
+                    bool anyX = false;
+                    bool anyZ = false;
+                    for (int bit = 0; bit < lbits; ++bit) {
+                        const bool value = VL_BITISSET_W(lwp, bit);
+                        const bool xz = VL_BITISSET_W(lxzp, bit);
+                        const bool isX = value && xz;
+                        const bool isZ = !value && xz;
+                        allX &= isX;
+                        allZ &= isZ;
+                        anyX |= isX;
+                        anyZ |= isZ;
+                    }
+                    append = allX ? "x" : allZ ? "z" : anyX ? "X" : anyZ ? "Z" : "";
+                    digits = 1;
+                }
+                if (append.empty() && formatAttr == VL_VFORMATATTR_SIGNED) {
                     if (lbits <= VL_QUADSIZE) {
                         digits = _vl_snprintf_string(
                             t_tmp, "%" PRId64,
@@ -1309,7 +1354,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                         }
                         digits = static_cast<int>(append.length());
                     }
-                } else {  // Unsigned decimal
+                } else if (append.empty()) {  // Unsigned decimal
                     if (lbits <= VL_QUADSIZE) {
                         digits = _vl_snprintf_string(t_tmp, "%" PRIu64, ld);
                         append = t_tmp;
@@ -1377,8 +1422,15 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 }
 
                 if (widthSet || left) {
-                    lsb = VL_MOSTSETBITP1_W(VL_WORDS_I(lbits), lwp);
-                    lsb = (lsb < 1) ? 0 : (lsb - 1);
+                    if (fourstateArg) {
+                        lsb = lbits - 1;
+                        while (lsb > 0 && !VL_BITISSET_W(lwp, lsb) && !VL_BITISSET_W(lxzp, lsb)) {
+                            --lsb;
+                        }
+                    } else {
+                        lsb = VL_MOSTSETBITP1_W(VL_WORDS_I(lbits), lwp);
+                        lsb = (lsb < 1) ? 0 : (lsb - 1);
+                    }
                 }
 
                 std::string append;
@@ -1386,20 +1438,34 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 switch (fmt) {
                 case 'b': {
                     digits = lsb + 1;
-                    for (; lsb >= 0; --lsb) append += (VL_BITRSHIFT_W(lwp, lsb) & 1) + '0';
+                    for (; lsb >= 0; --lsb) {
+                        const bool value = VL_BITRSHIFT_W(lwp, lsb) & 1;
+                        const bool xz = fourstateArg && (VL_BITRSHIFT_W(lxzp, lsb) & 1);
+                        append += !xz ? static_cast<char>('0' + value) : value ? 'x' : 'z';
+                    }
                     break;
                 }
                 case 'o': {
                     digits = (lsb + 1 + 2) / 3;
                     for (; lsb >= 0; --lsb) {
                         lsb = (lsb / 3) * 3;  // Next digit
-                        // Octal numbers may span more than one wide word,
-                        // so we need to grab each bit separately and check for overrun
-                        // Octal is rare, so we'll do it a slow simple way
-                        append += static_cast<char>(
-                            '0' + ((VL_BITISSETLIMIT_W(lwp, lbits, lsb + 0)) ? 1 : 0)
-                            + ((VL_BITISSETLIMIT_W(lwp, lbits, lsb + 1)) ? 2 : 0)
-                            + ((VL_BITISSETLIMIT_W(lwp, lbits, lsb + 2)) ? 4 : 0));
+                        int value = 0;
+                        int valid = 0;
+                        int numX = 0;
+                        int numZ = 0;
+                        for (int offset = 0; offset < 3 && lsb + offset < lbits; ++offset) {
+                            ++valid;
+                            const bool abit = VL_BITISSET_W(lwp, lsb + offset);
+                            const bool bbit = fourstateArg && VL_BITISSET_W(lxzp, lsb + offset);
+                            value |= static_cast<int>(abit) << offset;
+                            numX += abit && bbit;
+                            numZ += !abit && bbit;
+                        }
+                        append += numX == valid   ? 'x'
+                                  : numZ == valid ? 'z'
+                                  : numX          ? 'X'
+                                  : numZ          ? 'Z'
+                                                  : static_cast<char>('0' + value);
                     }
                     break;
                 }
@@ -1407,8 +1473,23 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     digits = (lsb + 1 + 3) / 4;
                     for (; lsb >= 0; --lsb) {
                         lsb = (lsb / 4) * 4;  // Next digit
-                        const IData charval = VL_BITRSHIFT_W(lwp, lsb) & 0xf;
-                        append += "0123456789abcdef"[charval];
+                        int value = 0;
+                        int valid = 0;
+                        int numX = 0;
+                        int numZ = 0;
+                        for (int offset = 0; offset < 4 && lsb + offset < lbits; ++offset) {
+                            ++valid;
+                            const bool abit = VL_BITISSET_W(lwp, lsb + offset);
+                            const bool bbit = fourstateArg && VL_BITISSET_W(lxzp, lsb + offset);
+                            value |= static_cast<int>(abit) << offset;
+                            numX += abit && bbit;
+                            numZ += !abit && bbit;
+                        }
+                        append += numX == valid   ? 'x'
+                                  : numZ == valid ? 'z'
+                                  : numX          ? 'X'
+                                  : numZ          ? 'Z'
+                                                  : "0123456789abcdef"[value];
                     }
                     break;
                 }
@@ -1440,18 +1521,24 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     for (int byte = 0; byte < wr_bytes; byte++, bit += 8)
                         output += static_cast<char>(VL_BITRSHIFT_W(lwp, bit) & 0xff);
                     output.append(4 - wr_bytes, static_cast<char>(0));
-                    if (is_4_state) output.append(4, static_cast<char>(0));
+                    if (is_4_state) {
+                        for (int byte = 0; byte < wr_bytes; ++byte) {
+                            output += static_cast<char>(
+                                fourstateArg
+                                    ? VL_BITRSHIFT_W(lxzp, bit - wr_bytes * 8 + byte * 8) & 0xff
+                                    : 0);
+                        }
+                        output.append(4 - wr_bytes, static_cast<char>(0));
+                    }
                     bytes_to_go -= wr_bytes;
                 }
                 break;
             }
             case 'v':  // Strength; assume always strong
                 for (lsb = lbits - 1; lsb >= 0; --lsb) {
-                    if (VL_BITRSHIFT_W(lwp, lsb) & 1) {
-                        output += "St1 ";
-                    } else {
-                        output += "St0 ";
-                    }
+                    const bool value = VL_BITRSHIFT_W(lwp, lsb) & 1;
+                    const bool xz = fourstateArg && (VL_BITRSHIFT_W(lxzp, lsb) & 1);
+                    output += !xz ? (value ? "St1 " : "St0 ") : value ? "StX " : "StZ ";
                 }
                 break;
             default: {  // LCOV_EXCL_START
@@ -2619,6 +2706,89 @@ static const char* formatBinary(int nBits, uint32_t bits) {
     return t_buf;
 }
 
+static const char* formatBinaryFourstate(int nBits, uint32_t value, uint32_t xz) {
+    assert((nBits >= 1) && (nBits <= 32));
+
+    static thread_local char t_buf[64];
+    for (int i = 0; i < nBits; ++i) {
+        const uint32_t mask = 1U << (nBits - 1 - i);
+        t_buf[i] = (xz & mask) ? ((value & mask) ? 'x' : 'z') : ((value & mask) ? '1' : '0');
+    }
+    t_buf[nBits] = '\0';
+    return t_buf;
+}
+
+static const char* formatHexFourstate(int nBits, uint32_t value, uint32_t xz) {
+    assert((nBits >= 1) && (nBits <= 32));
+
+    static constexpr char s_hex[] = "0123456789abcdef";
+    static thread_local char t_buf[16];
+    const int digits = (nBits + 3) / 4;
+    for (int out = 0; out < digits; ++out) {
+        const int digit = digits - 1 - out;
+        const int digitBits = (digit == digits - 1 && (nBits & 3)) ? (nBits & 3) : 4;
+        const uint32_t valid = VL_MASK_I(digitBits);
+        const uint32_t digitValue = (value >> (digit * 4)) & valid;
+        const uint32_t digitXz = (xz >> (digit * 4)) & valid;
+        if (!digitXz) {
+            t_buf[out] = s_hex[digitValue];
+        } else if (digitXz == valid && digitValue == 0) {
+            t_buf[out] = 'z';
+        } else {
+            t_buf[out] = 'x';
+        }
+    }
+    t_buf[digits] = '\0';
+    return t_buf;
+}
+
+static void vl_readmem_set_data(int bits, bool hex, void* datap, const std::string& rhs,
+                                bool preserveFourstate, bool xzPlane) {
+    const IData shift = hex ? 4U : 1U;
+    const IData digitMask = VL_MASK_I(shift);
+    bool innum = false;
+    for (const auto& i : rhs) {
+        const char c = std::tolower(i);
+        IData digit;
+        if (c == 'x' || c == 'z') {
+            digit = preserveFourstate ? (xzPlane || c == 'x' ? digitMask : 0U)
+                                      : VL_RAND_RESET_I(shift);
+        } else {
+            digit = xzPlane ? 0U
+                            : (c >= 'a' ? static_cast<IData>(c - 'a' + 10)
+                                        : static_cast<IData>(c - '0'));
+        }
+        if (bits <= 8) {
+            CData* const valuep = reinterpret_cast<CData*>(datap);
+            if (!innum) *valuep = 0;
+            *valuep = ((*valuep << shift) + digit) & VL_MASK_I(bits);
+        } else if (bits <= 16) {
+            SData* const valuep = reinterpret_cast<SData*>(datap);
+            if (!innum) *valuep = 0;
+            *valuep = ((*valuep << shift) + digit) & VL_MASK_I(bits);
+        } else if (bits <= VL_IDATASIZE) {
+            IData* const valuep = reinterpret_cast<IData*>(datap);
+            if (!innum) *valuep = 0;
+            *valuep = ((*valuep << shift) + digit) & VL_MASK_I(bits);
+        } else if (bits <= VL_QUADSIZE) {
+            QData* const valuep = reinterpret_cast<QData*>(datap);
+            if (!innum) *valuep = 0;
+            *valuep = ((*valuep << static_cast<QData>(shift)) + static_cast<QData>(digit))
+                      & VL_MASK_Q(bits);
+        } else {
+            const WDataOutP valuep = WDataOutP::external(reinterpret_cast<EData*>(datap));
+            if (!innum) VL_ZERO_W(bits, valuep);
+            _vl_shiftl_inplace_w(bits, valuep, shift);
+            valuep[0] |= digit;
+        }
+        innum = true;
+    }
+    if (innum && bits > VL_QUADSIZE) {
+        WDataOutP::external(reinterpret_cast<EData*>(datap))[VL_WORDS_I(bits) - 1]
+            &= VL_MASK_E(bits);
+    }
+}
+
 VlReadMem::VlReadMem(bool hex, int bits, const std::string& filename, QData start, QData end)
     : m_hex{hex}
     , m_bits{bits}
@@ -2722,39 +2892,12 @@ bool VlReadMem::get(QData& addrr, std::string& valuer) {
     return inData;  // EOF
 }
 void VlReadMem::setData(void* valuep, const std::string& rhs) {
-    const QData shift = m_hex ? 4ULL : 1ULL;
-    bool innum = false;
-    // Shift value in
-    for (const auto& i : rhs) {
-        const char c = std::tolower(i);
-        const int value = (c == 'x' || c == 'z') ? VL_RAND_RESET_I(m_hex ? 4 : 1)
-                          : (c >= 'a')           ? (c - 'a' + 10)
-                                                 : (c - '0');
-        if (m_bits <= 8) {
-            CData* const datap = reinterpret_cast<CData*>(valuep);
-            if (!innum) *datap = 0;
-            *datap = ((*datap << shift) + value) & VL_MASK_I(m_bits);
-        } else if (m_bits <= 16) {
-            SData* const datap = reinterpret_cast<SData*>(valuep);
-            if (!innum) *datap = 0;
-            *datap = ((*datap << shift) + value) & VL_MASK_I(m_bits);
-        } else if (m_bits <= VL_IDATASIZE) {
-            IData* const datap = reinterpret_cast<IData*>(valuep);
-            if (!innum) *datap = 0;
-            *datap = ((*datap << shift) + value) & VL_MASK_I(m_bits);
-        } else if (m_bits <= VL_QUADSIZE) {
-            QData* const datap = reinterpret_cast<QData*>(valuep);
-            if (!innum) *datap = 0;
-            *datap = ((*datap << static_cast<QData>(shift)) + static_cast<QData>(value))
-                     & VL_MASK_Q(m_bits);
-        } else {
-            const WDataOutP datap = WDataOutP::external(reinterpret_cast<EData*>(valuep));
-            if (!innum) VL_ZERO_W(m_bits, datap);
-            _vl_shiftl_inplace_w(m_bits, datap, static_cast<IData>(shift));
-            datap[0] |= value;
-        }
-        innum = true;
-    }
+    vl_readmem_set_data(m_bits, m_hex, valuep, rhs, false, false);
+}
+
+void VlReadMem::setDataFourstate(void* valuep, void* xzp, const std::string& rhs) {
+    vl_readmem_set_data(m_bits, m_hex, valuep, rhs, true, false);
+    vl_readmem_set_data(m_bits, m_hex, xzp, rhs, true, true);
 }
 
 VlWriteMem::VlWriteMem(bool hex, int bits, const std::string& filename, QData start, QData end)
@@ -2850,6 +2993,38 @@ void VlWriteMem::print(QData addr, bool addrstamp, const void* valuep) {
     }
 }
 
+static EData vl_writemem_data_word(int bits, const void* datap, int word) {
+    if (bits <= 8) return word ? 0 : *reinterpret_cast<const CData*>(datap);
+    if (bits <= 16) return word ? 0 : *reinterpret_cast<const SData*>(datap);
+    if (bits <= VL_IDATASIZE) return word ? 0 : *reinterpret_cast<const IData*>(datap);
+    if (bits <= VL_QUADSIZE) {
+        const QData value = *reinterpret_cast<const QData*>(datap);
+        return word ? static_cast<EData>(value >> VL_EDATASIZE) : static_cast<EData>(value);
+    }
+    return WDataInP::external(reinterpret_cast<const EData*>(datap))[word];
+}
+
+void VlWriteMem::printFourstate(QData addr, bool addrstamp, const void* valuep, const void* xzp) {
+    if (VL_UNLIKELY(!m_fp)) return;
+    if (addr != m_addr && addrstamp) fprintf(m_fp, "@%" PRIx64 "\n", addr);
+    m_addr = addr + 1;
+
+    const int words = VL_WORDS_I(m_bits);
+    for (int word = words - 1; word >= 0; --word) {
+        const int wordBits = word == words - 1 ? VL_BITBIT_E(m_bits - 1) + 1 : VL_EDATASIZE;
+        EData value = vl_writemem_data_word(m_bits, valuep, word);
+        EData xz = vl_writemem_data_word(m_bits, xzp, word);
+        if (word == words - 1) {
+            value &= VL_MASK_E(m_bits);
+            xz &= VL_MASK_E(m_bits);
+        }
+        fprintf(m_fp, "%s",
+                m_hex ? formatHexFourstate(wordBits, value, xz)
+                      : formatBinaryFourstate(wordBits, value, xz));
+    }
+    fprintf(m_fp, "\n");
+}
+
 void VL_READMEM_N(bool hex,  // Hex format, else binary
                   int bits,  // M_Bits of each array row
                   QData depth,  // Number of rows
@@ -2899,6 +3074,51 @@ void VL_READMEM_N(bool hex,  // Hex format, else binary
     }
 }
 
+void VL_READMEM_AB_N(bool hex,  // Hex format, else binary
+                     int bits,  // Number of bits in each array row
+                     QData depth,  // Number of rows
+                     int array_lsb,  // Index of first row
+                     const std::string& filename,  // Input file name
+                     void* valuep,  // Array A plane
+                     void* xzp,  // Array B plane
+                     QData start,  // First array row address to read
+                     QData end  // Last row address to read
+                     ) VL_MT_SAFE {
+    if (start < static_cast<QData>(array_lsb)) start = array_lsb;
+
+    VlReadMem rmem{hex, bits, filename, start, end};
+    if (VL_UNLIKELY(!rmem.isOpen())) return;
+    while (true) {
+        QData addr = 0;
+        std::string value;
+        if (!rmem.get(addr /*ref*/, value /*ref*/)) break;
+        if (VL_UNLIKELY(addr < static_cast<QData>(array_lsb)
+                        || addr >= static_cast<QData>(array_lsb + depth))) {
+            VL_FATAL_MT(filename.c_str(), rmem.linenum(), "",
+                        "$readmem file address beyond bounds of array");
+        } else {
+            const QData entry = addr - array_lsb;
+            if (bits <= 8) {
+                rmem.setDataFourstate(&(reinterpret_cast<CData*>(valuep))[entry],
+                                      &(reinterpret_cast<CData*>(xzp))[entry], value);
+            } else if (bits <= 16) {
+                rmem.setDataFourstate(&(reinterpret_cast<SData*>(valuep))[entry],
+                                      &(reinterpret_cast<SData*>(xzp))[entry], value);
+            } else if (bits <= VL_IDATASIZE) {
+                rmem.setDataFourstate(&(reinterpret_cast<IData*>(valuep))[entry],
+                                      &(reinterpret_cast<IData*>(xzp))[entry], value);
+            } else if (bits <= VL_QUADSIZE) {
+                rmem.setDataFourstate(&(reinterpret_cast<QData*>(valuep))[entry],
+                                      &(reinterpret_cast<QData*>(xzp))[entry], value);
+            } else {
+                rmem.setDataFourstate(
+                    &(reinterpret_cast<EData*>(valuep))[entry * VL_WORDS_I(bits)],
+                    &(reinterpret_cast<EData*>(xzp))[entry * VL_WORDS_I(bits)], value);
+            }
+        }
+    }
+}
+
 void VL_WRITEMEM_N(bool hex,  // Hex format, else binary
                    int bits,  // Width of each array row
                    QData depth,  // Number of rows
@@ -2934,6 +3154,45 @@ void VL_WRITEMEM_N(bool hex,  // Hex format, else binary
             const EData* const datap
                 = &(reinterpret_cast<const EData*>(memp))[row_offset * VL_WORDS_I(bits)];
             wmem.print(addr, false, datap);
+        }
+    }
+}
+
+void VL_WRITEMEM_AB_N(bool hex,  // Hex format, else binary
+                      int bits,  // Width of each array row
+                      QData depth,  // Number of rows
+                      int array_lsb,  // Index of first row
+                      const std::string& filename,  // Output file name
+                      const void* valuep,  // Array A plane
+                      const void* xzp,  // Array B plane
+                      QData start,  // First array row address to write
+                      QData end  // Last address to write, or ~0 when not specified
+                      ) VL_MT_SAFE {
+    const QData addr_max = array_lsb + depth - 1;
+    if (start < static_cast<QData>(array_lsb)) start = array_lsb;
+    if (end > addr_max) end = addr_max;
+
+    VlWriteMem wmem{hex, bits, filename, start, end};
+    if (VL_UNLIKELY(!wmem.isOpen())) return;
+
+    for (QData addr = start; addr <= end; ++addr) {
+        const QData entry = addr - array_lsb;
+        if (bits <= 8) {
+            wmem.printFourstate(addr, false, &(reinterpret_cast<const CData*>(valuep))[entry],
+                                &(reinterpret_cast<const CData*>(xzp))[entry]);
+        } else if (bits <= 16) {
+            wmem.printFourstate(addr, false, &(reinterpret_cast<const SData*>(valuep))[entry],
+                                &(reinterpret_cast<const SData*>(xzp))[entry]);
+        } else if (bits <= VL_IDATASIZE) {
+            wmem.printFourstate(addr, false, &(reinterpret_cast<const IData*>(valuep))[entry],
+                                &(reinterpret_cast<const IData*>(xzp))[entry]);
+        } else if (bits <= VL_QUADSIZE) {
+            wmem.printFourstate(addr, false, &(reinterpret_cast<const QData*>(valuep))[entry],
+                                &(reinterpret_cast<const QData*>(xzp))[entry]);
+        } else {
+            wmem.printFourstate(
+                addr, false, &(reinterpret_cast<const EData*>(valuep))[entry * VL_WORDS_I(bits)],
+                &(reinterpret_cast<const EData*>(xzp))[entry * VL_WORDS_I(bits)]);
         }
     }
 }
@@ -3073,6 +3332,15 @@ VerilatedContext::VerilatedContext()
 // Must declare here not in interface, as otherwise forward declarations not known
 VerilatedContext::~VerilatedContext() {
     checkMagic(this);
+#if VM_ASSERT || VM_VPI
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+        for (VlAssertionState* const statep : m_impdatap->m_assertStates) {
+            statep->m_contextp.store(nullptr);
+        }
+        m_impdatap->m_assertStates.clear();
+    }
+#endif
     m_magic = 0x1;  // Arbitrary but 0x1 is what Verilator src uses for a deleted pointer
     logRestoreOutput();
 }
@@ -3095,6 +3363,16 @@ void VerilatedContext::assertOn(bool flag) VL_MT_SAFE {
     if (assertCtlsLocked()) return;
     // Set all assert and directive types when true, clear otherwise.
     m_s.m_assertOn = VL_MASK_I(ASSERT_ON_WIDTH) * flag;
+#if VM_ASSERT || VM_VPI
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    for (VlAssertionState* const statep : m_impdatap->m_assertStates) {
+        if (flag) {
+            statep->m_flags.fetch_or(VlAssertionState::FLAG_ON);
+        } else {
+            statep->m_flags.fetch_and(~VlAssertionState::FLAG_ON);
+        }
+    }
+#endif
 }
 bool VerilatedContext::assertOnGet(VerilatedAssertType_t type,
                                    VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE {
@@ -3109,15 +3387,126 @@ uint32_t VerilatedContext::assertOnMask(VerilatedAssertType_t types,
     }
     return mask;
 }
+#if VM_ASSERT || VM_VPI
+bool VerilatedContext::assertionStateMatches(const VlAssertionState* statep,
+                                             VerilatedAssertType_t types,
+                                             VerilatedAssertDirectiveType_t directives) VL_PURE {
+    return (statep->m_type & types) && (statep->m_directive & directives);
+}
+VerilatedContext::AssertionStateApplyResult
+VerilatedContext::assertionStateApply(VlAssertionState* statep, uint32_t controlType) VL_MT_SAFE {
+    uint32_t oldFlags = statep->m_flags.load();
+    for (;;) {
+        uint32_t newFlags = oldFlags;
+        switch (controlType) {
+        case 1:  // Lock
+            newFlags |= VlAssertionState::FLAG_LOCK;
+            break;
+        case 2:  // Unlock
+            newFlags &= ~VlAssertionState::FLAG_LOCK;
+            break;
+        default:
+            if (oldFlags & VlAssertionState::FLAG_LOCK) return AssertionStateApplyResult::IGNORED;
+            switch (controlType) {
+            case 3: newFlags |= VlAssertionState::FLAG_ON; break;  // On
+            case 4: newFlags &= ~VlAssertionState::FLAG_ON; break;  // Off
+            case 5: newFlags &= ~VlAssertionState::FLAG_ON; break;  // Kill
+            case 6:  // PassOn
+                newFlags |= VlAssertionState::FLAG_PASS_VACUOUS
+                            | VlAssertionState::FLAG_PASS_NONVACUOUS;
+                break;
+            case 7:  // PassOff
+                newFlags &= ~(VlAssertionState::FLAG_PASS_VACUOUS
+                              | VlAssertionState::FLAG_PASS_NONVACUOUS);
+                break;
+            case 8: newFlags |= VlAssertionState::FLAG_FAIL; break;  // FailOn
+            case 9: newFlags &= ~VlAssertionState::FLAG_FAIL; break;  // FailOff
+            case 10:  // NonvacuousOn
+                newFlags |= VlAssertionState::FLAG_PASS_NONVACUOUS;
+                break;
+            case 11:  // VacuousOff
+                newFlags &= ~VlAssertionState::FLAG_PASS_VACUOUS;
+                break;
+            default: return AssertionStateApplyResult::IGNORED;
+            }
+            break;
+        }
+        if (statep->m_flags.compare_exchange_weak(oldFlags, newFlags)) {
+            if (controlType == 5) { statep->m_kill.fetch_add(1); }
+            return controlType == 5 ? AssertionStateApplyResult::KILLED
+                                    : AssertionStateApplyResult::APPLIED;
+        }
+    }
+}
+
+static VlAssertionCallbackReason vlAssertionCallbackReason(uint32_t controlType) {
+    switch (controlType) {
+    case 1: return VlAssertionCallbackReason::LOCK;
+    case 2: return VlAssertionCallbackReason::UNLOCK;
+    case 3: return VlAssertionCallbackReason::ENABLE;
+    case 4: return VlAssertionCallbackReason::DISABLE;
+    case 5: return VlAssertionCallbackReason::KILL;
+    case 6: return VlAssertionCallbackReason::ENABLE_PASS_ACTION;
+    case 7: return VlAssertionCallbackReason::DISABLE_PASS_ACTION;
+    case 8: return VlAssertionCallbackReason::ENABLE_FAIL_ACTION;
+    case 9: return VlAssertionCallbackReason::DISABLE_FAIL_ACTION;
+    case 10: return VlAssertionCallbackReason::ENABLE_NONVACUOUS_ACTION;
+    case 11: return VlAssertionCallbackReason::DISABLE_VACUOUS_ACTION;
+    default:  // LCOV_EXCL_START
+        VL_FATAL_MT("", 0, "", "Internal: Bad assertion callback control type");
+        VL_UNREACHABLE;
+    }  // LCOV_EXCL_STOP
+}
+
+void VerilatedContext::assertionCallbackNotify(VlAssertionState* statep,
+                                               VlAssertionCallbackReason reason,
+                                               const VlAssertionAttempt* attemptp,
+                                               const VlAssertionStep* stepp) VL_MT_SAFE {
+#if VM_VPI
+    std::vector<std::shared_ptr<VlAssertionCallback>> callbacks;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertCallbackMutex};
+        for (const auto& pair : m_impdatap->m_assertCallbacks) {
+            const VerilatedContextImpData::AssertionCallback& callback = pair.second;
+            if (callback.statep == statep && callback.reason == reason) {
+                callbacks.emplace_back(callback.callbackp);
+            }
+        }
+    }
+    for (const std::shared_ptr<VlAssertionCallback>& callbackp : callbacks) {
+        callbackp->invoke(reason, attemptp, stepp);
+    }
+#else
+    static_cast<void>(statep);
+    static_cast<void>(reason);
+    static_cast<void>(attemptp);
+    static_cast<void>(stepp);
+#endif
+}
+#endif  // VM_ASSERT || VM_VPI
 void VerilatedContext::assertOnSet(VerilatedAssertType_t types,
                                    VerilatedAssertDirectiveType_t directives) VL_MT_SAFE {
     if (assertCtlsLocked()) return;
     m_s.m_assertOn |= assertOnMask(types, directives);
+#if VM_ASSERT || VM_VPI
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    for (VlAssertionState* const statep : m_impdatap->m_assertStates) {
+        if (assertionStateMatches(statep, types, directives))
+            statep->m_flags.fetch_or(VlAssertionState::FLAG_ON);
+    }
+#endif
 }
 void VerilatedContext::assertOnClear(VerilatedAssertType_t types,
                                      VerilatedAssertDirectiveType_t directives) VL_MT_SAFE {
     if (assertCtlsLocked()) return;
     m_s.m_assertOn &= ~assertOnMask(types, directives);
+#if VM_ASSERT || VM_VPI
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    for (VlAssertionState* const statep : m_impdatap->m_assertStates) {
+        if (assertionStateMatches(statep, types, directives))
+            statep->m_flags.fetch_and(~VlAssertionState::FLAG_ON);
+    }
+#endif
 }
 bool VerilatedContext::assertCtlsLocked() const VL_MT_SAFE { return m_ns.m_assertCtlsLocked; }
 void VerilatedContext::assertCtlsLocked(bool flag) VL_MT_SAFE { m_ns.m_assertCtlsLocked = flag; }
@@ -3129,6 +3518,22 @@ void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t typ
     if (assertCtlsLocked()) return;
     const uint32_t mask = assertOnMask(types, directives);
     const uint32_t lockedMask = mask & ~m_s.m_assertLock;
+#if VM_ASSERT || VM_VPI
+    std::set<VlAssertionState*> killedStates;
+    std::vector<VlAssertionState*> changedStates;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+        for (VlAssertionState* const statep : m_impdatap->m_assertStates) {
+            if (assertionStateMatches(statep, types, directives)) {
+                const AssertionStateApplyResult result = assertionStateApply(statep, controlType);
+                if (result != AssertionStateApplyResult::IGNORED) {
+                    changedStates.emplace_back(statep);
+                }
+                if (result == AssertionStateApplyResult::KILLED) killedStates.insert(statep);
+            }
+        }
+    }
+#endif
     switch (controlType) {
     case 1:  // Lock
         m_s.m_assertLock |= mask;
@@ -3147,6 +3552,27 @@ void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t typ
         for (int slot = 0; slot < static_cast<int>(ASSERT_CONTROL_SLOT_COUNT); ++slot) {
             if (VL_BITISSET_I(lockedMask, slot)) { m_s.m_assertKill[slot]++; }
         }
+#if (VM_ASSERT || VM_VPI) && VM_TIMING
+        {
+            std::vector<VlProcessRef> processes;
+            {
+                const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+                for (auto it = m_impdatap->m_assertProcesses.begin();
+                     it != m_impdatap->m_assertProcesses.end();) {
+                    VlProcessRef processp = it->second.process.lock();
+                    if (!processp) {
+                        it = m_impdatap->m_assertProcesses.erase(it);
+                        continue;
+                    }
+                    const bool selected = it->second.statep ? killedStates.count(it->second.statep)
+                                                            : (it->second.mask & lockedMask);
+                    if (selected) processes.emplace_back(std::move(processp));
+                    ++it;
+                }
+            }
+            for (const VlProcessRef& processp : processes) processp->disable();
+        }
+#endif
         break;
     }
     case 6:  // PassOn
@@ -3175,7 +3601,509 @@ void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t typ
                     + "' (IEEE 1800-2023 Table 20-5)")
                        .c_str());
     }
+#if VM_ASSERT || VM_VPI
+    if (controlType >= 1 && controlType <= 11) {
+        const VlAssertionCallbackReason reason = vlAssertionCallbackReason(controlType);
+        for (VlAssertionState* const statep : changedStates) {
+            assertionCallbackNotify(statep, reason);
+        }
+    }
+#endif
 }
+#if VM_ASSERT || VM_VPI
+void VerilatedContext::assertProcessRegister(VerilatedAssertType_t type,
+                                             VerilatedAssertDirectiveType_t directive,
+                                             VlAssertionState* statep,
+                                             const VlAssertionAttempt* attemptp,
+                                             const VlProcessRef& processp) VL_MT_SAFE {
+    if (!processp) return;
+    const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+    VerilatedContextImpData::AssertionProcess& entry
+        = m_impdatap->m_assertProcesses[processp.get()];
+    entry.mask = assertOnMask(type, directive);
+    entry.statep = statep;
+    entry.startTime = attemptp ? attemptp->startTime() : 0;
+    entry.exactAttempt = attemptp;
+    entry.attemptRootp = processp.get();
+    for (VlProcess* parentp = processp->parentp(); parentp; parentp = parentp->parentp()) {
+        const auto parentIt = m_impdatap->m_assertProcesses.find(parentp);
+        if (parentIt == m_impdatap->m_assertProcesses.end()) continue;
+        if (parentIt->second.statep == statep) {
+            entry.attemptRootp = parentIt->second.attemptRootp;
+            break;
+        }
+    }
+    entry.process = processp;
+}
+VlAssertionBinaryAttemptRef VerilatedContext::assertionBinaryStart(VlAssertionState* statep,
+                                                                   const VlProcessRef& processp,
+                                                                   VlAssertionBinaryKind kind,
+                                                                   bool leftEosPass,
+                                                                   bool rightEosPass) VL_MT_SAFE {
+    if (!processp) return {};
+    const VlAssertionBinaryAttemptRef attemptp
+        = std::make_shared<VlAssertionBinaryAttempt>(kind, leftEosPass, rightEosPass);
+    attemptp->m_nodes.push_back(attemptp.get());
+    const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+    const auto it = m_impdatap->m_assertProcesses.find(processp.get());
+    assert(it != m_impdatap->m_assertProcesses.end());
+    assert(it->second.statep == statep);
+    assert(!it->second.binaryAttemptp);
+    if (it->second.exactAttempt) {
+        attemptp->m_attempt = VlAssertionAttempt{it->second.startTime};
+        attemptp->m_exactAttempt = true;
+    }
+    assert(!statep->m_exactAttemptEvents || attemptp->m_exactAttempt);
+    it->second.binaryAttemptp = attemptp;
+    return attemptp;
+}
+uint32_t VerilatedContext::assertionBinaryChild(const VlAssertionBinaryAttemptRef& rootp,
+                                                uint32_t parent, bool left,
+                                                VlAssertionBinaryKind kind, bool leftEosPass,
+                                                bool rightEosPass, bool invert) VL_MT_SAFE {
+    if (!rootp) return 0;
+    const VlAssertionBinaryAttemptRef childp
+        = std::make_shared<VlAssertionBinaryAttempt>(kind, leftEosPass, rightEosPass, invert);
+    const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+    assert(parent < rootp->m_nodes.size());
+    VlAssertionBinaryAttempt* const parentp = rootp->m_nodes[parent];
+    assert(!parentp->m_result);
+    VlAssertionBinaryAttemptRef& slotp = left ? parentp->m_leftChildp : parentp->m_rightChildp;
+    assert(!slotp);
+    assert((left ? parentp->m_left : parentp->m_right) == 0);
+    slotp = childp;
+    childp->m_parentp = parentp;
+    childp->m_parentLeft = left;
+    rootp->m_nodes.push_back(childp.get());
+    return static_cast<uint32_t>(rootp->m_nodes.size() - 1);
+}
+uint32_t VerilatedContext::assertionBinaryOutcome(const VlAssertionBinaryAttemptRef& rootp,
+                                                  uint32_t node, bool left, bool pass) VL_MT_SAFE {
+    if (!rootp) return 0;
+    const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+    assert(node < rootp->m_nodes.size());
+    VlAssertionBinaryAttempt* nodep = rootp->m_nodes[node];
+    while (nodep) {
+        if (nodep->m_result) return 0;
+        uint8_t& operand = left ? nodep->m_left : nodep->m_right;
+        assert(operand == 0);
+        operand = pass ? 1 : 2;
+
+        bool resolved = false;
+        bool result = false;
+        if (nodep->m_kind == VlAssertionBinaryKind::IMPLIES) {
+            if (nodep->m_left == 2 || nodep->m_right == 1) {
+                resolved = true;
+                result = true;
+            } else if (nodep->m_left && nodep->m_right) {
+                resolved = true;
+                result = false;
+            }
+        } else if (nodep->m_kind == VlAssertionBinaryKind::AND) {
+            if (nodep->m_left == 2 || nodep->m_right == 2) {
+                resolved = true;
+                result = false;
+            } else if (nodep->m_left && nodep->m_right) {
+                resolved = true;
+                result = true;
+            }
+        } else if (nodep->m_kind == VlAssertionBinaryKind::OR) {
+            if (nodep->m_left == 1 || nodep->m_right == 1) {
+                resolved = true;
+                result = true;
+            } else if (nodep->m_left && nodep->m_right) {
+                resolved = true;
+                result = false;
+            }
+        } else if (nodep->m_left && nodep->m_right) {
+            resolved = true;
+            result = nodep->m_left == nodep->m_right;
+        }
+        if (!resolved) return 0;
+        if (nodep->m_invert) result = !result;
+        nodep->m_result = result ? 1 : 2;
+        VlAssertionBinaryAttempt* const parentp = nodep->m_parentp;
+        if (!parentp) return nodep->m_result;
+        left = nodep->m_parentLeft;
+        pass = result;
+        nodep = parentp;
+    }
+    return 0;
+}
+VlAssertionBinaryCounts
+VerilatedContext::assertionBinaryFinalize(VlAssertionState* statep) VL_MT_SAFE {
+    VlAssertionBinaryCounts counts;
+    std::vector<std::pair<VlAssertionAttempt, bool>> exactOutcomes;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+        const auto finalize
+            = [&](const auto& self, const VlAssertionBinaryAttemptRef& attemptp) -> bool {
+            if (attemptp->m_result) return attemptp->m_result == 1;
+            const bool left = attemptp->m_left
+                                  ? attemptp->m_left == 1
+                                  : (attemptp->m_leftChildp ? self(self, attemptp->m_leftChildp)
+                                                            : attemptp->m_leftEosPass);
+            const bool right = attemptp->m_right
+                                   ? attemptp->m_right == 1
+                                   : (attemptp->m_rightChildp ? self(self, attemptp->m_rightChildp)
+                                                              : attemptp->m_rightEosPass);
+            bool result = false;
+            switch (attemptp->m_kind) {
+            case VlAssertionBinaryKind::IMPLIES: result = !left || right; break;
+            case VlAssertionBinaryKind::IFF: result = left == right; break;
+            case VlAssertionBinaryKind::AND: result = left && right; break;
+            case VlAssertionBinaryKind::OR: result = left || right; break;
+            }
+            if (attemptp->m_invert) result = !result;
+            attemptp->m_result = result ? 1 : 2;
+            return result;
+        };
+        for (const auto& pair : m_impdatap->m_assertProcesses) {
+            const VerilatedContextImpData::AssertionProcess& entry = pair.second;
+            const VlProcessRef processp = entry.process.lock();
+            const VlAssertionBinaryAttemptRef& attemptp = entry.binaryAttemptp;
+            if (entry.statep != statep || !processp || processp->completed() || !attemptp
+                || attemptp->m_result) {
+                continue;
+            }
+            const bool result = finalize(finalize, attemptp);
+            if (result) {
+                ++counts.m_pass;
+            } else {
+                ++counts.m_fail;
+            }
+            if (attemptp->m_exactAttempt) {
+                exactOutcomes.emplace_back(attemptp->m_attempt, result);
+            }
+        }
+    }
+    for (const auto& outcome : exactOutcomes) {
+        statep->assertOutcome(
+            outcome.second ? VlAssertionEvent::SUCCESS : VlAssertionEvent::FAILURE, outcome.first);
+    }
+    return counts;
+}
+uint32_t VerilatedContext::assertProcessCount(const VlAssertionState* statep) const VL_MT_SAFE {
+    std::set<const VlProcess*> roots;
+    const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+    for (const auto& pair : m_impdatap->m_assertProcesses) {
+        const VerilatedContextImpData::AssertionProcess& entry = pair.second;
+        const VlProcessRef processp = entry.process.lock();
+        if (entry.statep == statep && processp && !processp->completed()) {
+            roots.insert(entry.attemptRootp);
+        }
+    }
+    return static_cast<uint32_t>(roots.size());
+}
+void VerilatedContext::assertProcessKill(const VlAssertionState* statep) VL_MT_SAFE {
+#if VM_TIMING
+    std::set<QData> canceledStarts;
+    std::vector<VlProcessRef> processes;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+        for (auto it = m_impdatap->m_assertProcesses.begin();
+             it != m_impdatap->m_assertProcesses.end();) {
+            VlProcessRef processp = it->second.process.lock();
+            if (!processp) {
+                it = m_impdatap->m_assertProcesses.erase(it);
+                continue;
+            }
+            if (it->second.statep == statep && !processp->completed()) {
+                if (it->second.exactAttempt) canceledStarts.insert(it->second.startTime);
+                processes.emplace_back(std::move(processp));
+            }
+            ++it;
+        }
+    }
+    for (const VlProcessRef& processp : processes) processp->disable();
+    for (const QData startTime : canceledStarts) {
+        assertionAttemptComplete(const_cast<VlAssertionState*>(statep), startTime);
+    }
+#else
+    static_cast<void>(statep);
+#endif
+}
+bool VerilatedContext::assertProcessKill(const VlAssertionState* statep,
+                                         QData startTime) VL_MT_SAFE {
+#if VM_TIMING
+    bool found = false;
+    std::vector<VlProcessRef> processes;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+        for (auto it = m_impdatap->m_assertProcesses.begin();
+             it != m_impdatap->m_assertProcesses.end();) {
+            VlProcessRef processp = it->second.process.lock();
+            if (!processp) {
+                it = m_impdatap->m_assertProcesses.erase(it);
+                continue;
+            }
+            if (it->second.statep == statep && it->second.exactAttempt
+                && it->second.startTime == startTime && !processp->completed()) {
+                found = true;
+                processes.emplace_back(std::move(processp));
+            }
+            ++it;
+        }
+    }
+    for (const VlProcessRef& processp : processes) processp->disable();
+    return found;
+#else
+    static_cast<void>(statep);
+    static_cast<void>(startTime);
+    return false;
+#endif
+}
+void VerilatedContext::assertProcessUnregister(VlProcess* processp) VL_MT_SAFE {
+    VlAssertionState* statep = nullptr;
+    QData startTime = 0;
+    bool exactAttempt = false;
+    bool lastProcess = false;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+        const auto found = m_impdatap->m_assertProcesses.find(processp);
+        if (found == m_impdatap->m_assertProcesses.end()) return;
+        statep = found->second.statep;
+        startTime = found->second.startTime;
+        exactAttempt = found->second.exactAttempt;
+        m_impdatap->m_assertProcesses.erase(found);
+        if (statep && exactAttempt) {
+            lastProcess = true;
+            for (const auto& pair : m_impdatap->m_assertProcesses) {
+                const VerilatedContextImpData::AssertionProcess& entry = pair.second;
+                if (entry.statep == statep && entry.exactAttempt && entry.startTime == startTime) {
+                    lastProcess = false;
+                    break;
+                }
+            }
+        }
+    }
+    // A canceled process has no assertion outcome node to retire its VPI step reservation.  The
+    // last process carrying this root-attempt identity therefore owns the cleanup.  Successful,
+    // failed, and vacuous paths already removed the entry; completing twice is harmless.
+    if (lastProcess) assertionAttemptComplete(statep, startTime);
+}
+void VerilatedContext::assertionStateRegister(VlAssertionState* statep, VerilatedAssertType_t type,
+                                              VerilatedAssertDirectiveType_t directive)
+    VL_MT_SAFE {
+    if (statep->m_contextp.load()) return;
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    VerilatedContext* const registeredp = statep->m_contextp.load();
+    if (registeredp) {
+        assert(registeredp == this && statep->m_type == type && statep->m_directive == directive);
+        return;
+    }
+    const uint32_t mask = assertOnMask(type, directive);
+    assert(mask && (mask & (mask - 1)) == 0);
+    uint32_t flags = 0;
+    if (m_s.m_assertOn & mask) flags |= VlAssertionState::FLAG_ON;
+    if (m_s.m_assertLock & mask) flags |= VlAssertionState::FLAG_LOCK;
+    if (m_s.m_assertPassOnVacuous & mask) flags |= VlAssertionState::FLAG_PASS_VACUOUS;
+    if (m_s.m_assertPassOnNonvacuous & mask) flags |= VlAssertionState::FLAG_PASS_NONVACUOUS;
+    if (m_s.m_assertFailOn & mask) flags |= VlAssertionState::FLAG_FAIL;
+    statep->m_type = type;
+    statep->m_directive = directive;
+    statep->m_flags.store(flags);
+    statep->m_kill.store(m_s.m_assertKill[VL_CLOG2_I(mask)]);
+    m_impdatap->m_assertStates.insert(statep);
+    statep->m_contextp.store(this);
+}
+void VerilatedContext::assertionVpiRegister(VlAssertionState* statep, const VerilatedScope* scopep,
+                                            VerilatedAssertType_t type,
+                                            VerilatedAssertDirectiveType_t directive,
+                                            uint32_t vpiTypeArg, bool exactAttemptEvents,
+                                            bool exactStepEvents, const char* namep,
+                                            const char* fullnamep, const char* filenamep,
+                                            uint32_t lineno, uint32_t column) VL_MT_SAFE {
+    if (!statep->m_contextp.load()) {
+        if (type && directive) {
+            assertionStateRegister(statep, type, directive);
+        } else {
+            const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+            if (!statep->m_contextp.load()) {
+                m_impdatap->m_assertStates.insert(statep);
+                statep->m_contextp.store(this);
+            }
+        }
+    }
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    statep->m_namep = namep;
+    statep->m_fullnamep = fullnamep;
+    statep->m_filenamep = filenamep;
+    statep->m_vpiType = vpiTypeArg;
+    statep->m_exactAttemptEvents = exactAttemptEvents;
+    statep->m_exactStepEvents = exactStepEvents;
+    statep->m_lineno = lineno;
+    statep->m_column = column;
+    statep->m_scopep = scopep;
+}
+std::vector<VlAssertionState*> VerilatedContext::assertionStatesSnapshot() const VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+    return {m_impdatap->m_assertStates.begin(), m_impdatap->m_assertStates.end()};
+}
+void VerilatedContext::assertionStateUnregister(VlAssertionState* statep) VL_MT_SAFE {
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStateMutex};
+        m_impdatap->m_assertStates.erase(statep);
+        statep->m_contextp.store(nullptr);
+    }
+#if VM_VPI
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertCallbackMutex};
+        for (auto it = m_impdatap->m_assertCallbacks.begin();
+             it != m_impdatap->m_assertCallbacks.end();) {
+            if (it->second.statep == statep) {
+                it = m_impdatap->m_assertCallbacks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+#endif
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+        m_impdatap->m_assertSteps.erase(statep);
+    }
+}
+void VerilatedContext::assertionStateCtl(VlAssertionState* statep, uint32_t controlType,
+                                         VerilatedAssertType_t types,
+                                         VerilatedAssertDirectiveType_t directives,
+                                         VerilatedAssertType_t type,
+                                         VerilatedAssertDirectiveType_t directive) VL_MT_SAFE {
+    if (assertCtlsLocked()) return;
+    if (controlType < 1 || controlType > 11) {
+        VL_WARN_MT("", 0, "",
+                   ("Bad $assertcontrol control_type '" + std::to_string(controlType)
+                    + "' (IEEE 1800-2023 Table 20-5)")
+                       .c_str());
+        return;
+    }
+    assertionStateRegister(statep, type, directive);
+    if (!assertionStateMatches(statep, types, directives)) return;
+    const AssertionStateApplyResult result = assertionStateApply(statep, controlType);
+    if (result == AssertionStateApplyResult::IGNORED) return;
+    if (result != AssertionStateApplyResult::KILLED) {
+        assertionCallbackNotify(statep, vlAssertionCallbackReason(controlType));
+        return;
+    }
+#if VM_TIMING
+    std::vector<VlProcessRef> processes;
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
+        for (auto it = m_impdatap->m_assertProcesses.begin();
+             it != m_impdatap->m_assertProcesses.end();) {
+            VlProcessRef processp = it->second.process.lock();
+            if (!processp) {
+                it = m_impdatap->m_assertProcesses.erase(it);
+                continue;
+            }
+            if (it->second.statep == statep) processes.emplace_back(std::move(processp));
+            ++it;
+        }
+    }
+    for (const VlProcessRef& processp : processes) processp->disable();
+#endif
+    assertionCallbackNotify(statep, vlAssertionCallbackReason(controlType));
+}
+
+void VerilatedContext::assertionStateReset(VlAssertionState* statep) VL_MT_SAFE {
+    if (!statep) return;
+    statep->m_kill.fetch_add(1);
+    statep->m_reset.fetch_add(1);
+    assertProcessKill(statep);
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+        m_impdatap->m_assertSteps.erase(statep);
+    }
+    assertionCallbackNotify(statep, VlAssertionCallbackReason::RESET);
+}
+
+bool VerilatedContext::assertionAttemptKill(VlAssertionState* statep, QData startTime) VL_MT_SAFE {
+    if (!statep || !assertProcessKill(statep, startTime)) return false;
+    const VlAssertionAttempt attempt{startTime};
+    assertionAttemptComplete(statep, startTime);
+    statep->assertEvent(VlAssertionEvent::KILL);
+    assertionCallbackNotify(statep, VlAssertionCallbackReason::KILL, &attempt);
+    return true;
+}
+
+bool VerilatedContext::assertionStepCtl(VlAssertionState* statep, QData startTime,
+                                        bool enable) VL_MT_SAFE {
+    if (!statep) return false;
+    const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+    auto& attemptMap = m_impdatap->m_assertSteps[statep];
+    auto it = attemptMap.find(startTime);
+    if (it != attemptMap.end() && it->second.active) return false;
+    if (enable) {
+        attemptMap[startTime].enabled = true;
+    } else if (it != attemptMap.end()) {
+        attemptMap.erase(it);
+        if (attemptMap.empty()) m_impdatap->m_assertSteps.erase(statep);
+    }
+    return true;
+}
+
+void VerilatedContext::assertionAttemptStart(VlAssertionState* statep,
+                                             QData startTime) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+    m_impdatap->m_assertSteps[statep][startTime].active = true;
+}
+
+void VerilatedContext::assertionAttemptComplete(VlAssertionState* statep,
+                                                QData startTime) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+    const auto stateIt = m_impdatap->m_assertSteps.find(statep);
+    if (stateIt == m_impdatap->m_assertSteps.end()) return;
+    stateIt->second.erase(startTime);
+    if (stateIt->second.empty()) m_impdatap->m_assertSteps.erase(stateIt);
+}
+
+void VerilatedContext::assertionStep(VlAssertionState* statep, const VlAssertionAttempt& attempt,
+                                     bool success, int32_t stateFrom, int32_t stateTo) VL_MT_SAFE {
+    {
+        const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
+        const auto stateIt = m_impdatap->m_assertSteps.find(statep);
+        if (stateIt == m_impdatap->m_assertSteps.end()) return;
+        const auto attemptIt = stateIt->second.find(attempt.startTime());
+        if (attemptIt == stateIt->second.end() || !attemptIt->second.active
+            || !attemptIt->second.enabled) {
+            return;
+        }
+    }
+    const VlAssertionStep step{stateFrom, stateTo};
+    assertionCallbackNotify(statep,
+                            success ? VlAssertionCallbackReason::STEP_SUCCESS
+                                    : VlAssertionCallbackReason::STEP_FAILURE,
+                            &attempt, &step);
+}
+
+uint64_t VerilatedContext::assertionCallbackRegister(
+    VlAssertionState* statep, VlAssertionCallbackReason reason,
+    const std::shared_ptr<VlAssertionCallback>& callbackp) VL_MT_SAFE {
+#if VM_VPI
+    if (!statep || !callbackp) return 0;
+    const VerilatedLockGuard lock{m_impdatap->m_assertCallbackMutex};
+    const uint64_t id = m_impdatap->m_assertCallbackNextId++;
+    m_impdatap->m_assertCallbacks.emplace(
+        id, VerilatedContextImpData::AssertionCallback{statep, reason, callbackp});
+    return id;
+#else
+    static_cast<void>(statep);
+    static_cast<void>(reason);
+    static_cast<void>(callbackp);
+    return 0;
+#endif
+}
+
+bool VerilatedContext::assertionCallbackUnregister(uint64_t id) VL_MT_SAFE {
+#if VM_VPI
+    const VerilatedLockGuard lock{m_impdatap->m_assertCallbackMutex};
+    return m_impdatap->m_assertCallbacks.erase(id) != 0;
+#else
+    static_cast<void>(id);
+    return false;
+#endif
+}
+#endif  // VM_ASSERT || VM_VPI
 uint32_t
 VerilatedContext::assertCtlGet(VerilatedAssertCtlQuery query, VerilatedAssertType_t type,
                                VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE {
@@ -3186,6 +4114,7 @@ VerilatedContext::assertCtlGet(VerilatedAssertCtlQuery query, VerilatedAssertTyp
     case VerilatedAssertCtlQuery::ASSERT_CTL_KILL:
         assert(mask && (mask & (mask - 1)) == 0);
         return m_s.m_assertKill[VL_CLOG2_I(mask)];
+    case VerilatedAssertCtlQuery::ASSERT_CTL_RESET: return 0;
     case VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS:
         return (m_s.m_assertPassOnVacuous & mask) != 0;
     case VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_NONVACUOUS:
@@ -3196,6 +4125,130 @@ VerilatedContext::assertCtlGet(VerilatedAssertCtlQuery query, VerilatedAssertTyp
         VL_UNREACHABLE;
     }  // LCOV_EXCL_STOP
 }
+
+#if VM_ASSERT || VM_VPI
+VlAssertionState::~VlAssertionState() {
+    if (VerilatedContext* const contextp = m_contextp.load()) {
+        contextp->assertionStateUnregister(this);
+    }
+}
+void VlAssertionState::assertEvent(VlAssertionEvent event) VL_MT_SAFE {
+    switch (event) {
+    case VlAssertionEvent::ATTEMPT: m_attemptCount.fetch_add(1); break;
+    case VlAssertionEvent::SUCCESS: m_successCount.fetch_add(1); break;
+    case VlAssertionEvent::FAILURE: m_failureCount.fetch_add(1); break;
+    case VlAssertionEvent::VACUOUS_SUCCESS: m_vacuousSuccessCount.fetch_add(1); break;
+    case VlAssertionEvent::DISABLE: m_disableCount.fetch_add(1); break;
+    case VlAssertionEvent::KILL: m_killCount.fetch_add(1); break;
+    }
+}
+VlAssertionAttempt VlAssertionState::assertAttempt() VL_MT_SAFE {
+    VlAssertionAttempt attempt{VL_TIME_Q()};
+    assertEvent(VlAssertionEvent::ATTEMPT);
+    if (VerilatedContext* const contextp = m_contextp.load()) {
+        contextp->assertionAttemptStart(this, attempt.startTime());
+        contextp->assertionCallbackNotify(this, VlAssertionCallbackReason::START, &attempt);
+    }
+    return attempt;
+}
+void VlAssertionState::assertOutcome(VlAssertionEvent event,
+                                     const VlAssertionAttempt& attempt) VL_MT_SAFE {
+    VlAssertionCallbackReason reason;
+    switch (event) {
+    case VlAssertionEvent::SUCCESS: reason = VlAssertionCallbackReason::SUCCESS; break;
+    case VlAssertionEvent::FAILURE: reason = VlAssertionCallbackReason::FAILURE; break;
+    case VlAssertionEvent::VACUOUS_SUCCESS:
+        reason = VlAssertionCallbackReason::VACUOUS_SUCCESS;
+        break;
+    default:  // LCOV_EXCL_START
+        VL_FATAL_MT("", 0, "", "Internal: Bad exact assertion outcome");
+        VL_UNREACHABLE;
+    }  // LCOV_EXCL_STOP
+    assertEvent(event);
+    if (VerilatedContext* const contextp = m_contextp.load()) {
+        contextp->assertionCallbackNotify(this, reason, &attempt);
+        contextp->assertionAttemptComplete(this, attempt.startTime());
+    }
+}
+void VlAssertionState::assertStep(bool success, const VlAssertionAttempt& attempt,
+                                  int32_t stateFrom, int32_t stateTo) VL_MT_SAFE {
+    if (VerilatedContext* const contextp = m_contextp.load()) {
+        contextp->assertionStep(this, attempt, success, stateFrom, stateTo);
+    }
+}
+void VlAssertionState::assertDisabled() VL_MT_SAFE {
+    const VlAssertionAttempt attempt{VL_TIME_Q()};
+    assertEvent(VlAssertionEvent::DISABLE);
+    if (VerilatedContext* const contextp = m_contextp.load()) {
+        contextp->assertionCallbackNotify(this, VlAssertionCallbackReason::DISABLED_EVALUATION,
+                                          &attempt);
+    }
+}
+void VlAssertionState::assertReset(VerilatedContext* contextp) VL_MT_SAFE {
+    contextp->assertionStateReset(this);
+}
+bool VlAssertionState::assertAttemptKill(VerilatedContext* contextp, QData startTime) VL_MT_SAFE {
+    return contextp->assertionAttemptKill(this, startTime);
+}
+bool VlAssertionState::assertionCallbackSupported(VlAssertionCallbackReason reason) const
+    VL_MT_SAFE {
+    switch (reason) {
+    case VlAssertionCallbackReason::START:
+    case VlAssertionCallbackReason::SUCCESS:
+    case VlAssertionCallbackReason::FAILURE:
+    case VlAssertionCallbackReason::VACUOUS_SUCCESS:
+    case VlAssertionCallbackReason::KILL: return m_exactAttemptEvents;
+    case VlAssertionCallbackReason::STEP_SUCCESS:
+    case VlAssertionCallbackReason::STEP_FAILURE: return m_exactAttemptEvents && m_exactStepEvents;
+    case VlAssertionCallbackReason::DISABLED_EVALUATION: return true;
+    default: return true;
+    }
+}
+uint64_t VlAssertionState::assertEventCount(VlAssertionEvent event) const VL_MT_SAFE {
+    switch (event) {
+    case VlAssertionEvent::ATTEMPT: return m_attemptCount.load();
+    case VlAssertionEvent::SUCCESS: return m_successCount.load();
+    case VlAssertionEvent::FAILURE: return m_failureCount.load();
+    case VlAssertionEvent::VACUOUS_SUCCESS: return m_vacuousSuccessCount.load();
+    case VlAssertionEvent::DISABLE: return m_disableCount.load();
+    case VlAssertionEvent::KILL: return m_killCount.load();
+    }
+    return 0;  // LCOV_EXCL_LINE
+}
+void VlAssertionState::assertEventReset() VL_MT_SAFE {
+    m_attemptCount.store(0);
+    m_successCount.store(0);
+    m_failureCount.store(0);
+    m_vacuousSuccessCount.store(0);
+    m_disableCount.store(0);
+    m_killCount.store(0);
+}
+uint32_t VlAssertionState::assertCtlGet(VerilatedContext* contextp, VerilatedAssertCtlQuery query,
+                                        VerilatedAssertType_t type,
+                                        VerilatedAssertDirectiveType_t directive) VL_MT_SAFE {
+    contextp->assertionStateRegister(this, type, directive);
+    const uint32_t flags = m_flags.load();
+    switch (query) {  // LCOV_EXCL_BR_LINE
+    case VerilatedAssertCtlQuery::ASSERT_CTL_ON: return !!(flags & FLAG_ON);
+    case VerilatedAssertCtlQuery::ASSERT_CTL_KILL: return m_kill.load();
+    case VerilatedAssertCtlQuery::ASSERT_CTL_RESET: return m_reset.load();
+    case VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS: return !!(flags & FLAG_PASS_VACUOUS);
+    case VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_NONVACUOUS:
+        return !!(flags & FLAG_PASS_NONVACUOUS);
+    case VerilatedAssertCtlQuery::ASSERT_CTL_FAIL_ON: return !!(flags & FLAG_FAIL);
+    default:  // LCOV_EXCL_START
+        VL_FATAL_MT("", 0, "", "Internal: Bad assertion state query");
+        VL_UNREACHABLE;
+    }  // LCOV_EXCL_STOP
+}
+void VlAssertionState::assertCtl(VerilatedContext* contextp, uint32_t controlType,
+                                 VerilatedAssertType_t types,
+                                 VerilatedAssertDirectiveType_t directives,
+                                 VerilatedAssertType_t type,
+                                 VerilatedAssertDirectiveType_t directive) VL_MT_SAFE {
+    contextp->assertionStateCtl(this, controlType, types, directives, type, directive);
+}
+#endif  // VM_ASSERT || VM_VPI
 void VerilatedContext::calcUnusedSigs(bool flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     m_s.m_calcUnusedSigs = flag;
@@ -4174,8 +5227,15 @@ void VerilatedScope::varsInsertFromTable(const VlVarTableEntry* entp, size_t n,
     for (size_t i = 0; i < n; ++i) {
         const VlVarTableEntry& e = entp[i];
         void* const datap = base + e.byteOffset;
+        void* const unknownDatap = e.fourStateUnknownByteOffset == VlVarTableEntry::kNoOffset
+                                       ? nullptr
+                                       : base + e.fourStateUnknownByteOffset;
+        void* const zDatap = e.fourStateZByteOffset == VlVarTableEntry::kNoOffset
+                                 ? nullptr
+                                 : base + e.fourStateZByteOffset;
         const VerilatedVarFlags vlflags = static_cast<VerilatedVarFlags>(e.vlflags);
-        VerilatedVar var{e.namep, datap, e.vltype, vlflags, e.udims, e.pdims, /*isParam=*/false};
+        VerilatedVar var{e.namep,           datap,        e.vltype, vlflags, e.udims, e.pdims,
+                         /*isParam=*/false, unknownDatap, zDatap};
         for (int d = 0; d < e.udims; ++d) {
             var.m_unpacked[d].m_left = e.dims[2 * d];
             var.m_unpacked[d].m_right = e.dims[2 * d + 1];
@@ -4234,6 +5294,7 @@ VerilatedVar* VerilatedScope::varInsertSized(const char* namep, void* datap, boo
 VerilatedVar*
 VerilatedScope::forceableVarInsert(const char* namep, void* datap, bool isParam,
                                    VerilatedVarType vltype, int vlflags, void* forceReadSignalData,
+                                   void* forceReadUnknownData, void* forceReadZData,
                                    const char* const forceReadSignalName,
                                    std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals,
                                    int udims, int pdims...) VL_MT_UNSAFE {
@@ -4254,7 +5315,9 @@ VerilatedScope::forceableVarInsert(const char* namep, void* datap, bool isParam,
                                  forceReadValueVlflags,
                                  udims,
                                  pdims,
-                                 isParam};
+                                 isParam,
+                                 forceReadUnknownData,
+                                 forceReadZData};
 
     va_list ap;
     va_start(ap, pdims);

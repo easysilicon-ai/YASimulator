@@ -1,0 +1,11 @@
+%Error: t/t_sequence_intersect_local_bad.v:15:17: Assertion local variable 'saved' is assigned in one 'intersect' operand and referenced in the sibling operand (IEEE 1800-2023 16.10)
+   15 |          ((a && saved == 0) ##[1:2] a));
+      |                 ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sequence_intersect_local_bad.v:26:13: Assertion local variable 'saved' is assigned in both 'intersect' operands and does not flow out of the composite sequence (IEEE 1800-2023 16.10)
+   26 |             saved == 1;
+      |             ^~~~~
+%Error: t/t_sequence_intersect_local_bad.v:38:13: Assertion local variable 'saved' is assigned in both 'and' operands and does not flow out of the composite sequence (IEEE 1800-2023 16.10)
+   38 |             saved == 1;
+      |             ^~~~~
+%Error: Exiting due to

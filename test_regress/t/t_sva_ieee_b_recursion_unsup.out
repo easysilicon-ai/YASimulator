@@ -1,0 +1,18 @@
+%Error: t/t_sva_ieee_b_recursion_unsup.v:7:5: Recursive property instance must occur after a positive advance in time (IEEE 1800-2023 16.12.17)
+    7 |     p130;
+      |     ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sva_ieee_b_recursion_unsup.v:15:35: disable iff is not legal in a recursive property declaration (IEEE 1800-2023 16.12.17)
+   15 |   assert property (@(posedge clk) p130_disable(1));
+      |                                   ^~~~~~~~~~~~
+%Error: t/t_sva_ieee_b_recursion_unsup.v:21:35: not is not legal on an expression that instantiates a recursive property (IEEE 1800-2023 16.12.17)
+   21 |   assert property (@(posedge clk) not p130_not(1));
+      |                                   ^~~
+%Error: t/t_sva_ieee_b_recursion_unsup.v:27:42: strong is not legal on an expression that instantiates a recursive property (IEEE 1800-2023 16.12.17)
+   27 |   assert property (@(posedge clk) strong(p130_strong(1)));
+      |                                          ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_sva_ieee_b_recursion_unsup.v:32:31: Unsupported: recursive property expansion exceeds 1024 instances (IEEE 1800-2023 16.12.17)
+   32 |     (depth == 0) or (1'b1 |=> p130_limit(depth - 1));
+      |                               ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

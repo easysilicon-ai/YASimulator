@@ -111,6 +111,11 @@ const VBasicDTypeKwd LOGIC_IMPLICIT = VBasicDTypeKwd::LOGIC_IMPLICIT;
     }
 #define VARDTYPE_NDECL(dtypep) \
     { GRAMMARP->setDType(dtypep); }  // Port that is range or signed only (not a decl)
+#define VARDTYPE_PORT_IMPLICIT(dtypep) \
+    { \
+        GRAMMARP->setDType(dtypep); \
+        GRAMMARP->m_varDeclTyped = false; \
+    }
 
 #define VARDONEA(fl, name, array, attrs) GRAMMARP->createVariable((fl), (name), (array), (attrs))
 #define VARDONEP(portp, array, attrs) \
@@ -896,7 +901,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %left           yP_ANDANDAND
 %left           yMATCHES
 %left           prTAGGED
-//UNSUP %left   prSEQ_CLOCKING
+%left           prSEQ_CLOCKING
 
 // PSL op precedence
 
@@ -1455,24 +1460,24 @@ port<nodep>:                    // ==IEEE: port
         |       portDirNetE signing             portSig variable_dimensionListE sigAttrListE
                         { $$ = $3;
                           AstNodeDType* const dtp = new AstBasicDType{$3->fileline(), LOGIC_IMPLICIT, $2};
-                          VARDTYPE_NDECL(dtp); VARIOANSI();
+                          VARDTYPE_PORT_IMPLICIT(dtp); VARIOANSI();
                           addNextNull($$, VARDONEP($$, $4, $5)); }
         |       portDirNetE signing             portSig variable_dimensionListE sigAttrListE '=' constExpr
                         { $$ = $3;
                           AstNodeDType* const dtp = new AstBasicDType{$3->fileline(), LOGIC_IMPLICIT, $2};
-                          VARDTYPE_NDECL(dtp); VARIOANSI();
+                          VARDTYPE_PORT_IMPLICIT(dtp); VARIOANSI();
                           if (AstVar* vp = VARDONEP($$, $4, $5)) { addNextNull($$, vp); vp->valuep($7); } }
         |       portDirNetE signingE rangeList  portSig variable_dimensionListE sigAttrListE
                         { $$ = $4;
                           AstNodeDType* const dtp = GRAMMARP->addRange(
                                     new AstBasicDType{$3->fileline(), LOGIC_IMPLICIT, $2}, $3, true);
-                          VARDTYPE_NDECL(dtp);
+                          VARDTYPE_PORT_IMPLICIT(dtp);
                           addNextNull($$, VARDONEP($$, $5, $6)); }
         |       portDirNetE signingE rangeList  portSig variable_dimensionListE sigAttrListE '=' constExpr
                         { $$ = $4;
                           AstNodeDType* const dtp = GRAMMARP->addRange(
                                     new AstBasicDType{$3->fileline(), LOGIC_IMPLICIT, $2}, $3, true);
-                          VARDTYPE_NDECL(dtp);
+                          VARDTYPE_PORT_IMPLICIT(dtp);
                           if (AstVar* vp = VARDONEP($$, $5, $6)) { addNextNull($$, vp); vp->valuep($8); } }
         |       portDirNetE /*implicit*/        portSig variable_dimensionListE sigAttrListE
                         { $$ = $2; /*VARDTYPE-same*/ addNextNull($$, VARDONEP($$, $3, $4)); }
@@ -1492,9 +1497,9 @@ portDirNetE:                    // IEEE: part of port, optional net type and/or 
                 /* empty */                             { }
         //                      // Per spec, if direction given default the nettype.
         //                      // The higher level rule may override this VARDTYPE with one later in the parse.
-        |       port_direction                                  { VARDECL(PORT); VARDTYPE_NDECL(nullptr); }
-        |       port_direction { VARDECL(PORT); } net_type      { VARDTYPE_NDECL(nullptr); }  // net_type calls VARDECL
-        |       net_type                                        { VARDTYPE_NDECL(nullptr); }  // net_type calls VARDECL
+        |       port_direction                                  { VARDECL(PORT); VARDTYPE_PORT_IMPLICIT(nullptr); }
+        |       port_direction { VARDECL(PORT); } net_type      { VARDTYPE_PORT_IMPLICIT(nullptr); }  // net_type calls VARDECL
+        |       net_type                                        { VARDTYPE_PORT_IMPLICIT(nullptr); }  // net_type calls VARDECL
         ;
 
 port_declNetE:                  // IEEE: part of port_declaration, optional net type
@@ -3580,7 +3585,11 @@ stmtList<nodeStmtp>:
 stmt<nodeStmtp>:                    // IEEE: statement + statement_or_null + seq_block + par_block
                 statement_item                          { $$ = $1; }
         //                      // S05 block creation rule
-        |       id/*block_identifier*/ ':' statement_item       { $$ = new AstBegin{$<fl>1, *$1, $3, false}; }
+        |       id/*block_identifier*/ ':' statement_item
+                        { if (AstNodeCoverOrAssert* const assertp = VN_CAST($3, NodeCoverOrAssert)) {
+                              assertp->name(*$1);
+                          }
+                          $$ = new AstBegin{$<fl>1, *$1, $3, false}; }
         //                      // from _or_null
         |       ';'                                     { $$ = nullptr; }
         //                      // labeled par_block/seq_block with leading ':'
@@ -3784,11 +3793,14 @@ statement_item<nodeStmtp>:          // IEEE: statement_item
         //                      // IEEE: expect_property_statement
         //                      // action_block expanded here
         |       yEXPECT '(' property_spec ')' stmt %prec prLOWER_THAN_ELSE
-                        { $$ = nullptr; BBUNSUP($1, "Unsupported: expect"); DEL($3, $5); }
+                        { $$ = new AstAssert{$1, $3, $5, nullptr, VAssertType::EXPECT,
+                                             VAssertDirectiveType::ASSERT}; }
         |       yEXPECT '(' property_spec ')' stmt yELSE stmt
-                        { $$ = nullptr; BBUNSUP($1, "Unsupported: expect"); DEL($3, $5, $7); }
+                        { $$ = new AstAssert{$1, $3, $5, $7, VAssertType::EXPECT,
+                                             VAssertDirectiveType::ASSERT}; }
         |       yEXPECT '(' property_spec ')' yELSE stmt
-                        { $$ = nullptr; BBUNSUP($1, "Unsupported: expect"); DEL($3, $6); }
+                        { $$ = new AstAssert{$1, $3, nullptr, $6, VAssertType::EXPECT,
+                                             VAssertDirectiveType::ASSERT}; }
         ;
 
 statementVerilatorPragmas<pragmap>:
@@ -4444,6 +4456,9 @@ system_f_or_t_expr_call<nodeExprp>:  // IEEE: part of system_tf_call (can be tas
         |       yD_BITSTOSHORTREAL '(' expr ')'         { $$ = new AstBitsToRealD{$1, $3}; UNSUPREAL($1); }
         |       yD_CEIL '(' expr ')'                    { $$ = new AstCeilD{$1, $3}; }
         |       yD_CHANGED '(' expr ')'                 { $$ = new AstLogNot{$1, new AstStable{$1, $3, nullptr}}; }
+        |       yD_CHANGED '(' expr ',' ')'             { $$ = new AstLogNot{$1, new AstStable{$1, $3, nullptr}}; }
+        |       yD_CHANGED '(' expr ',' clocking_event ')'
+                        { $$ = new AstLogNot{$1, new AstStable{$1, $3, new AstSenTree{$1, $5}}}; }
         |       yD_CHANGED '(' expr ',' expr ')'
                         { $$ = new AstLogNot{$1, new AstStable{$1, $3, GRAMMARP->createSenTreeChanged($1, $5)}}; }
         |       yD_CHANGED_GCLK '(' expr ')'
@@ -4471,6 +4486,9 @@ system_f_or_t_expr_call<nodeExprp>:  // IEEE: part of system_tf_call (can be tas
         |       yD_EXP '(' expr ')'                     { $$ = new AstExpD{$1, $3}; }
         |       yD_FALLING_GCLK '(' expr ')'            { $$ = new AstFalling{$1, $3}; }
         |       yD_FELL '(' expr ')'                    { $$ = new AstFell{$1, $3, nullptr}; }
+        |       yD_FELL '(' expr ',' ')'                { $$ = new AstFell{$1, $3, nullptr}; }
+        |       yD_FELL '(' expr ',' clocking_event ')'
+                        { $$ = new AstFell{$1, $3, new AstSenTree{$1, $5}}; }
         |       yD_FELL '(' expr ',' expr ')'           { $$ = new AstFell{$1, $3, GRAMMARP->createSenTreeChanged($1, $5)}; }
         |       yD_FELL_GCLK '(' expr ')'               { $$ = new AstFell{$1, $3, GRAMMARP->createGlobalClockSenTree($1)}; }
         |       yD_FEOF '(' expr ')'                    { $$ = new AstFEof{$1, $3}; }
@@ -4511,13 +4529,10 @@ system_f_or_t_expr_call<nodeExprp>:  // IEEE: part of system_tf_call (can be tas
         |       yD_PAST '(' expr ')'                    { $$ = new AstPast{$1, $3}; }
         |       yD_PAST '(' expr ',' exprE ')'          { $$ = new AstPast{$1, $3, $5}; }
         |       yD_PAST '(' expr ',' exprE ',' exprE ')'
-                        { if ($7) BBUNSUP($1, "Unsupported: $past expr2 and/or clock arguments");
-                          DEL($7);
-                          $$ = new AstPast{$1, $3, $5}; }
+                        { $$ = new AstPast{$1, $3, $5, nullptr, $7}; }
         |       yD_PAST '(' expr ',' exprE ',' exprE ',' clocking_eventE ')'
-                        { if ($7 || $9) BBUNSUP($1, "Unsupported: $past expr2 and/or clock arguments");
-                          DEL($7, $9);
-                          $$ = new AstPast{$1, $3, $5}; }
+                        { $$ = new AstPast{$1, $3, $5,
+                                          $9 ? new AstSenTree{$1, $9} : nullptr, $7}; }
         |       yD_PAST_GCLK '(' expr ')'               { $$ = new AstPast{$1, $3, nullptr, GRAMMARP->createGlobalClockSenTree($1)}; }
         |       yD_POW '(' expr ',' expr ')'            { $$ = new AstPowD{$1, $3, $5}; }
         |       yD_RANDOM '(' expr ')'                  { $$ = new AstRand{$1, $3, false}; }
@@ -4529,6 +4544,9 @@ system_f_or_t_expr_call<nodeExprp>:  // IEEE: part of system_tf_call (can be tas
         |       yD_RIGHT '(' exprOrDataType ',' expr ')'        { $$ = new AstAttrOf{$1, VAttrType::DIM_RIGHT, $3, $5}; }
         |       yD_RISING_GCLK '(' expr ')'             { $$ = new AstRising{$1, $3}; }
         |       yD_ROSE '(' expr ')'                    { $$ = new AstRose{$1, $3, nullptr}; }
+        |       yD_ROSE '(' expr ',' ')'                { $$ = new AstRose{$1, $3, nullptr}; }
+        |       yD_ROSE '(' expr ',' clocking_event ')'
+                        { $$ = new AstRose{$1, $3, new AstSenTree{$1, $5}}; }
         |       yD_ROSE '(' expr ',' expr ')'           { $$ = new AstRose{$1, $3, GRAMMARP->createSenTreeChanged($1, $5)}; }
         |       yD_ROSE_GCLK '(' expr ')'               { $$ = new AstRose{$1, $3, GRAMMARP->createGlobalClockSenTree($1)}; }
         |       yD_RTOI '(' expr ')'                    { $$ = new AstRToIS{$1, $3}; }
@@ -4543,6 +4561,9 @@ system_f_or_t_expr_call<nodeExprp>:  // IEEE: part of system_tf_call (can be tas
         |       yD_SQRT '(' expr ')'                    { $$ = new AstSqrtD{$1, $3}; }
         |       yD_SSCANF '(' expr ',' str commaVRDListE ')'    { $$ = new AstSScanF{$1, *$5, $3, $6}; }
         |       yD_STABLE '(' expr ')'                  { $$ = new AstStable{$1, $3, nullptr}; }
+        |       yD_STABLE '(' expr ',' ')'              { $$ = new AstStable{$1, $3, nullptr}; }
+        |       yD_STABLE '(' expr ',' clocking_event ')'
+                        { $$ = new AstStable{$1, $3, new AstSenTree{$1, $5}}; }
         |       yD_STABLE '(' expr ',' expr ')'         { $$ = new AstStable{$1, $3, GRAMMARP->createSenTreeChanged($1, $5)}; }
         |       yD_STABLE_GCLK '(' expr ')'             { $$ = new AstStable{$1, $3, GRAMMARP->createGlobalClockSenTree($1)}; }
         |       yD_STEADY_GCLK '(' expr ')'             { $$ = new AstSteady{$1, $3}; }
@@ -6423,15 +6444,22 @@ assertion_item_declaration<nodep>:  // ==IEEE: assertion_item_declaration
         ;
 
 assertion_item<nodep>:          // ==IEEE: assertion_item
-                concurrent_assertion_item               { $$ = $1; }
+        concurrent_assertion_item               { $$ = $1; }
         |       deferred_immediate_assertion_item
-                        { $$ = $1 ? new AstAlways{$1->fileline(), VAlwaysKwd::ALWAYS_COMB, nullptr, $1} : nullptr; }
+                        { if ($1) {
+                              AstAlways* const alwaysp = new AstAlways{$1->fileline(), VAlwaysKwd::ALWAYS_COMB, nullptr, $1};
+                              alwaysp->assertionItem(true);
+                              $$ = alwaysp;
+                          } else {
+                              $$ = nullptr;
+                          } }
         ;
 
 deferred_immediate_assertion_item<nodep>:       // ==IEEE: deferred_immediate_assertion_item
                 deferred_immediate_assertion_statement  { $$ = $1; }
         |       id/*block_identifier*/ ':' deferred_immediate_assertion_statement
-                        { $$ = new AstBegin{$<fl>1, *$1, $3, true}; }
+                        { VN_AS($3, NodeCoverOrAssert)->name(*$1);
+                          $$ = new AstBegin{$<fl>1, *$1, $3, true}; }
         ;
 
 procedural_assertion_statement<nodeStmtp>:  // ==IEEE: procedural_assertion_statement
@@ -6487,7 +6515,8 @@ deferred_immediate_assertion_statement<nodeStmtp>:  // ==IEEE: deferred_immediat
 concurrent_assertion_item<nodep>:       // IEEE: concurrent_assertion_item
                 concurrent_assertion_statement          { $$ = $1; }
         |       id/*block_identifier*/ ':' concurrent_assertion_statement
-                        { $$ = new AstBegin{$<fl>1, *$1, $3, true}; }
+                        { VN_AS($3, NodeCoverOrAssert)->name(*$1);
+                          $$ = new AstBegin{$<fl>1, *$1, $3, true}; }
         //                      // IEEE: checker_instantiation
         //                      // identical to module_instantiation; see etcInst
         ;
@@ -6546,8 +6575,7 @@ property_declaration<nodeFTaskp>:  // ==IEEE: property_declaration
                           $$->addStmtsp($2);
                           $$->addStmtsp($4);
                           GRAMMARP->endLabel($<fl>6, $$, $6);
-                          GRAMMARP->m_insideProperty = false;
-                          GRAMMARP->m_typedPropertyPort = false; }
+                          GRAMMARP->m_insideProperty = false; }
         ;
 
 property_declarationFront<nodeFTaskp>:  // IEEE: part of property_declaration
@@ -6574,21 +6602,22 @@ property_port_item<nodep>:  // IEEE: property_port_item/sequence_port_item
         //                      //           id {variable_dimension} [ '=' property_actual_arg ]
         //                      // seq IEEE: [ yLOCAL [ sequence_lvar_port_direction ] ] sequence_formal_type
         //                      //           id {variable_dimension} [ '=' sequence_actual_arg ]
-                property_port_itemFront property_port_itemAssignment  { $$ = $2; }
+                property_port_itemFront property_port_itemAssignment
+                        { $$ = $2; VN_AS($$, Var)->svaLocalFormal($1); }
         ;
 
-property_port_itemFront:  // IEEE: part of property_port_item/sequence_port_item
+property_port_itemFront<cbool>:  // IEEE: part of property_port_item/sequence_port_item
                 property_port_itemDirE property_formal_typeNoDt
-                        { VARDTYPE($2); }
+                        { VARDTYPE($2); $$ = $1; }
         //                      // data_type_or_implicit
         |       property_port_itemDirE data_type
-                        { VARDTYPE($2); GRAMMARP->m_typedPropertyPort = true; }
+                        { VARDTYPE($2); $$ = $1; }
         |       property_port_itemDirE yVAR data_type
-                        { VARDTYPE($3); GRAMMARP->m_typedPropertyPort = true; }
+                        { VARDTYPE($3); $$ = $1; }
         |       property_port_itemDirE yVAR implicit_typeE
-                        { VARDTYPE($3); }
+                        { VARDTYPE($3); $$ = $1; }
         |       property_port_itemDirE implicit_typeE
-                        { VARDTYPE($2); }
+                        { VARDTYPE($2); $$ = $1; }
         ;
 
 property_port_itemAssignment<nodep>:  // IEEE: part of property_port_item/sequence_port_item
@@ -6597,19 +6626,17 @@ property_port_itemAssignment<nodep>:  // IEEE: part of property_port_item/sequen
                           $$ = VARDONEA($<fl>1, *$1, $2, nullptr); }
         |       id variable_dimensionListE '=' property_actual_arg
                         { VARDECL(VAR);
-                          $$ = VARDONEA($<fl>1, *$1, $2, $4);
-                          BBUNSUP($3, "Unsupported: property variable default value"); }
+                          $$ = VARDONEA($<fl>1, *$1, $2, nullptr);
+                          VN_AS($$, Var)->valuep($4); }
         ;
 
-property_port_itemDirE:
+property_port_itemDirE<cbool>:
                 /* empty */
-                        { VARIO(INPUT); }
+                        { VARIO(INPUT); $$ = false; }
         |       yLOCAL__ETC
-                        { VARIO(INPUT);
-                          BBUNSUP($1, "Unsupported: property port 'local'"); }
+                        { VARIO(INPUT); $$ = true; }
         |       yLOCAL__ETC yINPUT
-                        { VARIO(INPUT);
-                          BBUNSUP($1, "Unsupported: property port 'local'"); }
+                        { VARIO(INPUT); $$ = true; }
         ;
 
 property_declarationBody<nodep>:  // IEEE: part of property_declaration
@@ -6639,12 +6666,14 @@ sequence_declaration<nodeFTaskp>:  // ==IEEE: sequence_declaration
                           // Sequence declarations are allowed; they are inlined by V3AssertPre.
                           // Sequences in unsupported contexts are reported by assertPreAll
                           // after inlining.
+                          GRAMMARP->m_insideProperty = false;
                         }
         ;
 
 sequence_declarationFront<nodeFTaskp>:  // IEEE: part of sequence_declaration
                 ySEQUENCE idAny/*new_sequence*/
-                        { $$ = new AstSequence{$<fl>2, *$2, nullptr}; }
+                        { $$ = new AstSequence{$<fl>2, *$2, nullptr};
+                          GRAMMARP->m_insideProperty = true; }
         ;
 
 sequence_port_listE<nodep>:  // IEEE: [ ( [ sequence_port_list ] ) ]
@@ -6660,26 +6689,32 @@ sequence_port_listE<nodep>:  // IEEE: [ ( [ sequence_port_list ] ) ]
 property_formal_typeNoDt<nodeDTypep>:  // IEEE: property_formal_type (w/o implicit)
                 sequence_formal_typeNoDt                { $$ = $1; }
         |       yPROPERTY
-                        { $$ = nullptr; GRAMMARP->m_typedPropertyPort = false;
-                          BBUNSUP($1, "Unsupported: property argument data type"); }
+                        { $$ = nullptr; }
         ;
 
 sequence_formal_typeNoDt<nodeDTypep>:  // ==IEEE: sequence_formal_type (w/o data_type_or_implicit)
                         // IEEE: data_type_or_implicit
                         // implicit expanded where used
                 ySEQUENCE
-                        { $$ = nullptr; GRAMMARP->m_typedPropertyPort = false;
-                          BBUNSUP($1, "Unsupported: sequence argument data type"); }
+                        { $$ = nullptr; }
                         // IEEE-2009: yEVENT
                         // already part of data_type.  Removed in 1800-2012.
         |       yUNTYPED
-                        { $$ = nullptr; GRAMMARP->m_typedPropertyPort = false; }
+                        { $$ = nullptr; }
         ;
 
 sequence_declarationBody<nodep>:  // IEEE: part of sequence_declaration
         //                      // 1800-2012 makes ';' optional
                 assertion_variable_declarationList sexpr        { $$ = addNextNull($1, $2); }
         |       assertion_variable_declarationList sexpr ';'    { $$ = addNextNull($1, $2); }
+        |       assertion_variable_declarationList '@' '(' event_expression ')' sexpr
+                        { $$ = addNextNull($1, new AstSClocked{$2, $4, $6}); }
+        |       assertion_variable_declarationList '@' '(' event_expression ')' sexpr ';'
+                        { $$ = addNextNull($1, new AstSClocked{$2, $4, $6}); }
+        |       assertion_variable_declarationList '@' senitemVar sexpr
+                        { $$ = addNextNull($1, new AstSClocked{$2, $3, $4}); }
+        |       assertion_variable_declarationList '@' senitemVar sexpr ';'
+                        { $$ = addNextNull($1, new AstSClocked{$2, $3, $4}); }
         |       sexpr                                   { $$ = $1; }
         |       sexpr ';'                               { $$ = $1; }
         //                      // IEEE: clocking_event sequence_expr (16.7)
@@ -6788,6 +6823,10 @@ pexpr<nodeExprp>:  // IEEE: property_expr  (The name pexpr is important as regex
         //                      // Instead we use pexpr to prevent conflicts
         |       ~o~pexpr yP_ORMINUSGT pexpr             { $$ = new AstImplication{$2, $1, $3, true}; }
         |       ~o~pexpr yP_OREQGT pexpr                { $$ = new AstImplication{$2, $1, $3, false}; }
+        |       ~o~pexpr yP_ORMINUSGT clocked_pexpr
+                        { $$ = new AstImplication{$2, $1, $3, true}; }
+        |       ~o~pexpr yP_OREQGT clocked_pexpr
+                        { $$ = new AstImplication{$2, $1, $3, false}; }
         //
         //                      // IEEE-2009: property_statement
         //                      // IEEE-2012: yIF and yCASE
@@ -6800,13 +6839,13 @@ pexpr<nodeExprp>:  // IEEE: property_expr  (The name pexpr is important as regex
         |       ~o~pexpr/*sexpr*/ yP_POUNDEQPD pexpr
                         { $$ = new AstImplication{$2, $1, $3, false, true}; }
         |       yNEXTTIME pexpr
-                        { $$ = $2; BBUNSUP($1, "Unsupported: nexttime (in property expression)"); }
+                        { $$ = new AstPropNexttime{$1, $2, new AstConst{$1, 1}, false}; }
         |       yS_NEXTTIME pexpr
-                        { $$ = $2; BBUNSUP($1, "Unsupported: s_nexttime (in property expression)"); }
+                        { $$ = new AstPropNexttime{$1, $2, new AstConst{$1, 1}, true}; }
         |       yNEXTTIME '[' constExpr ']' pexpr %prec yNEXTTIME
-                        { $$ = $5; BBUNSUP($1, "Unsupported: nexttime[] (in property expression)"); DEL($3); }
+                        { $$ = new AstPropNexttime{$1, $5, $3, false}; }
         |       yS_NEXTTIME '[' constExpr ']' pexpr %prec yS_NEXTTIME
-                        { $$ = $5; BBUNSUP($1, "Unsupported: s_nexttime[] (in property expression)"); DEL($3); }
+                        { $$ = new AstPropNexttime{$1, $5, $3, true}; }
         |       yALWAYS pexpr  %prec prALWAYS
                         { $$ = $2; }
         |       yALWAYS '[' constExpr ':' constExpr ']' pexpr  %prec prALWAYS
@@ -6817,13 +6856,24 @@ pexpr<nodeExprp>:  // IEEE: property_expr  (The name pexpr is important as regex
                         { $$ = new AstPropAlways{$1, $2, new AstUnbounded{$1}, new AstUnbounded{$1}, true}; }
         |       yS_EVENTUALLY pexpr  %prec prS_EVENTUALLY
                         {
-                            $$ = new AstSEventually{$1, $2};
+                            $$ = new AstSEventually{$1, $2, new AstConst{$1, 0},
+                                                    new AstUnbounded{$1}, true};
                             PARSEP->importIfInStd($1, "process", true);
                         }
         |       yS_EVENTUALLY anyrange pexpr  %prec prS_EVENTUALLY
-                        { $$ = $3; BBUNSUP($1, "Unsupported: s_eventually[] (in property expression)"); DEL($2); }
+                        {
+                            $$ = new AstSEventually{$1, $3, VN_AS($2, Range)->leftp()->unlinkFrBack(),
+                                                    VN_AS($2, Range)->rightp()->unlinkFrBack(), true};
+                            DEL($2);
+                            PARSEP->importIfInStd($1, "process", true);
+                        }
         |       yEVENTUALLY anyrange pexpr  %prec prEVENTUALLY
-                        { $$ = $3; BBUNSUP($1, "Unsupported: eventually[] (in property expression)"); DEL($2); }
+                        {
+                            $$ = new AstSEventually{$1, $3, VN_AS($2, Range)->leftp()->unlinkFrBack(),
+                                                    VN_AS($2, Range)->rightp()->unlinkFrBack(), false};
+                            DEL($2);
+                            PARSEP->importIfInStd($1, "process", true);
+                        }
         |       ~o~pexpr yUNTIL pexpr
                         { $$ = new AstUntil{$2, $1, $3, false, false}; }
         |       ~o~pexpr yS_UNTIL pexpr
@@ -6833,10 +6883,13 @@ pexpr<nodeExprp>:  // IEEE: property_expr  (The name pexpr is important as regex
         |       ~o~pexpr yS_UNTIL_WITH pexpr
                         { $$ = new AstUntil{$2, $1, $3, true, true}; }
         |       ~o~pexpr yIMPLIES pexpr
-                        { $$ = new AstLogOr{$2, new AstLogNot{$2, $1}, $3}; }
+                        {
+                          $$ = new AstLogOr{$2, new AstLogNot{$2, $1, /*fromProperty=*/true}, $3,
+                                            /*fromPropertyImplies=*/true};
+                        }
         //                      // yIFF also used by event_expression
         |       ~o~pexpr yIFF pexpr
-                        { $$ = new AstLogEq{$2, $1, $3}; }
+                        { $$ = new AstLogEq{$2, $1, $3, /*fromPropertyIff=*/true}; }
         |       yACCEPT_ON '(' expr/*expression_or_dist*/ ')' pexpr  %prec prACCEPT_ON
                         { $$ = new AstAbortOn{$1, VAbortKind::ACCEPT_ON, $3, $5}; }
         |       yREJECT_ON '(' expr/*expression_or_dist*/ ')' pexpr  %prec prREJECT_ON
@@ -6873,6 +6926,8 @@ sexpr<nodeExprp>:  // ==IEEE: sequence_expr  (The name sexpr is important as reg
                 cycle_delay_range ~p~sexpr  %prec yP_POUNDPOUND
                         { $$ = new AstSExpr{$<fl>1, $1, $2}; }
         |       ~p~sexpr cycle_delay_range sexpr %prec prPOUNDPOUND_MULTI
+                        { $$ = new AstSExpr{$<fl>2, $1, $2, $3}; }
+        |       ~p~sexpr cycle_delay_range clocked_sexpr %prec prPOUNDPOUND_MULTI
                         { $$ = new AstSExpr{$<fl>2, $1, $2, $3}; }
         //
         //                      // IEEE: expression_or_dist [ boolean_abbrev ]
@@ -6929,7 +6984,8 @@ sexpr<nodeExprp>:  // ==IEEE: sequence_expr  (The name sexpr is important as reg
         //                      // "'(' sexpr ')' boolean_abbrev" matches "[sexpr:'(' expr ')'] boolean_abbrev" so we can drop it
         |       '(' ~p~sexpr ')'                        { $$ = $2; }
         |       '(' ~p~sexpr ',' sequence_match_itemList ')'
-                        { $$ = new AstExprStmt{$3, $4, $2}; }
+                        { $$ = new AstExprStmt{$3, $4, $2};
+                          VN_AS($$, ExprStmt)->svaMatchItem(true); }
         //
         //                      // AND/OR are between pexprs OR sexprs (IEEE 1800-2023 16.9.2, 16.11.2)
         //                      // For expression-level (boolean) operands, AstLogAnd/AstLogOr is correct.
@@ -6944,9 +7000,10 @@ sexpr<nodeExprp>:  // ==IEEE: sequence_expr  (The name sexpr is important as reg
                         { $$ = new AstSIntersect{$2, $1, $3}; }
         //
         |       yFIRST_MATCH '(' sexpr ')'
-                        { $$ = $3; }  // IEEE 16.9.8: no-op in deterministic DFA model
+                        { $$ = new AstSFirstMatch{$1, $3}; }
         |       yFIRST_MATCH '(' sexpr ',' sequence_match_itemList ')'
-                        { $$ = $3; BBUNSUP($1, "Unsupported: first_match with sequence_match_items"); DEL($5); }
+                        { $$ = new AstExprStmt{$1, $5, new AstSFirstMatch{$1, $3}};
+                          VN_AS($$, ExprStmt)->svaMatchItem(true); }
         |       ~p~sexpr/*sexpression_or_dist*/ yTHROUGHOUT sexpr
                         { $$ = new AstSThroughout{$2, $1, $3}; }
         //                      // Below pexpr's are really sequence_expr, but avoid conflict
@@ -6958,6 +7015,20 @@ sexpr<nodeExprp>:  // ==IEEE: sequence_expr  (The name sexpr is important as reg
         //
         //============= expr rules copied for sequence_expr
         |       BISONPRE_COPY_ONCE(expr,{s/~l~/s/g; s/~p~/s/g; s/~noPar__IGNORE~'.'/yP_PAR__IGNORE /g; })  // {copied}
+        ;
+
+clocked_sexpr<nodeExprp>:  // IEEE: clocking_event sequence_expr, in a clock handoff
+                '@' '(' event_expression ')' sexpr %prec prSEQ_CLOCKING
+                        { $$ = new AstSClocked{$1, $3, $5}; }
+        |       '@' senitemVar sexpr %prec prSEQ_CLOCKING
+                        { $$ = new AstSClocked{$1, $2, $3}; }
+        ;
+
+clocked_pexpr<nodeExprp>:  // IEEE: clocking_event property_expr, after implication
+                '@' '(' event_expression ')' pexpr %prec prSEQ_CLOCKING
+                        { $$ = new AstSClocked{$1, $3, $5}; }
+        |       '@' senitemVar pexpr %prec prSEQ_CLOCKING
+                        { $$ = new AstSClocked{$1, $2, $3}; }
         ;
 
 cycle_delay_range<delayp>:  // IEEE: ==cycle_delay_range
@@ -7696,9 +7767,9 @@ checker_port_itemFront:  // IEEE: part of checker_port_item
                         { VARDTYPE($2); }
         //                      // data_type_or_implicit
         |       checker_port_directionE data_type
-                        { VARDTYPE($2); GRAMMARP->m_typedPropertyPort = true; }
+                        { VARDTYPE($2); }
         |       checker_port_directionE yVAR data_type
-                        { VARDTYPE($3); GRAMMARP->m_typedPropertyPort = true; }
+                        { VARDTYPE($3); }
         |       checker_port_directionE yVAR implicit_typeE
                         { VARDTYPE($3); }
         |       checker_port_directionE implicit_typeE

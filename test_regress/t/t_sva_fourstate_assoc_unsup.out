@@ -1,0 +1,58 @@
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:20:17: Unsupported: Variable of type: 'logic[3:0]$[string]' with --fourstate
+                                                   : ... note: In instance 't'
+   20 |     logic [3:0] data[string];
+      |                 ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:25:16: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                   : ... note: In instance 't'
+   25 |   byte_assoc_t values;
+      |                ^~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:26:16: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                   : ... note: In instance 't'
+   26 |   byte_assoc_t copied;
+      |                ^~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:27:16: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                   : ... note: In instance 't'
+   27 |   byte_assoc_t port_value;
+      |                ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:28:15: Unsupported: Variable of type: 'logic[3:0]$[string]' with --fourstate
+                                                   : ... note: In instance 't'
+   28 |   logic [3:0] names[string];
+      |               ^~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:29:15: Unsupported: Variable of type: 'logic[3:0]$[string]' with --fourstate
+                                                   : ... note: In instance 't'
+   29 |   logic [3:0] patterned[string];
+      |               ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:30:15: Unsupported: Variable of type: 'logic[3:0]$[logic[3:0]]' with --fourstate
+                                                   : ... note: In instance 't'
+   30 |   logic [3:0] indexed[logic [3:0]];
+      |               ^~~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:69:28: Unsupported: Operator: ASSOCSEL with --fourstate
+                                                   : ... note: In instance 't'
+   69 |       && $isunknown(indexed[bad_index]))
+      |                            ^
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:105:48: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                    : ... note: In instance 't'
+  105 |   task automatic check_copy(input byte_assoc_t arg);
+      |                                                ^~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:106:18: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                    : ... note: In instance 't'
+  106 |     byte_assoc_t local_copy;
+      |                  ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:114:51: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                    : ... note: In instance 't'
+  114 |   task automatic drive_output(output byte_assoc_t arg);
+      |                                                   ^~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:119:50: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                    : ... note: In instance 't'
+  119 |   task automatic update_inout(inout byte_assoc_t arg);
+      |                                                  ^~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:123:46: Unsupported: Variable of type: 'logic[3:0]$[bit[7:0]]' with --fourstate
+                                                    : ... note: In instance 't'
+  123 |   task automatic update_ref(ref byte_assoc_t arg);
+      |                                              ^~~
+%Error-UNSUPPORTED: t/t_sva_fourstate_assoc.v:170:24: Unsupported: Fourstate LHS other than a simple variable or constant selection with --fourstate
+                                                    : ... note: In instance 't'
+  170 |     indexed[bad_index] = 4'b1111;
+      |                        ^
+%Error: Exiting due to

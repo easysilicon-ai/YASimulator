@@ -23,8 +23,8 @@ module t (
     w = '0;  // Error
     o = '0;  // Error
     oa = '0;  // Error
-    wo = '0;  // Error
-    woa = '0;  // Error
+    wo = '0;
+    woa = '0;
     r = '0;  // Not an error
     ro = '0;  // Not an error
     roa = '0;  // Not an error

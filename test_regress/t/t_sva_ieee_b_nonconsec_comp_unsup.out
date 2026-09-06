@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_sva_ieee_b_nonconsec_comp_unsup.v:17:11: Unsupported: [=M:N] nonconsecutive range repetition (IEEE 1800-2023 16.9.2)
+                                                               : ... note: In instance 't'
+   17 |         (a[=1:2] throughout (b ##1 c)));
+      |           ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

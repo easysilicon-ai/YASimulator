@@ -1,0 +1,35 @@
+{
+  "spdx_copyright": "SPDX-FileCopyrightText: 2026-2026 Wilson Snyder",
+  "spdx_license": "SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0",
+  "schema_version": 1,
+  "levels": {
+    "R0": {"status": "accepted", "tests": ["smoke", "numeric"]},
+    "R1": {
+      "status": "accepted",
+      "tests": ["lowering", "scheduling", "numeric"],
+      "open": []
+    },
+    "R2": {
+      "status": "validating",
+      "tests": ["nets", "negative", "observation"],
+      "open": ["Fastfwd B2/B1 performance gate", "full regression"]
+    }
+  },
+  "tasks": {
+    "P02": {
+      "status": "accepted",
+      "evidence": [
+        "fourstate/run.py baseline --lock fourstate/plan/baseline.lock.json",
+        "Python set-based oracle and three injected faults",
+        "pyslang 11.0.0 SVInt cross-check",
+        "Icarus Verilog 13.0 cross-check"
+      ]
+    }
+  },
+  "infrastructure": {
+    "runner": "accepted",
+    "python_scalar_oracle": "accepted",
+    "slang_svint_oracle": "accepted_pyslang_11.0.0",
+    "icarus_oracle": "accepted_13.0"
+  }
+}

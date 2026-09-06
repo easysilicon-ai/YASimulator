@@ -416,27 +416,56 @@ class ProtectVisitor final : public VNVisitor {
         m_cfilep->tblockp(txtp);
     }
 
+    AstVar* makePublicFourstateVar(AstVar* const valuep) {
+        AstBasicDType* const basicp = valuep->basicp();
+        const VBasicDTypeKwd originalKwd = valuep->fourstateOriginalDTypeKwd();
+        UASSERT_OBJ(originalKwd != VBasicDTypeKwd::UNKNOWN, valuep,
+                    "Four-state value has no original data type");
+        AstNodeDType* dtypep = nullptr;
+        if (basicp->isRanged()) {
+            dtypep = new AstBasicDType{valuep->fileline(), originalKwd, basicp->numeric(),
+                                       basicp->nrange(), basicp->widthMin()};
+            v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        } else {
+            dtypep = v3Global.rootp()->typeTablep()->findBasicDType(valuep->fileline(),
+                                                                    originalKwd);
+        }
+        AstVar* const publicp = valuep->cloneTree(false);
+        publicp->dtypep(dtypep);
+        UASSERT_OBJ(publicp->fourstateComplementp(), publicp,
+                    "Four-state value clone lost its complement");
+        return publicp;
+    }
+
     void visit(AstVar* nodep) override {
         if (!nodep->isIO()) return;
-        if (nodep->direction() == VDirection::INPUT) {
-            if (nodep->isPrimaryClock()) {
-                UASSERT_OBJ(m_hasClk, nodep, "checkIfClockExists() didn't find this clock");
-                handleClock(nodep);
+        // Four-state shadows are an internal model ABI. The wrapper's ordinary logic port and
+        // its standard svLogicVecVal DPI argument transport both masks across the hierarchical
+        // boundary; exposing shadows as additional SystemVerilog ports would require user
+        // instances to connect compiler-created pins.
+        if (nodep->fourStateMask() || nodep->isFourstateComplement()) return;
+        AstVar* const publicp
+            = nodep->fourstateComplementp() ? makePublicFourstateVar(nodep) : nodep;
+        if (publicp->direction() == VDirection::INPUT) {
+            if (publicp->isPrimaryClock()) {
+                UASSERT_OBJ(m_hasClk, publicp, "checkIfClockExists() didn't find this clock");
+                handleClock(publicp);
             } else {
-                handleDataInput(nodep);
+                handleDataInput(publicp);
             }
-        } else if (nodep->direction() == VDirection::OUTPUT) {
-            handleOutput(nodep);
+        } else if (publicp->direction() == VDirection::OUTPUT) {
+            handleOutput(publicp);
         } else {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: --lib-create port direction: "
-                                             << nodep->direction().ascii());
+            publicp->v3warn(E_UNSUPPORTED, "Unsupported: --lib-create port direction: "
+                                               << publicp->direction().ascii());
         }
+        if (publicp != nodep) VL_DO_DANGLING(publicp->deleteTree(), publicp);
     }
 
     void visit(AstNode*) override {}
 
     string cInputConnection(AstVar* varp) {
-        return V3Task::assignDpiToInternal("handlep__V->" + varp->name(), varp);
+        return V3Task::assignDpiToInternal("handlep__V->", varp);
     }
 
     void handleClock(AstVar* varp) {

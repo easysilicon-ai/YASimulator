@@ -1,0 +1,7 @@
+%Error: t/t_sva_ieee_b_sampled_bad.v:6:27: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                         : ... note: In instance 't'
+                                         : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
+    6 |   initial $display("%0d", $rose(a));
+      |                           ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

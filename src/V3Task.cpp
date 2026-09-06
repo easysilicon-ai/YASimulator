@@ -347,6 +347,7 @@ private:
             m_curVxp->mayFinish(true);
         }
         if (nodep->classMethod()) m_curVxp->noInline(true);  // Until V3Task supports it
+        if (nodep->forkTask()) m_curVxp->noInline(true);
         if (nodep->recursive()) m_curVxp->noInline(true);
         if (nodep->isConstructor()) {
             m_curVxp->noInline(true);
@@ -466,17 +467,21 @@ struct TaskDpiUtils final {
     // return value.
     static std::pair<std::string, bool> dpiToInternalCvtStmt(AstVar* varp) {
         AstBasicDType* const basicp = varp->basicp();
+        const bool fourStatePair = v3Global.opt.fourstate() && varp->fourstateComplementp();
 
         // DPI types using Primitive C types
         if (basicp->keyword() == VBasicDTypeKwd::CHANDLE) return {"VL_CVT_VP_Q(", false};
         if (basicp->keyword() == VBasicDTypeKwd::STRING) return {"VL_CVT_N_CSTR(", false};
+        if (fourStatePair && basicp->isDpiPrimitive()) {
+            return {"VL_SET_C_SVLOGIC_A(", false};
+        }
         if (basicp->isDpiPrimitive()) return {"(", false};
 
         // DPI types using svBitVecVal/svLogicVecVal
         UASSERT_OBJ(basicp->isDpiBitVec() || basicp->isDpiLogicVec(), varp,
                     "Should use svBitVecVal/svLogicVecVal");
 
-        const std::string vecType = basicp->isDpiBitVec() ? "SVBV" : "SVLV";
+        const std::string vecType = basicp->isDpiBitVec() && !fourStatePair ? "SVBV" : "SVLV";
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         const char sizeChar = dtypep->width() <= 8    ? 'C'
                               : dtypep->width() <= 16 ? 'S'
@@ -513,6 +518,7 @@ class TaskVisitor final : public VNVisitor {
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
     AstNode* m_expressionEffectStmtp = nullptr;  // Statement containing a callback expression
     bool m_inSensesp = false;  // Are we under a senitem?
+    bool m_inExprStmt = false;  // Are we in an expression-local statement wrapper?
     bool m_inNew = false;  // Are we under a constructor?
     int m_modNCalls = 0;  // Incrementing func # for making symbols
     int m_unconVarNum = 0;  // Unique bad connection variable
@@ -673,8 +679,16 @@ class TaskVisitor final : public VNVisitor {
             }
             if (portp->isRef() || portp->isConstRef()) {
                 bool refArgOk = false;
-                if (VN_IS(pinp, VarRef) || VN_IS(pinp, MemberSel) || VN_IS(pinp, StructSel)
-                    || VN_IS(pinp, ArraySel)) {
+                // Assertions wrap sampled operands in AstSampled until V3Sampled creates their
+                // backing variables.  A const-ref may bind to that future sampled variable just
+                // as it may bind to the original variable.  A writable ref must remain a direct
+                // lvalue, as writes cannot be made through a sampled-value expression.
+                AstNodeExpr* refPinp = pinp;
+                if (AstSampled* const sampledp = VN_CAST(pinp, Sampled)) {
+                    if (portp->isConstRef()) refPinp = VN_AS(sampledp->exprp(), NodeExpr);
+                }
+                if (VN_IS(refPinp, VarRef) || VN_IS(refPinp, MemberSel)
+                    || VN_IS(refPinp, StructSel) || VN_IS(refPinp, ArraySel)) {
                     refArgOk = true;
                 } else if (AstCMethodHard* const cMethodp = VN_CAST(pinp, CMethodHard)) {
                     if (VN_IS(cMethodp->fromp()->dtypep()->skipRefp(), QueueDType)) {
@@ -916,7 +930,8 @@ class TaskVisitor final : public VNVisitor {
         string args;
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (const AstVar* const portp = VN_CAST(stmtp, Var)) {
-                if (portp->isIO() && !portp->isFuncReturn() && portp != rtnvarp) {
+                if (portp->isIO() && !portp->isInternal() && !portp->isFuncReturn()
+                    && portp != rtnvarp) {
                     if (args != "") {
                         args += ", ";
                         dpiproto += ", ";
@@ -981,7 +996,45 @@ class TaskVisitor final : public VNVisitor {
         return new AstCStmt{portp->fileline(), stmt};
     }
 
-    AstNodeStmt* createAssignDpiToInternal(AstVarScope* vscp, const std::string& rhsName) {
+    static AstNodeStmt* createAssignDpiMaskToInternal(AstVar* sourcep, AstVarScope* maskvscp,
+                                                      const std::string& rhsName,
+                                                      const char* kindp) {
+        FileLine* const flp = sourcep->fileline();
+        const AstNodeDType* const dtypep = sourcep->dtypep()->skipRefp();
+        const char sizeChar = dtypep->width() <= 8    ? 'C'
+                              : dtypep->width() <= 16 ? 'S'
+                                                      : *dtypep->charIQWN();
+        const std::string cvt = "VL_SET_"s + sizeChar + "_SVLV_" + kindp + "("
+                                + std::to_string(dtypep->width()) + ", ";
+        const std::vector<std::pair<int, int>> strides
+            = TaskDpiUtils::unpackDimsAndStrides(sourcep);
+        const int total = strides.empty() ? 1 : strides[0].first * strides[0].second;
+        const int widthWords = sourcep->basicp()->widthWords();
+        AstNodeStmt* stmtsp = nullptr;
+        for (int i = 0; i < total; ++i) {
+            AstNodeExpr* lhsp = new AstVarRef{flp, maskvscp, VAccess::WRITE};
+            for (const auto& stride : strides) {
+                lhsp = new AstArraySel{flp, lhsp, (i / stride.second) % stride.first};
+            }
+            if (sourcep->basicp()->isDpiPrimitive()) {
+                const std::string elem = strides.empty() ? "" : "[" + std::to_string(i) + "]";
+                AstNodeExpr* const rhsp = new AstCExpr{
+                    flp, "VL_SET_C_SVLOGIC_"s + kindp + "(" + rhsName + elem + ")", 1};
+                stmtsp = AstNode::addNext(stmtsp, new AstAssign{flp, lhsp, rhsp});
+                continue;
+            }
+            AstCStmt* const cstmtp = new AstCStmt{flp};
+            cstmtp->add(cvt);
+            cstmtp->add(lhsp);
+            cstmtp->add(", " + rhsName + " + " + std::to_string(i * widthWords) + ");");
+            stmtsp = AstNode::addNext(stmtsp, cstmtp);
+        }
+        return stmtsp;
+    }
+
+    AstNodeStmt* createAssignDpiToInternal(AstVarScope* vscp, const std::string& rhsName,
+                                           AstVarScope* unknownvscp = nullptr,
+                                           AstVarScope* zvscp = nullptr) {
         // Create assignment from DPI temporary into internal format
         // DPI temporary is scalar or 1D array (if unpacked array)
         // Internal representation is scalar, 1D, or multi-dimensional array (similar to SV)
@@ -1020,6 +1073,30 @@ class TaskVisitor final : public VNVisitor {
                 rhsp = new AstSel{flp, rhsp, 0, varp->width()};
                 stmtsp = AstNode::addNext(stmtsp, new AstAssign{flp, lhsp, rhsp});
             }
+        }
+        if (v3Global.opt.fourstate() && varp->fourstateComplementp()) {
+            AstVar* const complementp = varp->fourstateComplementp();
+            AstVarScope* const complementvscp = VN_CAST(complementp->user2p(), VarScope);
+            UASSERT_OBJ(complementvscp, complementp,
+                        "Missing DPI four-state complement variable scope");
+            stmtsp = AstNode::addNext(
+                stmtsp, createAssignDpiMaskToInternal(varp, complementvscp, rhsName, "X"));
+        }
+        if (!unknownvscp && varp->fourStateUnknownp()) {
+            unknownvscp = VN_CAST(varp->fourStateUnknownp()->user2p(), VarScope);
+        }
+        if (!zvscp && varp->fourStateZp()) {
+            zvscp = VN_CAST(varp->fourStateZp()->user2p(), VarScope);
+        }
+        if (v3Global.opt.fourstate()
+            && (varp->basicp()->isDpiLogicVec()
+                || (varp->basicp()->isDpiPrimitive() && varp->basicp()->isFourstate()))
+            && unknownvscp && zvscp) {
+            UASSERT_OBJ(unknownvscp && zvscp, varp, "Missing DPI four-state mask variable scope");
+            stmtsp = AstNode::addNext(
+                stmtsp, createAssignDpiMaskToInternal(varp, unknownvscp, rhsName, "X"));
+            stmtsp = AstNode::addNext(stmtsp,
+                                      createAssignDpiMaskToInternal(varp, zvscp, rhsName, "Z"));
         }
         return stmtsp;
     }
@@ -1090,27 +1167,70 @@ class TaskVisitor final : public VNVisitor {
         callp->add("(*__Vcb)(");
         // First argument is the Syms
         callp->add("(" + EmitCUtil::symClassName() + "*)(__Vscopep->symsp())");
+        std::map<const AstVar*, AstVarScope*> internalArgs;
+        AstVar* const rtnComplementp = rtnvarp ? rtnvarp->fourstateComplementp() : nullptr;
         // Add function arguments
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             AstVar* const portp = VN_CAST(stmtp, Var);
             if (!portp) continue;
             if (!portp->isIO()) continue;
             if (portp->isFuncReturn()) continue;
-            if (portp == rtnvarp) continue;  // Handled below
+            if (portp == rtnvarp || portp == rtnComplementp) continue;  // Handled below
             // Add argument to call
             AstVarScope* const outvscp = addFuncArg(portp);
-            if (!portp->isNonOutput()) continue;
-            // Convert input/inout arguments to dpi type
+            internalArgs.emplace(portp, outvscp);
+        }
+        // createFuncVar builds the dispatcher's internal arguments one at a time. Reconnect the
+        // canonical A/B pairs after all arguments exist so DPI input conversion retains bval.
+        for (const auto& pair : internalArgs) {
+            const AstVar* const portp = pair.first;
+            const AstVar* const complementp = portp->fourstateComplementp();
+            if (!complementp) continue;
+            const auto complementIt = internalArgs.find(complementp);
+            UASSERT_OBJ(complementIt != internalArgs.end(), portp,
+                        "Missing DPI export four-state complement argument");
+            AstVar* const valuep = pair.second->varp();
+            complementIt->second->varp()->user2p(complementIt->second);
+            valuep->fourstateOriginalDTypeKwd(portp->fourstateOriginalDTypeKwd());
+            valuep->fourstateComplementp(complementIt->second->varp());
+        }
+        // Convert visible input/inout arguments and their masks to internal types.
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const portp = VN_CAST(stmtp, Var);
+            if (!portp || !portp->isIO() || portp->isInternal() || portp->isFuncReturn()
+                || portp == rtnvarp || !portp->isNonOutput()) {
+                continue;
+            }
+            // Convert the external DPI input/inout argument to the internal value tuple.
             const std::string deref
                 = portp->isInout()  //
                           && portp->basicp()->isDpiPrimitive()  //
                           && portp->dtypep()->skipRefp()->dimensions(false).second == 0
                       ? "*"
                       : "";
-            funcp->addStmtsp(createAssignDpiToInternal(outvscp, deref + portp->name()));
+            AstVarScope* unknownvscp = nullptr;
+            AstVarScope* zvscp = nullptr;
+            if (portp->fourStateUnknownp() && portp->fourStateZp()) {
+                const auto unknownIt = internalArgs.find(portp->fourStateUnknownp());
+                const auto zIt = internalArgs.find(portp->fourStateZp());
+                UASSERT_OBJ(unknownIt != internalArgs.end() && zIt != internalArgs.end(), portp,
+                            "Missing DPI export four-state mask arguments");
+                unknownvscp = unknownIt->second;
+                zvscp = zIt->second;
+            }
+            const auto valueIt = internalArgs.find(portp);
+            UASSERT_OBJ(valueIt != internalArgs.end(), portp, "Missing DPI export value argument");
+            funcp->addStmtsp(createAssignDpiToInternal(valueIt->second, deref + portp->name(),
+                                                       unknownvscp, zvscp));
         }
-        // Return value argument goes last
-        if (rtnvarp) addFuncArg(rtnvarp);
+        // Return value arguments go last.  V3Fourstate represents a four-state return as A and B
+        // output arguments to the internal callback, while the public DPI entry point retains the
+        // standard scalar return ABI.  Keep A before B to match the callback declaration; allowing
+        // B through the ordinary argument loop above would silently reverse Z into 1.
+        if (rtnvarp) {
+            addFuncArg(rtnvarp);
+            if (rtnComplementp) addFuncArg(rtnComplementp);
+        }
         // Close statement
         callp->add(");");
         // Call the user function
@@ -1118,7 +1238,8 @@ class TaskVisitor final : public VNVisitor {
         // Convert output/inout arguments back to internal type
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (AstVar* const portp = VN_CAST(stmtp, Var)) {
-                if (portp->isIO() && portp->isWritable() && !portp->isFuncReturn()) {
+                if (portp->isIO() && !portp->isInternal() && portp->isWritable()
+                    && !portp->isFuncReturn() && portp != rtnvarp) {
                     funcp->addStmtsp(createAssignInternalToDpi(portp, true, tmpSuffixp, ""));
                 }
             }
@@ -1130,7 +1251,7 @@ class TaskVisitor final : public VNVisitor {
             const std::string index = rtnvarp->basicp()->isDpiPrimitive() ? "" : "[0]";
             funcp->addStmtsp(new AstCStmt{flp, "return " + rtnvarp->name() + index + ";"});
         }
-        if (!makePortList(nodep, funcp)) return nullptr;
+        if (!makePortList(nodep, funcp, rtnvarp)) return nullptr;
         return funcp;
     }
 
@@ -1158,7 +1279,7 @@ class TaskVisitor final : public VNVisitor {
         // Add DPI Import to top, since it's a global function
         m_topScopep->scopep()->addBlocksp(funcp);
         funcp->dpiCDecl(nodep->dpiCDecl());
-        if (!makePortList(nodep, funcp)) return nullptr;
+        if (!makePortList(nodep, funcp, rtnvarp)) return nullptr;
         return funcp;
     }
 
@@ -1202,12 +1323,12 @@ class TaskVisitor final : public VNVisitor {
         }
     }
 
-    static bool makePortList(AstNodeFTask* nodep, AstCFunc* dpip) {
+    static bool makePortList(AstNodeFTask* nodep, AstCFunc* dpip, const AstVar* rtnvarp) {
         bool allOk = true;
         // Copy nodep's list of function I/O to the new dpip c function
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (AstVar* const portp = VN_CAST(stmtp, Var)) {
-                if (portp->isIO()) {
+                if (portp->isIO() && !portp->isInternal() && portp != rtnvarp) {
                     // Move it to new function
                     AstVar* const newPortp = portp->cloneTree(false);
                     newPortp->funcLocal(true);
@@ -1243,7 +1364,8 @@ class TaskVisitor final : public VNVisitor {
             if (AstVar* const portp = VN_CAST(stmtp, Var)) {
                 AstVarScope* const portvscp
                     = VN_AS(portp->user2p(), VarScope);  // Remembered when we created it earlier
-                if (portp->isIO() && !portp->isFuncReturn() && portvscp != rtnvscp
+                if (portp->isIO() && !portp->isInternal() && !portp->isFuncReturn()
+                    && portvscp != rtnvscp
                     && portp->name() != "__Vscopep"  // Passed to dpiContext, not callee
                     && portp->name() != "__Vfilenamep" && portp->name() != "__Vlineno") {
 
@@ -1321,7 +1443,8 @@ class TaskVisitor final : public VNVisitor {
         for (AstNode* stmtp = cfuncp->argsp(); stmtp; stmtp = stmtp->nextp()) {
             if (AstVar* const portp = VN_CAST(stmtp, Var)) {
                 portp->protect(false);  // No additional exposure - already part of shown proto
-                if (portp->isIO() && (portp->isWritable() || portp->isFuncReturn())
+                if (portp->isIO() && !portp->isInternal()
+                    && (portp->isWritable() || portp->isFuncReturn())
                     && !portp->isDpiOpenArray()) {
                     AstVarScope* const portvscp = VN_AS(
                         portp->user2p(), VarScope);  // Remembered when we created it earlier
@@ -1359,8 +1482,18 @@ class TaskVisitor final : public VNVisitor {
         // should the type of the function be bool/uint32/64 etc (based on lookup) or IData?
         AstNode::user2ClearTree();
         AstVar* rtnvarp = nullptr;
-        if (nodep->isFunction()) {
-            AstVar* const portp = VN_AS(nodep->fvarp(), Var);
+        AstVar* splitDpiRtnp = nullptr;
+        if (!nodep->isFunction() && (nodep->dpiImport() || nodep->dpiExport())) {
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                AstVar* const portp = VN_CAST(stmtp, Var);
+                if (portp && portp->isFuncReturn() && portp->fourstateComplementp()) {
+                    UASSERT_OBJ(!splitDpiRtnp, nodep, "Multiple split DPI function returns");
+                    splitDpiRtnp = portp;
+                }
+            }
+        }
+        if (nodep->isFunction() || splitDpiRtnp) {
+            AstVar* const portp = splitDpiRtnp ? splitDpiRtnp : VN_AS(nodep->fvarp(), Var);
             UASSERT_OBJ(portp, nodep, "function without function output variable");
             UASSERT_OBJ(portp->isFuncReturn(), nodep, "Not marked as function return var");
             if (nodep->dpiImport() || nodep->dpiExport()) {
@@ -1389,12 +1522,14 @@ class TaskVisitor final : public VNVisitor {
             if (ftaskNoInline || nodep->dpiExport()) {
                 portp->funcReturn(false);  // Converting return to 'outputs'
             }
-            unlinkAndClone(nodep, portp, false);
+            if (!splitDpiRtnp) unlinkAndClone(nodep, portp, false);
             rtnvarp = portp;
             rtnvarp->funcLocal(true);
             rtnvarp->noCReset(true);  // As made for port in V3LinkResolve
-            rtnvarp->name(rtnvarp->name()
-                          + "__Vfuncrtn");  // Avoid conflict with DPI function name
+            if (!splitDpiRtnp) {
+                rtnvarp->name(rtnvarp->name()
+                              + "__Vfuncrtn");  // Avoid conflict with DPI function name
+            }
             if (nodep->dpiImport() || nodep->dpiExport()) rtnvarp->protect(false);
         }
 
@@ -1414,7 +1549,7 @@ class TaskVisitor final : public VNVisitor {
         }
 
         AstVarScope* rtnvscp = nullptr;
-        if (rtnvarp) {
+        if (rtnvarp && !splitDpiRtnp) {
             rtnvscp = new AstVarScope{rtnvarp->fileline(), m_scopep, rtnvarp};
             m_scopep->addVarsp(rtnvscp);
             rtnvarp->user2p(rtnvscp);
@@ -1525,6 +1660,7 @@ class TaskVisitor final : public VNVisitor {
                         = new AstVarScope{portp->fileline(), m_scopep, portp};
                     m_scopep->addVarsp(newvscp);
                     portp->user2p(newvscp);
+                    if (portp == rtnvarp) rtnvscp = newvscp;
                 }
             }
         }
@@ -1533,7 +1669,7 @@ class TaskVisitor final : public VNVisitor {
         // have it last, rather than first, as the C compiler can sometimes
         // avoid copying variables when calling shells if argument 1
         // remains argument 1 (which it wouldn't if a return got added).
-        if (rtnvarp) cfuncp->addArgsp(rtnvarp);
+        if (rtnvarp && !splitDpiRtnp) cfuncp->addArgsp(rtnvarp);
 
         // Move body
         AstNode* bodysp = nodep->stmtsp();
@@ -1707,12 +1843,6 @@ class TaskVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (m_inSensesp && !nodep->isPure()) {
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported: Impure function calls in sensitivity lists");
-            nodep->taskp(nullptr);  // So V3Broken doesn't complain
-            return;
-        }
         // Includes handling AstMethodCall, AstNew
         UASSERT_OBJ(nodep->taskp(), nodep, "Unlinked?");
         iterateIntoFTask(nodep->taskp());  // First, do hierarchical funcs
@@ -1859,7 +1989,8 @@ class TaskVisitor final : public VNVisitor {
             // or interface-local member access, which is not truly external).
             // Will likely not schedule correctly.
             // TODO: Why not if recursive? It will not work ...
-            if (noInline && !nodep->classMethod() && !nodep->recursive()) {
+            if (noInline && !nodep->classMethod() && !nodep->forkTask()
+                && !nodep->recursive()) {
                 if (AstNode* const impurep = m_statep->checkImpure(nodep)) {
                     if (!isIfaceLocalImpure(nodep, impurep)) {
                         nodep->v3warn(IMPURE, "Unsupported: External variable referenced by "
@@ -1968,6 +2099,11 @@ class TaskVisitor final : public VNVisitor {
         m_insStmtp = nodep;
         iterateChildren(nodep);
         if (!nodep->exprp()) VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+    }
+    void visit(AstExprStmt* nodep) override {
+        VL_RESTORER(m_inExprStmt);
+        m_inExprStmt = true;
+        iterateChildren(nodep);
     }
     void visit(AstSenItem* nodep) override {
         UASSERT_OBJ(!m_inSensesp, nodep, "Senitem under senitem?");
@@ -2154,7 +2290,13 @@ V3TaskConnects V3Task::taskConnects(AstNodeFTaskRef* nodep, AstNode* taskStmtsp,
                 // now; we don't have much to lose if it fails.
                 newvaluep = V3Const::constifyEdit(VN_AS(portp->valuep(), NodeExpr));
                 if (!VN_IS(newvaluep, Const)) {
-                    if (statep) {
+                    // Property and sequence declarations are compile-time templates. Their
+                    // already-linked default expression can be cloned directly at the assertion
+                    // call site; unlike a function call, no executable callee-scope wrapper is
+                    // required.
+                    if (VN_IS(nodep->taskp(), Property) || VN_IS(nodep->taskp(), Sequence)) {
+                        newvaluep = VN_AS(portp->valuep(), NodeExpr);
+                    } else if (statep) {
                         portp->pinNum(i + 1);  // Make sure correct, will use to build name
                         UINFO(9, "taskConnects arg wrapper needed " << portp->valuep());
                         argWrap.insert(portp);
@@ -2363,28 +2505,70 @@ string V3Task::assignInternalToDpi(AstVar* portp, bool isPtr, const string& frSu
         unpackDim = unpackp->dimensions(false).second;
         if (unpackDim > 0) UASSERT_OBJ(unpackSize > 0, portp, "size must be greater than 0");
     }
+    const bool fourStateScalar = v3Global.opt.fourstate() && portp->basicp()->isDpiPrimitive()
+                                 && portp->basicp()->isFourstate() && portp->fourStateUnknownp()
+                                 && portp->fourStateZp();
+    const bool fourStatePair = v3Global.opt.fourstate() && portp->fourstateComplementp();
     if (portp->basicp()->isDpiBitVec() || portp->basicp()->isDpiLogicVec()) {
-        const bool isBit = portp->basicp()->isDpiBitVec();
+        const bool isBit = portp->basicp()->isDpiBitVec() && !fourStatePair;
         const bool needsFor = unpackSize > 1;
         if (needsFor) {
             stmt = "for (size_t " + idx + " = 0; " + idx + " < " + cvtToStr(unpackSize) + "; ++"
                    + idx + ") ";
         }
 
+        const bool fourStateLogic = v3Global.opt.fourstate() && !isBit
+                                    && portp->fourStateUnknownp() && portp->fourStateZp();
         stmt += (isBit ? "VL_SET_SVBV_"s : "VL_SET_SVLV_"s)
-                + portp->dtypep()->skipRefp()->charIQWN() + "(" + cvtToStr(portp->width()) + ", ";
+                + portp->dtypep()->skipRefp()->charIQWN()
+                + (fourStatePair ? "_AB(" : fourStateLogic ? "_XZ(" : "(")
+                + cvtToStr(portp->width()) + ", ";
         stmt += toName;
         if (needsFor) {
             stmt += " + " + cvtToStr(portp->dtypep()->skipRefp()->widthWords()) + " * " + idx;
         }
-        stmt += ", ";
-        if (unpackDim > 0) {  // Access multi-dimensional array as a 1D array
-            stmt += "(&" + frName;
-            for (int i = 0; i < unpackDim; ++i) stmt += "[0]";
-            stmt += ")[" + (needsFor ? idx : "0") + "])";
-        } else {
-            stmt += frName + ")";
+        const auto internalValue = [&](const string& name) {
+            if (unpackDim <= 0) return name;
+            string expr = "(&" + name;
+            for (int i = 0; i < unpackDim; ++i) expr += "[0]";
+            return expr + ")[" + (needsFor ? idx : "0") + "]";
+        };
+        stmt += ", " + internalValue(frName);
+        if (fourStatePair) {
+            const string xzName
+                = frPrefix + portp->fourstateComplementp()->name() + frSuffix;
+            stmt += ", " + internalValue(xzName);
+        } else if (fourStateLogic) {
+            const string unknownName = frPrefix + portp->fourStateUnknownp()->name() + frSuffix;
+            const string zName = frPrefix + portp->fourStateZp()->name() + frSuffix;
+            stmt += ", " + internalValue(unknownName) + ", " + internalValue(zName);
         }
+        stmt += ")";
+    } else if (fourStatePair) {
+        if (isPtr) stmt += "*";
+        stmt += toName + " = VL_SET_SVLOGIC_AB(" + frName + ", " + frPrefix
+                + portp->fourstateComplementp()->name() + frSuffix + ")";
+    } else if (fourStateScalar) {
+        const bool needsFor = unpackSize > 1;
+        if (needsFor) {
+            stmt = "for (size_t " + idx + " = 0; " + idx + " < " + cvtToStr(unpackSize) + "; ++"
+                   + idx + ") ";
+        }
+        if (unpackDim > 0) {
+            stmt += toName + "[" + (needsFor ? idx : "0") + "]";
+        } else {
+            if (isPtr) stmt += "*";
+            stmt += toName;
+        }
+        const auto internalValue = [&](const string& name) {
+            if (unpackDim <= 0) return name;
+            string expr = "(&" + name;
+            for (int i = 0; i < unpackDim; ++i) expr += "[0]";
+            return expr + ")[" + (needsFor ? idx : "0") + "]";
+        };
+        stmt += " = VL_SET_SVLOGIC_XZ(" + internalValue(frName) + ", "
+                + internalValue(frPrefix + portp->fourStateUnknownp()->name() + frSuffix) + ", "
+                + internalValue(frPrefix + portp->fourStateZp()->name() + frSuffix) + ")";
     } else {
         const bool isChandle
             = portp->basicp() && portp->basicp()->keyword() == VBasicDTypeKwd::CHANDLE;
@@ -2422,7 +2606,7 @@ string V3Task::assignInternalToDpi(AstVar* portp, bool isPtr, const string& frSu
 // Create assignment from DPI temporary into internal format
 // DPI temporary is scalar or 1D array (if unpacked array)
 // Internal representation is scalar, 1D, or multi-dimensional array (similar to SV)
-std::string V3Task::assignDpiToInternal(const std::string& lhsName, AstVar* varp) {
+std::string V3Task::assignDpiToInternal(const std::string& lhsPrefix, AstVar* varp) {
     std::string cvt;
     bool useSvVec;
     std::tie(cvt, useSvVec) = TaskDpiUtils::dpiToInternalCvtStmt(varp);
@@ -2431,7 +2615,7 @@ std::string V3Task::assignDpiToInternal(const std::string& lhsName, AstVar* varp
     const int widthWords = varp->basicp()->widthWords();
     string statements;
     for (int i = 0; i < total; ++i) {
-        std::string lhs = lhsName;
+        std::string lhs = lhsPrefix + varp->name();
         // extract a scalar from multi-dimensional array (internal format)
         for (const auto& stride : strides) {
             lhs += "[" + std::to_string((i / stride.second) % stride.first) + "]";
@@ -2443,6 +2627,54 @@ std::string V3Task::assignDpiToInternal(const std::string& lhsName, AstVar* varp
         } else {
             const std::string elem = strides.empty() ? "" : "[" + std::to_string(i) + "]";
             statements += lhs + " = " + cvt + varp->name() + elem + ")" + ";\n";
+        }
+    }
+    if (v3Global.opt.fourstate() && varp->fourstateComplementp()) {
+        AstVar* const xzp = varp->fourstateComplementp();
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        const char sizeChar = dtypep->width() <= 8    ? 'C'
+                              : dtypep->width() <= 16 ? 'S'
+                                                      : *dtypep->charIQWN();
+        for (int i = 0; i < total; ++i) {
+            std::string lhs = lhsPrefix + xzp->name();
+            for (const auto& stride : strides) {
+                lhs += "[" + std::to_string((i / stride.second) % stride.first) + "]";
+            }
+            const std::string elem = strides.empty() ? "" : "[" + std::to_string(i) + "]";
+            if (varp->basicp()->isDpiPrimitive()) {
+                statements += lhs + " = VL_SET_C_SVLOGIC_X(" + varp->name() + elem + ");\n";
+            } else {
+                statements += "VL_SET_"s + sizeChar + "_SVLV_X("
+                              + std::to_string(varp->width()) + ", " + lhs + ", " + varp->name()
+                              + " + " + std::to_string(i * widthWords) + ");\n";
+            }
+        }
+    }
+    const bool fourStateLogic = v3Global.opt.fourstate() && varp->basicp()->isFourstate()
+                                && varp->fourStateUnknownp() && varp->fourStateZp();
+    if (fourStateLogic) {
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        const char sizeChar = dtypep->width() <= 8    ? 'C'
+                              : dtypep->width() <= 16 ? 'S'
+                                                      : *dtypep->charIQWN();
+        for (const std::pair<AstVar*, const char*>& item :
+             {std::pair<AstVar*, const char*>{varp->fourStateUnknownp(), "X"},
+              std::pair<AstVar*, const char*>{varp->fourStateZp(), "Z"}}) {
+            for (int i = 0; i < total; ++i) {
+                std::string lhs = lhsPrefix + item.first->name();
+                for (const auto& stride : strides) {
+                    lhs += "[" + std::to_string((i / stride.second) % stride.first) + "]";
+                }
+                const std::string elem = strides.empty() ? "" : "[" + std::to_string(i) + "]";
+                if (varp->basicp()->isDpiPrimitive()) {
+                    statements += lhs + " = VL_SET_C_SVLOGIC_" + item.second + "(" + varp->name()
+                                  + elem + ");\n";
+                } else {
+                    statements += "VL_SET_"s + sizeChar + "_SVLV_" + item.second + "("
+                                  + std::to_string(varp->width()) + ", " + lhs + ", "
+                                  + varp->name() + " + " + std::to_string(i * widthWords) + ");\n";
+                }
+            }
         }
     }
     return statements;

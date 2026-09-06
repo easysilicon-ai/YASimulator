@@ -52,7 +52,7 @@ module t (
     bad_assoc[0] <= 2;  // Error: nonblocking associative array element assignment
     bad_assoc <= empty_assoc; // OK: nonblocking assignment to associative array itself, not to its element
     Cls::s_ok2 <= 2;  // OK: nonblocking class static
-    c.m_bad2 <= 2;  // <--- Error: nonblocking class automatic
+    c.m_bad2 <= 2;  // OK: nonblocking class non-static
     Cls::s_dyn <= 2;  // OK: nonblocking class static dynarray assignment, not to its element
     Cls::s_dyn[0] <= 2;  // Error: nonblocking class static dynarray element
     clist[

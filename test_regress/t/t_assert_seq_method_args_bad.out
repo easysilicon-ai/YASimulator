@@ -1,0 +1,10 @@
+%Error: t/t_assert_seq_method_bad.v:22:20: Sequence endpoint method does not take arguments (IEEE 1800-2023 16.13.6)
+                                         : ... note: In instance 't'
+   22 |     if (s_source().triggered(1'b1)) $display("BAD");
+      |                    ^~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assert_seq_method_bad.v:23:20: Sequence endpoint method does not take arguments (IEEE 1800-2023 16.13.6)
+                                         : ... note: In instance 't'
+   23 |     if (s_source().matched(1'b1)) $display("BAD");
+      |                    ^~~~~~~
+%Error: Exiting due to

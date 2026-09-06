@@ -832,27 +832,34 @@ inline IData VL_COUNTONES_W(int words, WDataInP const lwp) VL_PURE {
 }
 
 // EMIT_RULE: VL_COUNTBITS_II:  oclean = false; lhs clean
-inline IData VL_COUNTBITS_I(int lbits, IData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
-    const int ctrlSum = (ctrl0 & 0x1) + (ctrl1 & 0x1) + (ctrl2 & 0x1);
-    if (ctrlSum == 3) return VL_COUNTONES_I(lhs);
-    if (ctrlSum == 0) {
+inline IData VL_COUNTBITS_I(int lbits, IData lhs, IData controlCount, IData ctrl0, IData ctrl1,
+                            IData ctrl2) VL_PURE {
+    const bool countZero = !(ctrl0 & 0x1) || (controlCount >= 2 && !(ctrl1 & 0x1))
+                           || (controlCount >= 3 && !(ctrl2 & 0x1));
+    const bool countOne = (ctrl0 & 0x1) || (controlCount >= 2 && (ctrl1 & 0x1))
+                          || (controlCount >= 3 && (ctrl2 & 0x1));
+    if (countZero && countOne) return (lbits == 32) ? 32 : lbits;
+    if (countOne) return VL_COUNTONES_I(lhs);
+    if (countZero) {
         const IData mask = (lbits == 32) ? -1 : ((1 << lbits) - 1);
         return VL_COUNTONES_I(~lhs & mask);
     }
-    return (lbits == 32) ? 32 : lbits;
+    return 0;
 }
-inline IData VL_COUNTBITS_Q(int lbits, QData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
-    return VL_COUNTBITS_I(32, static_cast<IData>(lhs), ctrl0, ctrl1, ctrl2)
-           + VL_COUNTBITS_I(lbits - 32, static_cast<IData>(lhs >> 32), ctrl0, ctrl1, ctrl2);
+inline IData VL_COUNTBITS_Q(int lbits, QData lhs, IData controlCount, IData ctrl0, IData ctrl1,
+                            IData ctrl2) VL_PURE {
+    return VL_COUNTBITS_I(32, static_cast<IData>(lhs), controlCount, ctrl0, ctrl1, ctrl2)
+           + VL_COUNTBITS_I(lbits - 32, static_cast<IData>(lhs >> 32), controlCount, ctrl0, ctrl1,
+                            ctrl2);
 }
 #define VL_COUNTBITS_E VL_COUNTBITS_I
-inline IData VL_COUNTBITS_W(int lbits, int words, WDataInP const lwp, IData ctrl0, IData ctrl1,
-                            IData ctrl2) VL_MT_SAFE {
+inline IData VL_COUNTBITS_W(int lbits, int words, WDataInP const lwp, IData controlCount,
+                            IData ctrl0, IData ctrl1, IData ctrl2) VL_MT_SAFE {
     EData r = 0;
     IData wordLbits = 32;
     for (int i = 0; i < words; ++i) {
         if (i == words - 1) wordLbits = VL_BITBIT_I(lbits);
-        r += VL_COUNTBITS_E(wordLbits, lwp[i], ctrl0, ctrl1, ctrl2);
+        r += VL_COUNTBITS_E(wordLbits, lwp[i], controlCount, ctrl0, ctrl1, ctrl2);
     }
     return r;
 }
@@ -3699,9 +3706,15 @@ extern IData VL_FOPEN_MCD_N(const std::string& filename) VL_MT_SAFE;
 extern void VL_READMEM_N(bool hex, int bits, QData depth, int array_lsb,
                          const std::string& filename, void* memp, QData start,
                          QData end) VL_MT_SAFE;
+extern void VL_READMEM_AB_N(bool hex, int bits, QData depth, int array_lsb,
+                            const std::string& filename, void* valuep, void* xzp, QData start,
+                            QData end) VL_MT_SAFE;
 extern void VL_WRITEMEM_N(bool hex, int bits, QData depth, int array_lsb,
                           const std::string& filename, const void* memp, QData start,
                           QData end) VL_MT_SAFE;
+extern void VL_WRITEMEM_AB_N(bool hex, int bits, QData depth, int array_lsb,
+                             const std::string& filename, const void* valuep, const void* xzp,
+                             QData start, QData end) VL_MT_SAFE;
 extern IData VL_SSCANF_INNX(int lbits, const std::string& ld, const std::string& format, int argc,
                             ...) VL_MT_SAFE;
 extern void VL_TIMEFORMAT_IINI(bool hasUnits, int units, bool hasPrecision, int precision,

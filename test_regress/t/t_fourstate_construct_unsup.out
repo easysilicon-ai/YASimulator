@@ -1,0 +1,41 @@
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:37:48: Unsupported: Cells with non-variable output/inout pins with --fourstate
+                                                         : ... note: In instance 't'
+   37 |   FourOutput four_output_dynamic(.value(pin_bus[pin_index+:2]));
+      |                                                ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:38:37: Unsupported: Four-state non variable reference output pin with --fourstate
+                                                         : ... note: In instance 't'
+   38 |   BitOutput bit_output(.value({pin_a, pin_b}));
+      |                                     ^
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:39:37: Unsupported: Four-state non variable reference output pin with --fourstate
+                                                         : ... note: In instance 't'
+   39 |   BitOutput bit_output_const(.value(2'bxz));
+      |                                     ^~~~~
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:42:31: Unsupported: Conditional expression with four-state condition and non-integral result with --fourstate
+                                                         : ... note: In instance 't'
+   42 |   assign selected = condition ? "yes" : "no";
+      |                               ^
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:43:10: Unsupported: Continuous assignment delays with --fourstate
+                                                         : ... note: In instance 't'
+   43 |   assign #1 delayed = condition;
+      |          ^
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:46:10: Unsupported: Pullups and pulldowns are unsupported with --fourstate
+                                                         : ... note: In instance 't'
+   46 |   pullup (pull_net);
+      |          ^
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:34:14: Unsupported: supply0/tri0 and supply1/tri1 with --fourstate
+                                                         : ... note: In instance 't'
+   34 |   tri0 logic default_net;
+      |              ^~~~~~~~~~~
+%Warning-CASTFOURSTATE: t/t_fourstate_construct_unsup.v:49:19: Unsupported: Implicitly casting to two-state logic
+                                                             : ... note: In instance 't'
+                                                             : ... Suggest cast to two-state logic explicitly
+   49 |   initial $fflush(fourstate_fd);
+      |                   ^~~~~~~~~~~~
+                        ... For warning description see https://verilator.org/warn/CASTFOURSTATE?v=latest
+                        ... Use "/* verilator lint_off CASTFOURSTATE */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:44:42: Unsupported: Four-state multi-driver nets with unequal strengths
+                                                         : ... note: In instance 't'
+   44 |   assign (strong1, strong0) strength_net = condition ? 1'b1 : 1'bz;
+      |                                          ^
+%Error: Exiting due to

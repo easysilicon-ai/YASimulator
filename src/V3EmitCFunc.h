@@ -784,6 +784,7 @@ public:
         putnbs(nodep, "");
         if (funcp->dpiImportPrototype()) {
             // Calling DPI import
+            putns(nodep, "::");
             putns(nodep, funcp->name());
         } else if (funcp->isProperMethod() && funcp->isStatic()) {
             // Call static method via the containing class
@@ -1111,15 +1112,18 @@ public:
         puts(");\n");
     }
     void visit(AstNodeReadWriteMem* nodep) override {
+        AstFourstateExpr* const fourstatep = VN_CAST(nodep->memp(), FourstateExpr);
+        AstNodeExpr* const valuep = fourstatep ? fourstatep->valuep() : nodep->memp();
         putns(nodep, nodep->cFuncPrefixp());
+        if (fourstatep) puts("AB_");
         puts("N(");
         puts(nodep->isHex() ? "true" : "false");
         putbs(", ");
         // Need real storage width
-        puts(cvtToStr(nodep->memp()->dtypep()->subDTypep()->widthMin()));
+        puts(cvtToStr(valuep->dtypep()->subDTypep()->widthMin()));
         uint32_t array_lo = 0;
         {
-            const AstVarRef* const varrefp = VN_CAST(nodep->memp(), VarRef);
+            const AstVarRef* const varrefp = VN_CAST(valuep, VarRef);
             if (!varrefp) {
                 nodep->v3error(nodep->verilogKwd() << " loading non-variable");
             } else if (VN_IS(varrefp->varp()->dtypeSkipRefp(), AssocArrayDType)) {
@@ -1140,10 +1144,15 @@ public:
         iterateConst(nodep->filenamep());
         putbs(", ");
         {
-            const bool need_ptr = !VN_IS(nodep->memp()->dtypep(), AssocArrayDType);
+            const bool need_ptr = !VN_IS(valuep->dtypep(), AssocArrayDType);
             if (need_ptr) puts(" &(");
-            iterateAndNextConstNull(nodep->memp());
+            iterateConst(valuep);
             if (need_ptr) puts(")");
+        }
+        if (fourstatep) {
+            putbs(", &(");
+            iterateConst(fourstatep->xzp());
+            puts(")");
         }
         putbs(", ");
         if (nodep->lsbp()) {
@@ -1822,6 +1831,8 @@ public:
             puts(", ");
         }
         iterateAndNextConstNull(nodep->lhsp());
+        puts(", ");
+        puts(cvtToStr(static_cast<unsigned>(nodep->controlCount())));
         puts(", ");
         iterateAndNextConstNull(nodep->rhsp());
         puts(", ");

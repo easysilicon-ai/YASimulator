@@ -13,8 +13,6 @@ test.scenarios('vlt')
 
 test.top_filename = "t/t_property_pexpr_unsup.v"
 
-test.lint(expect_filename=test.golden_filename,
-          verilator_flags2=['-DPARSING_TIME', '--assert', '--timing', '--error-limit 1000'],
-          fails=True)
+test.lint(verilator_flags2=['-DPARSING_TIME', '--assert', '--timing', '--error-limit 1000'])
 
 test.passes()

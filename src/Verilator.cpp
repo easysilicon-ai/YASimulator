@@ -57,6 +57,7 @@
 #include "V3File.h"
 #include "V3Force.h"
 #include "V3Fork.h"
+#include "V3Fourstate.h"
 #include "V3FsmDetect.h"
 #include "V3FuncOpt.h"
 #include "V3Gate.h"
@@ -261,6 +262,7 @@ static void process() {
         //    After we've added block coverage, but before other nasty transforms
         V3AssertCommon::collectDefaultDisable(v3Global.rootp());
         V3AssertCommon::lowerSequenceEvents(v3Global.rootp());
+        V3AssertCommon::prepareControlStates(v3Global.rootp());
         V3AssertNfa::assertNfaAll(v3Global.rootp());
         // V3AssertProp removed: NFA subsumes multi-cycle property lowering.
         // Unsupported constructs fall through to V3AssertPre.
@@ -301,6 +303,8 @@ static void process() {
             // No more AstGenBlocks after this
             V3Begin::debeginAll(v3Global.rootp());  // Flatten cell names, before inliner
 
+            if (v3Global.opt.fourstate()) V3Fourstate::fourstateAll(v3Global.rootp());
+            V3WidthCommit::widthCommitClean(v3Global.rootp());
             // Expand inouts, stage 2
             // Also simplify pin connections to always be AssignWs in prep for V3Unknown
             V3Tristate::tristateAll(v3Global.rootp());
@@ -357,6 +361,10 @@ static void process() {
             // No more AstAlias after linkDotScope
             V3Scope::scopeAll(v3Global.rootp());
             V3LinkDot::linkDotScope(v3Global.rootp());
+            if (v3Global.opt.fourstate()) {
+                V3Fourstate::resolveScopedNetDrivers(v3Global.rootp());
+            }
+            V3AssertCommon::lowerScopedControls(v3Global.rootp());
             // FSM coverage needs scopes, but should otherwise run as early as
             // possible before later lowering rewrites user-visible clocked
             // case structure. This entry point runs two adjacent phases:

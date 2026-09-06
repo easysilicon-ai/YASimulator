@@ -41,7 +41,7 @@ void VlCoroutineHandle::resumeInternal() {
     if (VL_LIKELY(m_coro)) {
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
         if (m_process) {  // If process state is managed with std::process
-            if (m_process->state() == VlProcess::KILLED) {
+            if (m_process->state() == VlProcess::KILLED && !m_resumeKilled) {
                 m_coro.destroy();
             } else if (m_process->state() == VlProcess::SUSPENDED) {
                 m_process->suspendedCoroutine(m_coro.address(), [](void* corop) {
@@ -192,8 +192,7 @@ void VlTriggerScheduler::moveToResumeQueue(const char* eventDescription) {
     if (!m_fired.empty()) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Moving to resume queue processes waiting for %s:\n",
                                 eventDescription);
-                    for (const auto& susp
-                         : m_fired) {
+                    for (const auto& susp : m_fired) {
                         VL_DBG_MSGF("           - ");
                         susp.dump();
                     });
@@ -212,8 +211,7 @@ void VlTriggerScheduler::ready(const char* eventDescription) {
     if (!m_awaiting.empty()) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("         Committing processes waiting for %s:\n", eventDescription);
-            for (const auto& susp
-                 : m_awaiting) {
+            for (const auto& susp : m_awaiting) {
                 VL_DBG_MSGF("           - ");
                 susp.dump();
             });
@@ -265,11 +263,20 @@ void VlTriggerScheduler::dump(const char* eventDescription) const {
 bool VlDynamicTriggerScheduler::evaluate() {
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_anyTriggered = false;
+        m_sampling.clear();
         m_suspended.clear();
         m_evaluated.clear();
         m_triggered.clear();
         m_post.clear();
         return false;
+    }
+    const QData currentTime = VL_TIME_Q();
+    if (!m_samplingTimeValid || m_samplingTime != currentTime) {
+        m_samplingTimeValid = true;
+        m_samplingTime = currentTime;
+        VlCoroutineVec sampling;
+        std::swap(m_sampling, sampling);
+        for (auto& coro : sampling) coro.resumeInternal();
     }
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
@@ -282,8 +289,7 @@ bool VlDynamicTriggerScheduler::evaluate() {
 void VlDynamicTriggerScheduler::doPostUpdates() {
     VL_DEBUG_IF(if (!m_post.empty())
                     VL_DBG_MSGF("         Doing post updates for processes:\n");  //
-                for (const auto& susp
-                     : m_post) {
+                for (const auto& susp : m_post) {
                     VL_DBG_MSGF("           - ");
                     susp.dump();
                 });
@@ -297,8 +303,7 @@ void VlDynamicTriggerScheduler::doPostUpdates() {
 
 void VlDynamicTriggerScheduler::resume() {
     VL_DEBUG_IF(if (!m_triggered.empty()) VL_DBG_MSGF("         Resuming processes:\n");  //
-                for (const auto& susp
-                     : m_triggered) {
+                for (const auto& susp : m_triggered) {
                     VL_DBG_MSGF("           - ");
                     susp.dump();
                 });
@@ -336,6 +341,14 @@ void VlProcess::forkSyncOnKillClear(VlForkSyncState* forkSyncp) {
     if (m_forkSyncOnKillp != forkSyncp) return;
     m_forkSyncOnKillp = nullptr;
     m_forkSyncOnKillDone = false;
+}
+
+void VlProcess::flushDeferredAssertions() {
+    // Disabling a child can destroy its coroutine and detach it, so iterate over a copy.
+    const std::set<VlProcess*> children = m_children;
+    for (VlProcess* const childp : children) {
+        if (childp->deferredAssertionReport() && !childp->completed()) childp->disable();
+    }
 }
 
 void VlProcess::suspendedCoroutine(void* corop, void (*deleterp)(void*)) {

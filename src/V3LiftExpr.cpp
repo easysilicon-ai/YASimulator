@@ -78,6 +78,7 @@
 #include "V3Ast.h"
 #include "V3Error.h"
 #include "V3FileLine.h"
+#include "V3Global.h"
 #include "V3Inst.h"
 #include "V3Stats.h"
 
@@ -96,6 +97,7 @@ class LiftExprVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_lift = false;  // Lift encountered expressions
+    const bool m_fourStateExpressionsOnly;  // Only statements needing four-state sharing
     // Statements lifted out of current node. TODO: Make this an AstNodeStmt* after #6280
     AstNode* m_newStmtps = nullptr;
     // Expressions in some special locations need not, or should not be lifted
@@ -113,6 +115,37 @@ class LiftExprVisitor final : public VNVisitor {
     VDouble0 m_statTemporariesReused;
 
     // METHODS
+    static bool needsFourStateExpressionLift(AstNode* nodep) {
+        return nodep->exists([](AstNode* const itemp) {
+            AstNodeExpr* valuep = nullptr;
+            if (AstOneHot* const funcp = VN_CAST(itemp, OneHot)) {
+                valuep = funcp->lhsp();
+            } else if (AstOneHot0* const funcp = VN_CAST(itemp, OneHot0)) {
+                valuep = funcp->lhsp();
+            } else if (AstCountOnes* const funcp = VN_CAST(itemp, CountOnes)) {
+                valuep = funcp->lhsp();
+            } else if (AstCountBits* const funcp = VN_CAST(itemp, CountBits)) {
+                valuep = funcp->lhsp();
+                if (valuep && valuep->dtypep() && valuep->dtypep()->isFourstate()) {
+                    if (!valuep->isPure()) return true;
+                    for (uint8_t i = 0; i < funcp->controlCount(); ++i) {
+                        if (!funcp->controlp(i)->isPure()) return true;
+                    }
+                }
+                return false;
+            }
+            if (AstNodeBiop* const comparep = VN_CAST(itemp, NodeBiop)) {
+                if (!VN_IS(comparep, EqCase) && !VN_IS(comparep, NeqCase)) return false;
+                const bool fourState
+                    = (comparep->lhsp()->dtypep() && comparep->lhsp()->dtypep()->isFourstate())
+                      || (comparep->rhsp()->dtypep() && comparep->rhsp()->dtypep()->isFourstate());
+                return fourState && (!comparep->lhsp()->isPure() || !comparep->rhsp()->isPure());
+            }
+            return valuep && valuep->dtypep() && valuep->dtypep()->isFourstate()
+                   && !valuep->isPure();
+        });
+    }
+
     AstVar* newVar(const char* baseName, const AstNodeExpr* exprp,
                    const std::string& suffix = "") {
         // Reuse existing temporary if available
@@ -136,15 +169,46 @@ class LiftExprVisitor final : public VNVisitor {
         varp->noReset(true);
         varp->user1(1);  // Mark as lifted temporary so it can be reused
 
+        // Four-state preparation runs before expression lifting.  Preserve explicit X/Z
+        // storage on temporaries created here so the later unknown-lowering pass can transfer
+        // the masks through conditional and short-circuit control flow just like the ordinary
+        // value.  Without these shadows, a lifted conditional containing a four-state function
+        // call would retain the value but conservatively turn its entire result into X.
+        AstVar* unknownp = nullptr;
+        AstVar* zp = nullptr;
+        if (v3Global.opt.fourstate() && exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            unknownp = new AstVar{exprp->fileline(), VVarType::MODULETEMP,
+                                  name + "__VfourstateUnknown", VFlagBitPacked{}, exprp->width()};
+            zp = new AstVar{exprp->fileline(), VVarType::MODULETEMP, name + "__VfourstateZ",
+                            VFlagBitPacked{}, exprp->width()};
+            for (AstVar* const maskp : {unknownp, zp}) {
+                maskp->isInternal(true);
+                maskp->noReset(true);
+            }
+            varp->fourStateUnknownp(unknownp);
+            varp->fourStateZp(zp);
+            varp->addNextHere(unknownp);
+            unknownp->addNextHere(zp);
+        }
+
         if (m_ftaskp) {
             varp->funcLocal(true);
-            m_ftaskp->stmtsp()->addHereThisAsNext(varp);
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            for (AstVar* const maskp : {unknownp, zp}) {
+                if (!maskp) continue;
+                maskp->funcLocal(true);
+                maskp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            }
+            m_ftaskp->stmtsp()->addHereThisAsNext(varp);
         } else {
             m_modp->stmtsp()->addHereThisAsNext(varp);
             // 'automatic' on a variable inside a class actually means 'member'
-            varp->lifetime(VN_IS(m_modp, Class) ? VLifetime::STATIC_EXPLICIT
-                                                : VLifetime::AUTOMATIC_EXPLICIT);
+            const VLifetime lifetime = VN_IS(m_modp, Class) ? VLifetime::STATIC_EXPLICIT
+                                                            : VLifetime::AUTOMATIC_EXPLICIT;
+            varp->lifetime(lifetime);
+            for (AstVar* const maskp : {unknownp, zp}) {
+                if (maskp) maskp->lifetime(lifetime);
+            }
         }
         return varp;
     }
@@ -215,12 +279,68 @@ class LiftExprVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstCaseItem* nodep) override {
-        // Do not lift from the case expressions, there is nowhere to put them
+        // Ordinary lifting cannot move an item expression before the case, as case items are
+        // evaluated lazily in source order.  Four-state lowering may need to use an expression
+        // twice (once for its value and once for its X/Z mask), so keep any prerequisite
+        // statements at the exact item expression by wrapping them in AstExprStmt.
+        if (m_fourStateExpressionsOnly) {
+            for (AstNodeExpr* condp = nodep->condsp(); condp;) {
+                AstNodeExpr* const nextp = VN_AS(condp->nextp(), NodeExpr);
+                if (!condp->isPure() && !VN_IS(condp, ExprStmt) && condp->dtypep()
+                    && condp->dtypep()->isFourstate()) {
+                    VL_RESTORER(m_doNotLiftp);
+                    m_doNotLiftp = condp;
+                    if (AstNode* const stmtsp = lift(condp)) {
+                        FileLine* const flp = condp->fileline();
+                        VNRelinker relinker;
+                        AstNodeExpr* const resultp = condp->unlinkFrBack(&relinker);
+                        relinker.relink(new AstExprStmt{flp, stmtsp, resultp});
+                    }
+                }
+                condp = nextp;
+            }
+        }
         iterateAndNextNull(nodep->stmtsp());
     }
+    void visit(AstSenItem* nodep) override {
+        if (!m_fourStateExpressionsOnly || !nodep->sensp()
+            || !needsFourStateExpressionLift(nodep->sensp())) {
+            iterateChildren(nodep);
+            return;
+        }
+
+        // A sensitivity expression is reevaluated by the scheduler and has no surrounding
+        // statement before which an impure value/index/control can be lifted.  Keep the
+        // prerequisite statements inside the expression so one reevaluation computes the
+        // ordinary result and its X/Z masks from one shared snapshot.
+        if (AstNode* const stmtsp = lift(nodep->sensp())) {
+            FileLine* const flp = nodep->sensp()->fileline();
+            AstNodeExpr* const resultp = nodep->sensp()->unlinkFrBack();
+            nodep->sensp(new AstExprStmt{flp, stmtsp, resultp});
+        }
+    }
     void visit(AstCell* nodep) override {
-        // No need to fix up port connections, V3Tristate called pinReconnectSimple,
-        // so all writes are to simple AstVars, assuming it did it right ...
+        if (!m_fourStateExpressionsOnly) {
+            // No need to fix up ordinary port connections. V3Tristate calls
+            // pinReconnectSimple, so all writes are to simple AstVars.
+            return;
+        }
+        // An input-pin expression has no surrounding statement before which an impure value,
+        // index, or control can be lifted.  Keep the prerequisite statements inside the pin
+        // expression so the ordinary value and the separately connected X/Z masks consume one
+        // shared snapshot.  This is the module-expression analogue of sensitivity and wait
+        // condition lifting above.
+        for (AstPin* pinp = nodep->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            AstNodeExpr* const exprp = VN_CAST(pinp->exprp(), NodeExpr);
+            if (!exprp || !needsFourStateExpressionLift(exprp)) continue;
+            VL_RESTORER(m_doNotLiftp);
+            m_doNotLiftp = exprp;
+            if (AstNode* const stmtsp = lift(exprp)) {
+                FileLine* const flp = exprp->fileline();
+                AstNodeExpr* const resultp = exprp->unlinkFrBack();
+                pinp->exprp(new AstExprStmt{flp, stmtsp, resultp});
+            }
+        }
     }
     void visit(AstAlias* nodep) override {}
     void visit(AstArg* nodep) override {
@@ -231,12 +351,20 @@ class LiftExprVisitor final : public VNVisitor {
     // VISITORS - statements
     void visit(AstNodeStmt* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_fourStateExpressionsOnly && !needsFourStateExpressionLift(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
         VL_RESTORER(m_doNotLiftp);
         m_doNotLiftp = nullptr;
         if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
     }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_fourStateExpressionsOnly && !needsFourStateExpressionLift(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
         VL_RESTORER(m_doNotLiftp);
         // Do not lift the RHS if this is already a simple assignment to a variable
         m_doNotLiftp = VN_IS(nodep->lhsp(), NodeVarRef) ? nodep->rhsp() : nullptr;
@@ -252,6 +380,10 @@ class LiftExprVisitor final : public VNVisitor {
     }
     void visit(AstStmtExpr* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_fourStateExpressionsOnly && !needsFourStateExpressionLift(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
         // Ignore super class constructor calls - can't insert statements before them
         if (VN_IS(nodep->exprp(), New)) return;
         VL_RESTORER(m_doNotLiftp);
@@ -266,10 +398,21 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstCStmtUser* nodep) override {}
     void visit(AstWait* nodep) override {
         if (nodep->user1SetOnce()) return;
-        // Do not lift from the condition expression. V3Timing re-evaluates
-        // the condition on every wakeup, so lifted temporaries would only be
-        // assigned once before the wait and the re-evaluations would observe
-        // stale values (e.g. process::await() would never complete).
+        // V3Timing re-evaluates the condition on every wakeup, so ordinary lifted
+        // temporaries cannot be assigned before the wait -- those re-evaluations would
+        // observe stale values (e.g. process::await() would never complete).  Four-state
+        // expressions are different: their value and X/Z masks must share one evaluation.
+        // Keep the lifted assignments at the condition's expression position so every
+        // re-evaluation refreshes the snapshot exactly once.
+        if (m_fourStateExpressionsOnly && needsFourStateExpressionLift(nodep->condp())) {
+            VL_RESTORER(m_doNotLiftp);
+            m_doNotLiftp = nodep->condp();
+            if (AstNode* const stmtsp = lift(nodep->condp())) {
+                FileLine* const flp = nodep->condp()->fileline();
+                AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
+                nodep->condp(new AstExprStmt{flp, stmtsp, condp});
+            }
+        }
         iterateAndNextNull(nodep->stmtsp());
     }
 
@@ -469,7 +612,8 @@ class LiftExprVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit LiftExprVisitor(AstNetlist* nodep) {
+    LiftExprVisitor(AstNetlist* nodep, bool fourStateExpressionsOnly)
+        : m_fourStateExpressionsOnly{fourStateExpressionsOnly} {
         // Extracting expressions can effect purity
         VIsCached::clearCacheTree();
         iterate(nodep);
@@ -495,6 +639,12 @@ public:
 
 void V3LiftExpr::liftExprAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
-    { LiftExprVisitor{nodep}; }
+    { LiftExprVisitor{nodep, false}; }
     V3Global::dumpCheckGlobalTree("lift_expr", 0, dumpTreeEitherLevel() >= 3);
+}
+
+void V3LiftExpr::liftFourStateExpressions(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { LiftExprVisitor{nodep, true}; }
+    V3Global::dumpCheckGlobalTree("lift_fourstate_expr", 0, dumpTreeEitherLevel() >= 3);
 }

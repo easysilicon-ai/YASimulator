@@ -299,7 +299,8 @@ void splitInitialActives(AstNetlist* netlistp) {
             case InitialRegion::REACTIVE: targetpp = &reactiveRegionp; break;
             }
             if (!*targetpp) {
-                *targetpp = new AstActive{activep->fileline(), activep->name(), activep->sentreep()};
+                *targetpp
+                    = new AstActive{activep->fileline(), activep->name(), activep->sentreep()};
                 scopep->addBlocksp(*targetpp);
             }
             (*targetpp)->addStmtsp(nodep);
@@ -471,8 +472,7 @@ AstCFunc* createStatic(AstNetlist* netlistp, const LogicClasses& logicClasses) {
 }
 
 AstCFunc* createInitialArm(AstNetlist* netlistp, const LogicClasses& logicClasses) {
-    AstCFunc* const funcp
-        = util::makeTopFunction(netlistp, "_eval_initial_arm", /* slow: */ true);
+    AstCFunc* const funcp = util::makeTopFunction(netlistp, "_eval_initial_arm", /* slow: */ true);
     orderSequentially(funcp, logicClasses.m_initialArm);
     util::splitCheck(funcp);
     return funcp;
@@ -767,6 +767,7 @@ void createEval(AstNetlist* netlistp,  //
                 const EvalKit& obsKit,  //
                 const EvalKit& reactKit,  //
                 AstVarScope* processSchedulerp,  // Active process scheduler, if any
+                AstVarScope* observedSchedulerp,  // Deferred assertion Observed scheduler
                 AstVarScope* reactiveSchedulerp,  // Program-block Reactive scheduler, if any
                 AstCFunc* initialReactiveFuncp,  // Program initial blocks, if any
                 AstVarScope* initialReactivePendingp,  // One-shot Reactive startup flag
@@ -948,12 +949,24 @@ void createEval(AstNetlist* netlistp,  //
             return ifp;
         });
 
-    if (!obsKit.empty()) {
+    if (!obsKit.empty() || observedSchedulerp) {
+        AstNodeExpr* obsCondp = nullptr;
+        if (observedSchedulerp) {
+            AstCExpr* const awaitingp = new AstCExpr{flp, AstCExpr::Pure{}};
+            awaitingp->add(new AstVarRef{flp, observedSchedulerp, VAccess::READ});
+            awaitingp->add(".awaiting()");
+            awaitingp->dtypeSetBit();
+            obsCondp = awaitingp;
+        }
+        if (obsKit.m_vscp) {
+            AstNodeExpr* const triggerp = trigKit.newAnySetCall(obsKit.m_vscp);
+            obsCondp = obsCondp ? new AstLogOr{flp, triggerp, obsCondp} : triggerp;
+        }
         // Create the Observed eval loop, which becomes the top level loop.
         topLoop = createEvalLoop(  //
             netlistp, "obs", "Observed", /* slow: */ false, trigKit,
-            // Use trigger
-            obsKit.m_vscp, nullptr,
+            // Run for static Observed triggers or deferred assertion reports.
+            nullptr, obsCondp,
             // Inner loop statements
             topLoop.stmtsp,
             // Prep statements
@@ -961,14 +974,25 @@ void createEval(AstNetlist* netlistp,  //
             // Work statements
             [&]() {
                 AstNodeStmt* workp = nullptr;
+                if (observedSchedulerp) {
+                    AstCStmt* const resumep = new AstCStmt{flp};
+                    resumep->add(new AstVarRef{flp, observedSchedulerp, VAccess::READWRITE});
+                    resumep->add(".resume();");
+                    workp = resumep;
+                }
                 // Latch the Observed trigger flags under the Reactive trigger flags
-                if (!reactKit.empty()) {
-                    workp = trigKit.newOrIntoCall(reactKit.m_vscp, obsKit.m_vscp);
+                if (!reactKit.empty() && obsKit.m_vscp) {
+                    workp = AstNode::addNext(
+                        workp, trigKit.newOrIntoCall(reactKit.m_vscp, obsKit.m_vscp));
                 }
                 // Invoke the 'obs' function
-                workp = AstNode::addNext(workp, util::callVoidFunc(obsKit.m_funcp));
+                if (obsKit.m_funcp) {
+                    workp = AstNode::addNext(workp, util::callVoidFunc(obsKit.m_funcp));
+                }
                 // Clear the 'obs' triggers
-                workp = AstNode::addNext(workp, trigKit.newClearCall(obsKit.m_vscp));
+                if (obsKit.m_vscp) {
+                    workp = AstNode::addNext(workp, trigKit.newClearCall(obsKit.m_vscp));
+                }
                 //
                 return workp;
             }());
@@ -1340,9 +1364,11 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 14: Bolt it all together to create the '_eval' function
     createEval(netlistp, icoLoopp, trigKit, actKit, nbaKit, obsKit, reactKit,
-               netlistp->processSchedulerp(), netlistp->reactiveSchedulerp(), initialReactivep,
-               initialReactivePendingp, postponedFuncp, timingKit);
+               netlistp->processSchedulerp(), netlistp->observedSchedulerp(),
+               netlistp->reactiveSchedulerp(), initialReactivep, initialReactivePendingp,
+               postponedFuncp, timingKit);
     netlistp->processSchedulerp(nullptr);  // References are now embedded in generated eval logic
+    netlistp->observedSchedulerp(nullptr);  // References are now embedded in generated eval logic
     netlistp->reactiveSchedulerp(nullptr);  // References are now embedded in generated eval logic
 
     // Step 15: Add neccessary evaluation before awaits

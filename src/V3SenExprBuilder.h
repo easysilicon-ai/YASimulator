@@ -246,10 +246,63 @@ private:
             = [this, flp, senp]() { return new AstVarRef{flp, getPrev(senp), VAccess::READ}; };
         const auto lsb = [=](AstNodeExpr* opp) { return new AstSel{flp, opp, 0, 1}; };
 
+        // Four-state expression handlers
+        AstFourstateExpr* const fourstateExpr = VN_CAST(senp, FourstateExpr);
+        auto currValp = [this, fourstateExpr]() { return getCurr(fourstateExpr->valuep()); };
+        auto currXZp = [this, fourstateExpr]() { return getCurr(fourstateExpr->xzp()); };
+        auto prevValp = [this, fourstateExpr, flp]() {
+            return new AstVarRef{flp, getPrev(fourstateExpr->valuep()), VAccess::READ};
+        };
+        auto prevXZp = [this, fourstateExpr, flp]() {
+            return new AstVarRef{flp, getPrev(fourstateExpr->xzp()), VAccess::READ};
+        };
+
+        // Compatibility for four-state signatures created before V3Fourstate lowering.
+        if (senItemp->fourStateEdge() && senItemp->edgeType().anEdge()) {
+            UASSERT_OBJ(senp->width() >= 2, senItemp,
+                        "Four-state sensitivity signature is missing state bits");
+            const auto currBit = [&](int bit) { return new AstSel{flp, currp(), bit, 1}; };
+            const auto prevBit = [&](int bit) { return new AstSel{flp, prevp(), bit, 1}; };
+            const auto posedgep = [&]() -> AstNodeExpr* {
+                // IEEE edge table: 0->{X,Z,1}, and {X,Z}->1.
+                return new AstOr{
+                    flp,
+                    new AstAnd{flp, prevBit(0), new AstNot{flp, currBit(0)}},
+                    new AstAnd{flp, new AstNot{flp, prevBit(1)}, currBit(1)}};
+            };
+            const auto negedgep = [&]() -> AstNodeExpr* {
+                // IEEE edge table: 1->{X,Z,0}, and {X,Z}->0.
+                return new AstOr{
+                    flp,
+                    new AstAnd{flp, prevBit(1), new AstNot{flp, currBit(1)}},
+                    new AstAnd{flp, new AstNot{flp, prevBit(0)}, currBit(0)}};
+            };
+            AstNodeExpr* edgep = nullptr;
+            switch (senItemp->edgeType()) {
+            case VEdgeType::ET_POSEDGE: edgep = posedgep(); break;
+            case VEdgeType::ET_NEGEDGE: edgep = negedgep(); break;
+            case VEdgeType::ET_BOTHEDGE:
+                edgep = new AstOr{flp, posedgep(), negedgep()};
+                break;
+            default: VL_UNREACHABLE;
+            }
+            return {wrapExprWithNullCheck(flp, edgep, baseClassRefp), false};
+        }
+
         // All event signals should be 1-bit at this point
         switch (senItemp->edgeType()) {
         case VEdgeType::ET_CHANGED:
         case VEdgeType::ET_HYBRID:  //
+            if (fourstateExpr) {
+                UASSERT_OBJ(!VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType), fourstateExpr,
+                            "Unpacked arrays containing a four-state type are not supported");
+                return {wrapExprWithNullCheck(
+                            flp,
+                            lsb(new AstOr{flp, new AstXor{flp, prevValp(), currValp()},
+                                          new AstXor{flp, prevXZp(), currXZp()}}),
+                            baseClassRefp),
+                        true};
+            }
             if (VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType)) {
                 // operand order reversed to avoid calling neq() method on non-VlUnpacked type, see
                 // issue #5125
@@ -261,15 +314,46 @@ private:
             return {wrapExprWithNullCheck(flp, new AstNeq{flp, currp(), prevp()}, baseClassRefp),
                     true};
         case VEdgeType::ET_BOTHEDGE:  //
+            if (fourstateExpr) {
+                return {wrapExprWithNullCheck(
+                            flp,
+                            lsb(new AstOr{flp, new AstXor{flp, currXZp(), prevXZp()},
+                                          new AstAnd{flp, new AstNot{flp, prevXZp()},
+                                                     new AstXor{flp, currValp(), prevValp()}}}),
+                            baseClassRefp),
+                        false};
+            }
             return {
                 wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), baseClassRefp),
                 false};
         case VEdgeType::ET_POSEDGE:  //
+            if (fourstateExpr) {
+                return {wrapExprWithNullCheck(
+                            flp,
+                            lsb(new AstAnd{
+                                flp,
+                                new AstAnd{flp, new AstOr{flp, currValp(), currXZp()},
+                                           new AstOr{flp, prevXZp(), new AstNot{flp, prevValp()}}},
+                                new AstNot{flp, new AstAnd{flp, prevXZp(), currXZp()}}}),
+                            baseClassRefp),
+                        false};
+            }
             return {wrapExprWithNullCheck(flp,
                                           lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}),
                                           baseClassRefp),
                     false};
         case VEdgeType::ET_NEGEDGE:  //
+            if (fourstateExpr) {
+                return {wrapExprWithNullCheck(
+                            flp,
+                            lsb(new AstAnd{
+                                flp,
+                                new AstAnd{flp, new AstOr{flp, prevValp(), prevXZp()},
+                                           new AstOr{flp, currXZp(), new AstNot{flp, currValp()}}},
+                                new AstNot{flp, new AstAnd{flp, prevXZp(), currXZp()}}}),
+                            baseClassRefp),
+                        false};
+            }
             return {wrapExprWithNullCheck(flp,
                                           lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}),
                                           baseClassRefp),
@@ -304,6 +388,9 @@ private:
             return {new AstLogAnd{flp, notFinishp, firedp}, false};
         }
         case VEdgeType::ET_TRUE:  //
+            if (fourstateExpr) {
+                return {lsb(new AstAnd{flp, currValp(), new AstNot{flp, currXZp()}}), false};
+            }
             return {currp(), false};
         case VEdgeType::ET_INITIAL_NBA:  //
             return {new AstConst{flp, AstConst::BitFalse{}}, true};
@@ -331,25 +418,39 @@ public:
         if (!emulateXEdge) return nullptr;
         FileLine* const flp = senItemp->fileline();
         AstNodeExpr* initialp = nullptr;
-        switch (senItemp->edgeType()) {
-        case VEdgeType::ET_CHANGED:
-        case VEdgeType::ET_HYBRID:
-            initialp = new AstConst{flp, AstConst::BitTrue{}};
-            break;
-        case VEdgeType::ET_BOTHEDGE:
-            initialp = new AstConst{flp, AstConst::BitTrue{}};
-            break;
-        case VEdgeType::ET_POSEDGE:
-            initialp = new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1};
-            break;
-        case VEdgeType::ET_NEGEDGE:
-            initialp = new AstNot{
-                flp, new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1}};
-            break;
-        case VEdgeType::ET_EVENT:
-        case VEdgeType::ET_INITIAL_NBA:
-        case VEdgeType::ET_TRUE: break;
-        default: break;
+        if (senItemp->fourStateEdge() && senItemp->edgeType().anEdge()) {
+            const auto stateBit = [&](int bit) {
+                return new AstSel{flp, senItemp->sensp()->cloneTree(false), bit, 1};
+            };
+            switch (senItemp->edgeType()) {
+            case VEdgeType::ET_POSEDGE: initialp = stateBit(1); break;
+            case VEdgeType::ET_NEGEDGE: initialp = stateBit(0); break;
+            case VEdgeType::ET_BOTHEDGE:
+                initialp = new AstOr{flp, stateBit(1), stateBit(0)};
+                break;
+            default: VL_UNREACHABLE;
+            }
+        } else {
+            switch (senItemp->edgeType()) {
+            case VEdgeType::ET_CHANGED:
+            case VEdgeType::ET_HYBRID:
+                initialp = new AstConst{flp, AstConst::BitTrue{}};
+                break;
+            case VEdgeType::ET_BOTHEDGE:
+                initialp = new AstConst{flp, AstConst::BitTrue{}};
+                break;
+            case VEdgeType::ET_POSEDGE:
+                initialp = new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1};
+                break;
+            case VEdgeType::ET_NEGEDGE:
+                initialp = new AstNot{
+                    flp, new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1}};
+                break;
+            case VEdgeType::ET_EVENT:
+            case VEdgeType::ET_INITIAL_NBA:
+            case VEdgeType::ET_TRUE: break;
+            default: break;
+            }
         }
         if (!initialp) return nullptr;
         if (AstNodeExpr* const condp = senItemp->condp()) {

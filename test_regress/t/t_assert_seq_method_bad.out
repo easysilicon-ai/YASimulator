@@ -1,0 +1,14 @@
+%Error: t/t_assert_seq_method_bad.v:31:20: Sequence endpoint method cannot be applied to an instance with an input or inout local variable formal argument (IEEE 1800-2023 16.8.2)
+                                         : ... note: In instance 't'
+   31 |     if (s_local(a).triggered) $display("BAD");
+      |                    ^~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assert_seq_method_bad.v:34:73: Sequence method 'matched' may not be used in a sampled value function (IEEE 1800-2023 16.13.6)
+                                         : ... note: In instance 't'
+   34 |   a_matched_sampled: assert property (@(posedge clk2) $sampled(s_source.matched));
+      |                                                                         ^~~~~~~
+%Error: t/t_assert_seq_method_bad.v:35:67: Sequence method 'matched' may not be used in a sampled value function (IEEE 1800-2023 16.13.6)
+                                         : ... note: In instance 't'
+   35 |   a_matched_past: assert property (@(posedge clk2) $past(s_source.matched));
+      |                                                                   ^~~~~~~
+%Error: Exiting due to

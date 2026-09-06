@@ -14,7 +14,7 @@ module t (input clk);
   assert property (@(posedge clk) a[->n] |-> b)
     else $error("FAIL");
 
-  // Unsupported: zero count
+  // Error: empty-only overlapping implication antecedent
   assert property (@(posedge clk) a[->0] |-> b)
     else $error("FAIL");
 
@@ -28,7 +28,7 @@ module t (input clk);
   assert property (@(posedge clk) a[=n] |-> b)
     else $error("FAIL");
 
-  // Unsupported: zero count
+  // Error: empty-only overlapping implication antecedent
   assert property (@(posedge clk) a[=0] |-> b)
     else $error("FAIL");
 

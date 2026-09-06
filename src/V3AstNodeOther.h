@@ -118,6 +118,7 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     bool m_underGenerate : 1;  // Under generate (for warning)
     bool m_verilogFunction : 1;  // Declared by user as function (versus internal-made)
     bool m_verilogTask : 1;  // Declared by user as task (versus internal-made)
+    bool m_forkTask : 1;  // Compiler-generated task for an asynchronous fork branch
     bool m_virtual : 1;  // Virtual method in class
     bool m_needProcess : 1;  // Needs access to VlProcess of the caller
     bool m_isCovergroupSample : 1;  // Covergroup sample() method
@@ -150,6 +151,7 @@ protected:
         , m_underGenerate{false}
         , m_verilogFunction{false}
         , m_verilogTask{false}
+        , m_forkTask{false}
         , m_virtual{false}
         , m_needProcess{false}
         , m_isCovergroupSample{false} {
@@ -223,6 +225,8 @@ public:
     void verilogFunction(bool flag) { m_verilogFunction = flag; }
     bool verilogTask() const { return m_verilogTask; }
     void verilogTask(bool flag) { m_verilogTask = flag; }
+    bool forkTask() const { return m_forkTask; }
+    void forkTask(bool flag) { m_forkTask = flag; }
     bool isVirtual() const { return m_virtual; }
     void isVirtual(bool flag) { m_virtual = flag; }
     bool needProcess() const { return m_needProcess; }
@@ -1450,6 +1454,7 @@ class AstNetlist final : public AstNode {
     // @astgen ptr := m_dpiExportTriggerp : Optional[AstVarScope]  // DPI export trigger variable
     // @astgen ptr := m_delaySchedulerp : Optional[AstVar]  // Delay scheduler variable
     // @astgen ptr := m_processSchedulerp : Optional[AstVarScope]  // Active process scheduler
+    // @astgen ptr := m_observedSchedulerp : Optional[AstVarScope]  // Observed scheduler variable
     // @astgen ptr := m_reactiveSchedulerp : Optional[AstVarScope]  // Reactive scheduler variable
     // @astgen ptr := m_nbaEventp : Optional[AstVarScope]  // NBA event variable
     // @astgen ptr := m_nbaEventTriggerp : Optional[AstVarScope]  // NBA event trigger
@@ -1466,6 +1471,45 @@ class AstNetlist final : public AstNode {
     // AstConst itself, as AstConst is a very common node and only a small fraction carry this
     // name.
     std::unordered_map<const AstConst*, string> m_constOrigParamNames;
+
+public:
+    struct AssertionVpiData final {
+        AstVar* const stateVarp;
+        AstScope* const scopep;
+        const std::string scope;
+        const std::string name;
+        const std::string fullname;
+        const std::string filename;
+        const int assertType;
+        const int directive;
+        const uint32_t vpiType;
+        const bool exactAttemptEvents;
+        const bool exactStepEvents;
+        const uint32_t lineno;
+        const uint32_t column;
+
+        AssertionVpiData(AstVar* stateVarp, AstScope* scopep, const std::string& scope,
+                         const std::string& name, const std::string& fullname,
+                         const std::string& filename, int assertType, int directive,
+                         uint32_t vpiType, bool exactAttemptEvents, bool exactStepEvents,
+                         uint32_t lineno, uint32_t column)
+            : stateVarp{stateVarp}
+            , scopep{scopep}
+            , scope{scope}
+            , name{name}
+            , fullname{fullname}
+            , filename{filename}
+            , assertType{assertType}
+            , directive{directive}
+            , vpiType{vpiType}
+            , exactAttemptEvents{exactAttemptEvents}
+            , exactStepEvents{exactStepEvents}
+            , lineno{lineno}
+            , column{column} {}
+    };
+
+private:
+    std::vector<AssertionVpiData> m_assertionVpiData;
 
 public:
     AstNetlist();
@@ -1487,6 +1531,16 @@ public:
     string astConstOrigParamName(const AstConst* nodep) const;
     void astConstOrigParamName(const AstConst* nodep, const string& name);
     void astConstOrigParamNameErase(const AstConst* nodep);
+    void addAssertionVpiData(AstVar* stateVarp, AstScope* scopep, const std::string& scope,
+                             const std::string& name, const std::string& fullname,
+                             const std::string& filename, int assertType, int directive,
+                             uint32_t vpiType, bool exactAttemptEvents, bool exactStepEvents,
+                             uint32_t lineno, uint32_t column) {
+        m_assertionVpiData.emplace_back(stateVarp, scopep, scope, name, fullname, filename,
+                                        assertType, directive, vpiType, exactAttemptEvents,
+                                        exactStepEvents, lineno, column);
+    }
+    const std::vector<AssertionVpiData>& assertionVpiData() const { return m_assertionVpiData; }
     AstPackage* dollarUnitPkgp() const { return m_dollarUnitPkgp; }
     AstPackage* dollarUnitPkgAddp();
     AstCFunc* evalp() const { return m_evalp; }
@@ -1499,6 +1553,8 @@ public:
     void delaySchedulerp(AstVar* const varScopep) { m_delaySchedulerp = varScopep; }
     AstVarScope* processSchedulerp() const { return m_processSchedulerp; }
     void processSchedulerp(AstVarScope* const varScopep) { m_processSchedulerp = varScopep; }
+    AstVarScope* observedSchedulerp() const { return m_observedSchedulerp; }
+    void observedSchedulerp(AstVarScope* const varScopep) { m_observedSchedulerp = varScopep; }
     AstVarScope* reactiveSchedulerp() const { return m_reactiveSchedulerp; }
     void reactiveSchedulerp(AstVarScope* const varScopep) { m_reactiveSchedulerp = varScopep; }
     AstVarScope* nbaEventp() const { return m_nbaEventp; }
@@ -1769,6 +1825,7 @@ class AstSenItem final : public AstNode {
     // @astgen op1 := sensp : Optional[AstNodeExpr] // Sensitivity expression
     // @astgen op2 := condp : Optional[AstNodeExpr] // Sensitivity condition
     VEdgeType m_edgeType;  // Edge type
+    bool m_fourStateEdge = false;  // sensp encodes exact 0/1/X/Z transition state
 public:
     class Combo {};  // for constructor type-overload selection
     class Static {};  // for constructor type-overload selection
@@ -1804,11 +1861,17 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override {
-        return edgeType() == VN_DBG_AS(samep, SenItem)->edgeType();
+        const AstSenItem* const asamep = VN_DBG_AS(samep, SenItem);
+        return edgeType() == asamep->edgeType() && fourStateEdge() == asamep->fourStateEdge();
     }
     VEdgeType edgeType() const { return m_edgeType; }
     void edgeType(VEdgeType type) {
         m_edgeType = type;
+        editCountInc();
+    }
+    bool fourStateEdge() const { return m_fourStateEdge; }
+    void fourStateEdge(bool flag) {
+        m_fourStateEdge = flag;
         editCountInc();
     }
     AstNodeVarRef* varrefp() const { return VN_CAST(sensp(), NodeVarRef); }
@@ -2128,6 +2191,13 @@ class AstVar final : public AstNode {
     // @astgen op4 := attrsp : List[AstNode] // Attributes during early parse
     // @astgen ptr := m_sensIfacep : Optional[AstIface]  // Interface type to which reads from this
     //                                                      var are sensitive
+    // @astgen ptr := m_fourstateComplementp : Optional[AstVar]  // Set in four-state value part -
+    //                                                             points to an xz part
+    // Legacy compatibility metadata retained while external interfaces migrate to A/B.
+    // @astgen ptr := m_fourStateUnknownp : Optional[AstVar]  // Unknown mask for --fourstate
+    // @astgen ptr := m_fourStateZp : Optional[AstVar]  // Z subset of the unknown mask
+    // @astgen ptr := m_tristateEnp : Optional[AstVar]  // Tristate drive-enable retained for
+    //                                                       four-state value reconstruction
 
     string m_name;  // Name of variable
     string m_origName;  // Original name before dot addition
@@ -2137,6 +2207,8 @@ class AstVar final : public AstNode {
     VDirection m_declDirection;  // Declared direction input/output etc
     VLifetime m_lifetime;  // Lifetime
     VRandAttr m_rand;  // Randomizability of this variable (rand, randc, etc)
+    VBasicDTypeKwd
+        m_fourstateOriginalDTypeKwd;  // Original dtype of a four-state var - before splitting
     int m_pinNum = 0;  // For JSON, if non-zero the connection pin number
     bool m_ansi : 1;  // Params or pins declared in the module header, rather than the body
     bool m_declTyped : 1;  // Declared as type (for dedup check)
@@ -2199,9 +2271,14 @@ class AstVar final : public AstNode {
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
     bool m_globalConstrained : 1;  // Global constraint per IEEE 1800-2023 18.5.8
     bool m_isStdRandomizeArg : 1;  // Argument variable created for std::randomize (__Varg*)
+    bool m_fourStateMask : 1;  // Compiler-generated X/Z shadow for --fourstate
+    bool m_svaLocalFormal : 1;  // SVA property/sequence formal declared with 'local'
     bool m_processQueue : 1;  // Process queue variable
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
+    bool m_isFourstateComplement : 1;  // Set in four-state xz part
+    bool m_isTopLevelPort : 1;  // Whether this variable used to be a top level input
     void init() {
+        m_fourstateOriginalDTypeKwd = VBasicDTypeKwd::UNKNOWN;
         m_ansi = false;
         m_declTyped = false;
         m_tristate = false;
@@ -2263,8 +2340,12 @@ class AstVar final : public AstNode {
         m_dfgAllowMultidriveTri = false;
         m_globalConstrained = false;
         m_isStdRandomizeArg = false;
+        m_fourStateMask = false;
+        m_svaLocalFormal = false;
         m_processQueue = false;
         m_mtaskCacheLineAlign = false;
+        m_isFourstateComplement = false;
+        m_isTopLevelPort = false;
     }
 
 public:
@@ -2367,6 +2448,25 @@ public:
     void ansi(bool flag) { m_ansi = flag; }
     void declTyped(bool flag) { m_declTyped = flag; }
     void sensIfacep(AstIface* nodep) { m_sensIfacep = nodep; }
+    void fourstateComplementp(AstVar* const varp) {
+        UASSERT_OBJ(!isFourstateComplement(), this,
+                    "Cannot add fourstate-compliment var as already have one");
+        UASSERT_OBJ(!m_fourstateComplementp, this, "Varp already has a complement");
+        UASSERT_OBJ(!varp->isFourstateComplement(), varp, "It is already a four-state complement");
+        varp->m_isFourstateComplement = true;
+        m_fourstateComplementp = varp;
+    }
+    AstVar* fourstateComplementp() const { return m_fourstateComplementp; }
+    VBasicDTypeKwd fourstateOriginalDTypeKwd() const { return m_fourstateOriginalDTypeKwd; }
+    void fourstateOriginalDTypeKwd(const VBasicDTypeKwd dtypeKwd) {
+        m_fourstateOriginalDTypeKwd = dtypeKwd;
+    }
+    bool isFourstateComplement() const { return m_isFourstateComplement; }
+    bool isTopLevelPort() const { return m_isTopLevelPort; }
+    void setIsTopLevelPort() { m_isTopLevelPort = true; }
+    void fourStateUnknownp(AstVar* nodep) { m_fourStateUnknownp = nodep; }
+    void fourStateZp(AstVar* nodep) { m_fourStateZp = nodep; }
+    void tristateEnp(AstVar* nodep) { m_tristateEnp = nodep; }
     void attrFileDescr(bool flag) { m_fileDescr = flag; }
     void attrScBv(bool flag) { m_attrScBv = flag; }
     void attrScBigUint(bool flag) { m_attrScBigUint = flag; }
@@ -2419,6 +2519,8 @@ public:
     void isHideLocal(bool flag) { m_isHideLocal = flag; }
     bool isHideProtected() const { return m_isHideProtected; }
     void isHideProtected(bool flag) { m_isHideProtected = flag; }
+    bool svaLocalFormal() const { return m_svaLocalFormal; }
+    void svaLocalFormal(bool flag) { m_svaLocalFormal = flag; }
     bool noCReset() const { return m_noCReset; }
     void noCReset(bool flag) { m_noCReset = flag; }
     bool noReset() const { return m_noReset; }
@@ -2459,6 +2561,8 @@ public:
     bool globalConstrained() const { return m_globalConstrained; }
     bool isStdRandomizeArg() const { return m_isStdRandomizeArg; }
     void setStdRandomizeArg() { m_isStdRandomizeArg = true; }
+    bool fourStateMask() const { return m_fourStateMask; }
+    void fourStateMask(bool flag) { m_fourStateMask = flag; }
     // METHODS
     void name(const string& name) override { m_name = name; }
     void tag(const string& text) override { m_tag = text; }
@@ -2544,6 +2648,9 @@ public:
     bool attrFsmResetArc() const { return m_attrFsmResetArc; }
     bool attrFsmArcInclCond() const { return m_attrFsmArcInclCond; }
     AstIface* sensIfacep() const { return m_sensIfacep; }
+    AstVar* fourStateUnknownp() const { return m_fourStateUnknownp; }
+    AstVar* fourStateZp() const { return m_fourStateZp; }
+    AstVar* tristateEnp() const { return m_tristateEnp; }
     VRandAttr rand() const { return m_rand; }
     string verilogKwd() const override;
     void lifetime(const VLifetime& flag) { m_lifetime = flag; }
@@ -2714,26 +2821,68 @@ public:
 };
 class AstProperty final : public AstNodeFTask {
     // A property inside a module
+    // Untyped formals take their types from the actual at each call site. Preserve a linked,
+    // pre-width body outside the normal AST operands so ordinary optimization passes leave the
+    // call-site template untouched.
+    AstNode* m_untypedBodyp = nullptr;
+    bool m_untypedBodyNeedsClone = false;
+
 public:
     AstProperty(FileLine* fl, const string& name, AstNode* stmtp)
         : ASTGEN_SUPER_Property(fl, name, stmtp) {}
+    AstProperty(const AstProperty& other)
+        : AstNodeFTask{other}
+        , m_untypedBodyp{other.m_untypedBodyp}
+        , m_untypedBodyNeedsClone{other.m_untypedBodyp != nullptr} {}
+    ~AstProperty() override {
+        if (m_untypedBodyp && !m_untypedBodyNeedsClone) m_untypedBodyp->deleteTree();
+    }
     ASTGEN_MEMBERS_AstProperty;
+    void cloneRelink() override {
+        if (m_untypedBodyNeedsClone) {
+            m_untypedBodyp = m_untypedBodyp->cloneTreeUsingCurrentCloneMap(false);
+            m_untypedBodyNeedsClone = false;
+        }
+    }
     bool hasDType() const override VL_MT_SAFE { return true; }
     AstNodeFTask* cloneType(const string& name) override {
         return new AstProperty{fileline(), name, nullptr};
     }
     string verilogKwd() const override { return "property"; }
+    AstNode* untypedBodyp() const { return m_untypedBodyp; }
+    void untypedBodyp(AstNode* nodep) {
+        UASSERT_OBJ(!m_untypedBodyp, this, "Untyped property body already captured");
+        m_untypedBodyp = nodep;
+        m_untypedBodyNeedsClone = false;
+    }
 };
 class AstSequence final : public AstNodeFTask {
     // A sequence inside a module
     // TODO when supported might not want to be a NodeFTask
+    // See AstProperty::m_untypedBodyp; sequence untyped formals use the same call-site typing.
+    AstNode* m_untypedBodyp = nullptr;
+    bool m_untypedBodyNeedsClone = false;
     bool m_referenced = false;  // Set by V3LinkResolve when referenced; cleared by
                                 // V3AssertPre after inlining; if still set after
                                 // V3AssertPre, the reference is in an unsupported context
 public:
     AstSequence(FileLine* fl, const string& name, AstNode* stmtp)
         : ASTGEN_SUPER_Sequence(fl, name, stmtp) {}
+    AstSequence(const AstSequence& other)
+        : AstNodeFTask{other}
+        , m_untypedBodyp{other.m_untypedBodyp}
+        , m_untypedBodyNeedsClone{other.m_untypedBodyp != nullptr}
+        , m_referenced{other.m_referenced} {}
+    ~AstSequence() override {
+        if (m_untypedBodyp && !m_untypedBodyNeedsClone) m_untypedBodyp->deleteTree();
+    }
     ASTGEN_MEMBERS_AstSequence;
+    void cloneRelink() override {
+        if (m_untypedBodyNeedsClone) {
+            m_untypedBodyp = m_untypedBodyp->cloneTreeUsingCurrentCloneMap(false);
+            m_untypedBodyNeedsClone = false;
+        }
+    }
     bool hasDType() const override VL_MT_SAFE { return true; }
     AstNodeFTask* cloneType(const string& name) override {
         return new AstSequence{fileline(), name, nullptr};
@@ -2741,6 +2890,12 @@ public:
     string verilogKwd() const override { return "sequence"; }
     bool isReferenced() const { return m_referenced; }
     void isReferenced(bool flag) { m_referenced = flag; }
+    AstNode* untypedBodyp() const { return m_untypedBodyp; }
+    void untypedBodyp(AstNode* nodep) {
+        UASSERT_OBJ(!m_untypedBodyp, this, "Untyped sequence body already captured");
+        m_untypedBodyp = nodep;
+        m_untypedBodyNeedsClone = false;
+    }
 };
 class AstTask final : public AstNodeFTask {
     // A task inside a module
@@ -3097,6 +3252,7 @@ class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     const VAlwaysKwd m_keyword;
     bool m_timingInitialArm = false;  // Starts only to arm its implicit event control at time 0
+    bool m_assertionItem = false;  // Synthesized wrapper for a module assertion item
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep, AstNode* stmtsp = nullptr)
@@ -3110,11 +3266,15 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override {
-        return timingInitialArm() == VN_DBG_AS(samep, Always)->timingInitialArm();
+        const AstAlways* const sp = VN_DBG_AS(samep, Always);
+        return timingInitialArm() == sp->timingInitialArm()
+               && assertionItem() == sp->assertionItem();
     }
     VAlwaysKwd keyword() const { return m_keyword; }
     bool timingInitialArm() const { return m_timingInitialArm; }
     void timingInitialArm(bool flag) { m_timingInitialArm = flag; }
+    bool assertionItem() const { return m_assertionItem; }
+    void assertionItem(bool flag) { m_assertionItem = flag; }
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
     // Like always but Observed scheduling region

@@ -1060,9 +1060,11 @@ void V3Options::notify() VL_MT_DISABLED {
 
     if (fourstate()) {
         cmdfl->v3warn(FUTURE, "--fourstate is not supported as is under development");
-        if (hierarchical()) {
-            cmdfl->v3warn(E_UNSUPPORTED,
-                          "--fourstate is not supported with hierarchical Verilation");
+        if (systemC()) { cmdfl->v3error("Unsupported: --fourstate with SystemC output"); }
+        if (savable()) { cmdfl->v3error("Unsupported: --fourstate with --savable"); }
+        if (traceEnabledSaif()) { cmdfl->v3error("Unsupported: --fourstate with --trace-saif"); }
+        if (coverageToggle() || coverageExpr() || coverageFsm()) {
+            cmdfl->v3error("Unsupported: --fourstate with toggle, expression, or FSM coverage");
         }
     }
 

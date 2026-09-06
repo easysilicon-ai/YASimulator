@@ -15,7 +15,8 @@ test.scenarios('dist')
 Tabs_Exempt_Re = r'(\.out$)|(/fstcpp)|(Makefile)|(\.mk$)|(\.mk\.in$)|test_regress/t/t_preproc\.v|install-sh'
 
 Unicode_Exempt_Re = (r'(Changes$|CONTRIBUTORS$|LICENSES?|contributors.rst$|spelling.txt$'
-                     r'|ci-rtlmeter-report.py|uvm_implement_plan.md$)')
+                     r'|ci-rtlmeter-report.py|uvm_implement_plan.md$'
+                     r'|Verilator_Fourstate_Agent_Execution_Plan.md$)')
 
 
 def get_source_files():

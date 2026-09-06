@@ -1,0 +1,22 @@
+{
+  "spdx_copyright": "SPDX-FileCopyrightText: 2026-2026 Wilson Snyder",
+  "spdx_license": "SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0",
+  "schema_version": 1,
+  "benchmarks": [
+    {
+      "id": "P11_SCALAR_B1",
+      "argv": ["test_regress/t/t_sva_fourstate_perf.py", "--vlt", "--quiet"],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "P11_SCALAR_B2",
+      "argv": ["test_regress/t/t_sva_fourstate_perf_fourstate.py", "--vlt", "--quiet"],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "P11_SCALAR_B3",
+      "argv": ["test_regress/t/t_sva_fourstate_perf_xz.py", "--vlt", "--quiet"],
+      "timeout_seconds": 300
+    }
+  ]
+}

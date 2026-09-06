@@ -1,0 +1,8 @@
+%Error: t/t_assert_ctl_hierarchical_bad.v:13:26: Assertion-control target array index must be constant (IEEE 1800-2023 20.12)
+   13 |     $assertoff(0, targets[index]);
+      |                          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assert_ctl_hierarchical_bad.v:14:25: Assertion-control target must be a hierarchical identifier (IEEE 1800-2023 20.12)
+   14 |     $assertoff(0, index + 1);
+      |                         ^
+%Error: Exiting due to

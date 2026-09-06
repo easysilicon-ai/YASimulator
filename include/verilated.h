@@ -109,6 +109,7 @@ class VerilatedVarNameMap;
 class VerilatedVcd;
 class VerilatedVcdC;
 class VerilatedVcdSc;
+class VlProcess;
 
 //=========================================================================
 // Basic types
@@ -164,8 +165,11 @@ enum VerilatedVarFlags : uint32_t {
 // replaces per-variable varInsert() calls, which compiles faster at scale.
 struct VlVarTableEntry final {
     static constexpr int kMaxDims = 3;  // Max packed+unpacked dims a table row holds
+    static constexpr size_t kNoOffset = ~static_cast<size_t>(0);
     const char* namep;  // VPI-facing (protected) variable name, string literal
     size_t byteOffset;  // offsetof of storage member from module instance base
+    size_t fourStateUnknownByteOffset;  // Hidden X-or-Z mask, or kNoOffset
+    size_t fourStateZByteOffset;  // Hidden Z mask, or kNoOffset
     VerilatedVarType vltype;
     uint32_t vlflags;  // Direction + flags (VLVD_*/VLVF_*)
     uint8_t udims;  // udims + pdims <= kMaxDims
@@ -198,12 +202,204 @@ enum class VerilatedAssertDirectiveType : uint8_t {
 enum class VerilatedAssertCtlQuery : uint8_t {
     ASSERT_CTL_ON,
     ASSERT_CTL_KILL,
+    ASSERT_CTL_RESET,
     ASSERT_CTL_PASS_ON_VACUOUS,
     ASSERT_CTL_PASS_ON_NONVACUOUS,
     ASSERT_CTL_FAIL_ON,
 };
 using VerilatedAssertType_t = std::underlying_type<VerilatedAssertType>::type;
 using VerilatedAssertDirectiveType_t = std::underlying_type<VerilatedAssertDirectiveType>::type;
+
+/// Runtime outcomes counted for one SystemVerilog assertion directive.
+enum class VlAssertionEvent : uint8_t {
+    ATTEMPT,
+    SUCCESS,
+    FAILURE,
+    VACUOUS_SUCCESS,
+    DISABLE,
+    KILL,
+};
+
+/// Assertion-control events delivered to an external assertion callback.
+enum class VlAssertionCallbackReason : uint8_t {
+    START,
+    SUCCESS,
+    FAILURE,
+    STEP_SUCCESS,
+    STEP_FAILURE,
+    VACUOUS_SUCCESS,
+    DISABLED_EVALUATION,
+    RESET,
+    LOCK,
+    UNLOCK,
+    DISABLE,
+    ENABLE,
+    KILL,
+    ENABLE_PASS_ACTION,
+    DISABLE_PASS_ACTION,
+    ENABLE_FAIL_ACTION,
+    DISABLE_FAIL_ACTION,
+    ENABLE_NONVACUOUS_ACTION,
+    DISABLE_VACUOUS_ACTION,
+};
+
+/// One assertion evaluation transition reported by an Assertion VPI step callback.
+struct VlAssertionStep final {
+    int32_t m_stateFrom = 0;
+    int32_t m_stateTo = 0;
+
+    VlAssertionStep() = default;
+    VlAssertionStep(int32_t stateFrom, int32_t stateTo)
+        : m_stateFrom{stateFrom}
+        , m_stateTo{stateTo} {}
+    int32_t stateFrom() const { return m_stateFrom; }
+    int32_t stateTo() const { return m_stateTo; }
+};
+
+/// Identity and source-clock start time for one assertion evaluation attempt.
+class VlAssertionAttempt final {
+    friend class VlAssertionState;
+    friend class VerilatedContext;
+
+    QData m_startTime = 0;
+
+    explicit VlAssertionAttempt(QData startTime)
+        : m_startTime{startTime} {}
+
+public:
+    VlAssertionAttempt() = default;
+    QData startTime() const { return m_startTime; }
+};
+
+/// Boolean connective used by one process-backed binary property attempt.
+enum class VlAssertionBinaryKind : uint8_t { IMPLIES, IFF, AND, OR };
+
+/// Persistent outcomes for one process-backed binary property evaluation.
+class VlAssertionBinaryAttempt final {
+    friend class VerilatedContext;
+
+    VlAssertionBinaryKind m_kind;
+    uint8_t m_left = 0;  // Zero pending, one pass, two fail
+    uint8_t m_right = 0;  // Zero pending, one pass, two fail
+    std::shared_ptr<VlAssertionBinaryAttempt> m_leftChildp;
+    std::shared_ptr<VlAssertionBinaryAttempt> m_rightChildp;
+    std::vector<VlAssertionBinaryAttempt*> m_nodes;
+    VlAssertionAttempt m_attempt;
+    VlAssertionBinaryAttempt* m_parentp = nullptr;
+    bool m_exactAttempt = false;
+    bool m_parentLeft = false;
+    bool m_leftEosPass;
+    bool m_rightEosPass;
+    bool m_invert;
+    uint8_t m_result = 0;  // Zero pending, one pass, two fail
+
+public:
+    VlAssertionBinaryAttempt(VlAssertionBinaryKind kind, bool leftEosPass, bool rightEosPass,
+                             bool invert = false)
+        : m_kind{kind}
+        , m_leftEosPass{leftEosPass}
+        , m_rightEosPass{rightEosPass}
+        , m_invert{invert} {}
+};
+using VlAssertionBinaryAttemptRef = std::shared_ptr<VlAssertionBinaryAttempt>;
+
+/// End-of-simulation action multiplicity for process-backed binary property attempts.
+struct VlAssertionBinaryCounts final {
+    QData m_pass = 0;
+    QData m_fail = 0;
+};
+
+/// Runtime-independent callback target used by Assertion VPI.
+class VlAssertionCallback VL_NOT_FINAL {
+public:
+    virtual ~VlAssertionCallback() = default;
+    virtual void invoke(VlAssertionCallbackReason reason, const VlAssertionAttempt* attemptp,
+                        const VlAssertionStep* stepp) = 0;
+};
+
+/// Per-instance runtime state for one SystemVerilog assertion directive.
+///
+/// Generated models use this object internally.  The first query lazily attaches the state to
+/// its simulation context, keeping the common query path lock-free while allowing context-wide
+/// and hierarchy-selective assertion controls to share one state model.
+class VlAssertionState final {
+    friend class VerilatedContext;
+
+    static constexpr uint32_t FLAG_ON = 1U << 0;
+    static constexpr uint32_t FLAG_LOCK = 1U << 1;
+    static constexpr uint32_t FLAG_PASS_VACUOUS = 1U << 2;
+    static constexpr uint32_t FLAG_PASS_NONVACUOUS = 1U << 3;
+    static constexpr uint32_t FLAG_FAIL = 1U << 4;
+
+    std::atomic<VerilatedContext*> m_contextp{nullptr};
+    std::atomic<uint32_t> m_flags{0};
+    std::atomic<uint32_t> m_kill{0};
+    std::atomic<uint32_t> m_reset{0};
+    std::atomic<uint64_t> m_attemptCount{0};
+    std::atomic<uint64_t> m_successCount{0};
+    std::atomic<uint64_t> m_failureCount{0};
+    std::atomic<uint64_t> m_vacuousSuccessCount{0};
+    std::atomic<uint64_t> m_disableCount{0};
+    std::atomic<uint64_t> m_killCount{0};
+    VerilatedAssertType_t m_type = 0;
+    VerilatedAssertDirectiveType_t m_directive = 0;
+    const char* m_namep = "";
+    const char* m_fullnamep = "";
+    const char* m_filenamep = "";
+    uint32_t m_vpiType = 0;
+    uint32_t m_lineno = 0;
+    uint32_t m_column = 0;
+    const VerilatedScope* m_scopep = nullptr;
+    bool m_exactAttemptEvents = false;
+    bool m_exactStepEvents = false;
+
+public:
+    VlAssertionState() = default;
+    /// Construct independent control state when an enclosing SV object is cloned.
+    VlAssertionState(const VlAssertionState&) {}
+    ~VlAssertionState();
+    VlAssertionState& operator=(const VlAssertionState&) = delete;
+
+    /// Static Assertion VPI metadata. Internal use by the VPI runtime.
+    const char* name() const { return m_namep; }
+    const char* fullname() const { return m_fullnamep; }
+    const char* filename() const { return m_filenamep; }
+    uint32_t vpiObjType() const { return m_vpiType; }
+    uint32_t lineno() const { return m_lineno; }
+    uint32_t column() const { return m_column; }
+    const VerilatedScope* scopep() const { return m_scopep; }
+
+    /// Record one assertion evaluation event. Internal use by generated models.
+    void assertEvent(VlAssertionEvent event) VL_MT_SAFE;
+    /// Begin one exactly represented assertion attempt and return its identity.
+    VlAssertionAttempt assertAttempt() VL_MT_SAFE;
+    /// Complete one exactly represented assertion attempt.
+    void assertOutcome(VlAssertionEvent event, const VlAssertionAttempt& attempt) VL_MT_SAFE;
+    /// Report one clock-step transition for an exactly represented assertion attempt.
+    void assertStep(bool success, const VlAssertionAttempt& attempt, int32_t stateFrom,
+                    int32_t stateTo) VL_MT_SAFE;
+    /// Record an evaluation canceled by disable iff at the current assertion clock.
+    void assertDisabled() VL_MT_SAFE;
+    /// Reset assertion evaluation state without changing enable/action controls.
+    void assertReset(VerilatedContext* contextp) VL_MT_SAFE;
+    /// Kill one exactly represented attempt selected by its start time.
+    bool assertAttemptKill(VerilatedContext* contextp, QData startTime) VL_MT_SAFE;
+    /// Return the number of recorded events of one kind. Internal use by Assertion VPI.
+    uint64_t assertEventCount(VlAssertionEvent event) const VL_MT_SAFE;
+    /// Reset all assertion event counters. Internal use by Assertion VPI.
+    void assertEventReset() VL_MT_SAFE;
+    /// Return whether this assertion backend can deliver the requested callback exactly.
+    bool assertionCallbackSupported(VlAssertionCallbackReason reason) const VL_MT_SAFE;
+
+    /// Return one assertion-control field.  Internal use by generated models.
+    uint32_t assertCtlGet(VerilatedContext* contextp, VerilatedAssertCtlQuery query,
+                          VerilatedAssertType_t type,
+                          VerilatedAssertDirectiveType_t directive) VL_MT_SAFE;
+    /// Apply a selective assertion-control operation.  Internal use by generated models.
+    void assertCtl(VerilatedContext* contextp, uint32_t controlType, VerilatedAssertType_t types,
+                   VerilatedAssertDirectiveType_t directives, VerilatedAssertType_t type,
+                   VerilatedAssertDirectiveType_t directive) VL_MT_SAFE;
+};
 
 // Type trait: whether T is a user-defined custom struct
 template <typename>
@@ -370,6 +566,7 @@ public:
 
 class VerilatedContext VL_NOT_FINAL {
     friend class VerilatedContextImp;
+    friend class VlAssertionState;
 
 private:
     // MEMBERS
@@ -386,6 +583,14 @@ private:
     // Build the assertion-control bit mask for the given assertion x directive types.
     static uint32_t assertOnMask(VerilatedAssertType_t types,
                                  VerilatedAssertDirectiveType_t directives) VL_PURE;
+    static bool assertionStateMatches(const VlAssertionState* statep, VerilatedAssertType_t types,
+                                      VerilatedAssertDirectiveType_t directives) VL_PURE;
+    enum class AssertionStateApplyResult : uint8_t { IGNORED, APPLIED, KILLED };
+    static AssertionStateApplyResult assertionStateApply(VlAssertionState* statep,
+                                                         uint32_t controlType) VL_MT_SAFE;
+    void assertionCallbackNotify(VlAssertionState* statep, VlAssertionCallbackReason reason,
+                                 const VlAssertionAttempt* attemptp = nullptr,
+                                 const VlAssertionStep* stepp = nullptr) VL_MT_SAFE;
     static constexpr size_t ASSERT_CONTROL_SLOT_COUNT = ASSERT_ON_WIDTH - 1;
     // No termination request has stamped m_finishPendingTime yet
     static constexpr uint64_t TIME_UNSET = ~0ULL;
@@ -542,10 +747,65 @@ public:
     /// Apply assertion control for given control, assertion, and directive types
     void assertCtl(uint32_t controlType, VerilatedAssertType_t types,
                    VerilatedAssertDirectiveType_t directives) VL_MT_SAFE;
-    /// Get assertion-control runtime state. Boolean queries return 0/1, Kill returns
-    /// the generation count.
+    /// Get assertion-control runtime state. Boolean queries return 0/1; Kill and Reset
+    /// return generation counts.
     uint32_t assertCtlGet(VerilatedAssertCtlQuery query, VerilatedAssertType_t type,
                           VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE;
+    /// Register/unregister a process-backed concurrent assertion attempt. Internal use only.
+    void assertProcessRegister(VerilatedAssertType_t type,
+                               VerilatedAssertDirectiveType_t directive, VlAssertionState* statep,
+                               const VlAssertionAttempt* attemptp,
+                               const std::shared_ptr<VlProcess>& processp) VL_MT_SAFE;
+    /// Attach one binary property record to the current process-backed assertion attempt.
+    VlAssertionBinaryAttemptRef assertionBinaryStart(VlAssertionState* statep,
+                                                     const std::shared_ptr<VlProcess>& processp,
+                                                     VlAssertionBinaryKind kind, bool leftEosPass,
+                                                     bool rightEosPass) VL_MT_SAFE;
+    /// Attach a nested binary property node to one operand of its parent attempt.
+    uint32_t assertionBinaryChild(const VlAssertionBinaryAttemptRef& rootp, uint32_t parent,
+                                  bool left, VlAssertionBinaryKind kind, bool leftEosPass,
+                                  bool rightEosPass, bool invert) VL_MT_SAFE;
+    /// Publish one operand outcome; return zero while pending, one for pass, or two for fail.
+    uint32_t assertionBinaryOutcome(const VlAssertionBinaryAttemptRef& rootp, uint32_t node,
+                                    bool left, bool pass) VL_MT_SAFE;
+    /// Resolve and retire all binary property records still pending for an assertion instance.
+    VlAssertionBinaryCounts assertionBinaryFinalize(VlAssertionState* statep) VL_MT_SAFE;
+    /// Return the number of live process-backed attempts for one assertion instance.
+    uint32_t assertProcessCount(const VlAssertionState* statep) const VL_MT_SAFE;
+    /// Cancel all live process-backed attempts for one assertion instance.
+    void assertProcessKill(const VlAssertionState* statep) VL_MT_SAFE;
+    /// Cancel one process-backed assertion attempt, selected by its start time.
+    bool assertProcessKill(const VlAssertionState* statep, QData startTime) VL_MT_SAFE;
+    void assertProcessUnregister(VlProcess* processp) VL_MT_SAFE;
+    /// Register/unregister and control per-instance assertion state. Internal use only.
+    void assertionStateRegister(VlAssertionState* statep, VerilatedAssertType_t type,
+                                VerilatedAssertDirectiveType_t directive) VL_MT_SAFE;
+    void assertionVpiRegister(VlAssertionState* statep, const VerilatedScope* scopep,
+                              VerilatedAssertType_t type, VerilatedAssertDirectiveType_t directive,
+                              uint32_t vpiTypeArg, bool exactAttemptEvents, bool exactStepEvents,
+                              const char* namep, const char* fullnamep, const char* filenamep,
+                              uint32_t lineno, uint32_t column) VL_MT_SAFE;
+    std::vector<VlAssertionState*> assertionStatesSnapshot() const VL_MT_SAFE;
+    void assertionStateUnregister(VlAssertionState* statep) VL_MT_SAFE;
+    void assertionStateCtl(VlAssertionState* statep, uint32_t controlType,
+                           VerilatedAssertType_t types, VerilatedAssertDirectiveType_t directives,
+                           VerilatedAssertType_t type,
+                           VerilatedAssertDirectiveType_t directive) VL_MT_SAFE;
+    void assertionStateReset(VlAssertionState* statep) VL_MT_SAFE;
+    bool assertionAttemptKill(VlAssertionState* statep, QData startTime) VL_MT_SAFE;
+    /// Enable or disable clock-step callbacks for one anticipated assertion attempt.
+    bool assertionStepCtl(VlAssertionState* statep, QData startTime, bool enable) VL_MT_SAFE;
+    /// Record that an exact assertion attempt has started or completed.
+    void assertionAttemptStart(VlAssertionState* statep, QData startTime) VL_MT_SAFE;
+    void assertionAttemptComplete(VlAssertionState* statep, QData startTime) VL_MT_SAFE;
+    /// Report one transition if stepping was enabled before this attempt started.
+    void assertionStep(VlAssertionState* statep, const VlAssertionAttempt& attempt, bool success,
+                       int32_t stateFrom, int32_t stateTo) VL_MT_SAFE;
+    /// Register/remove one external callback for an assertion-control event.
+    uint64_t
+    assertionCallbackRegister(VlAssertionState* statep, VlAssertionCallbackReason reason,
+                              const std::shared_ptr<VlAssertionCallback>& callbackp) VL_MT_SAFE;
+    bool assertionCallbackUnregister(uint64_t id) VL_MT_SAFE;
     /// Return if calculating of unused signals (for traces)
     bool calcUnusedSigs() const VL_MT_SAFE { return m_s.m_calcUnusedSigs; }
     /// Enable calculation of unused signals (for traces)
@@ -841,7 +1101,8 @@ public:  // But internals only - called from verilated modules, VerilatedSyms
                                  ...) VL_MT_UNSAFE;
     VerilatedVar* forceableVarInsert(const char* namep, void* datap, bool isParam,
                                      VerilatedVarType vltype, int vlflags,
-                                     void* forceReadSignalData, const char* forceReadSignalName,
+                                     void* forceReadSignalData, void* forceReadUnknownData,
+                                     void* forceReadZData, const char* forceReadSignalName,
                                      std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals,
                                      int udims, int pdims...) VL_MT_UNSAFE;
     void varsInsertFromTable(const VlVarTableEntry* entp, size_t n, void* basep) VL_MT_UNSAFE;

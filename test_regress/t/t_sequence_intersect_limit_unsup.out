@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_sequence_intersect_limit_unsup.v:13:5: Unsupported: intersect endpoint expansion exceeds --assert-unroll-limit
+                                                             : ... note: In instance 't'
+   13 |     @(posedge clk)
+      |     ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sequence_intersect_limit_unsup.v:32:5: Unsupported: intersect endpoint expansion exceeds --assert-unroll-limit
+                                                             : ... note: In instance 't'
+   32 |     @(posedge clk)
+      |     ^
+%Error: Exiting due to

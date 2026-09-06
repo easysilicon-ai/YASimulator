@@ -93,6 +93,7 @@ class V3EmitMkJsonEmitter final {
             .putList("cflags", v3Global.opt.cFlags())
             .putList("ldflags", v3Global.opt.ldLibs())
             .put("system_c", v3Global.opt.systemC())
+            .put("assertion_runtime", v3Global.usesAssertionState())
             .put("coverage", v3Global.opt.coverage())
             .put("use_timing", v3Global.usesTiming())
             .put("threads", v3Global.opt.threads())

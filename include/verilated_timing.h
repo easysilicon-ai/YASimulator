@@ -107,6 +107,7 @@ class VlCoroutineHandle final {
     std::coroutine_handle<> m_coro;  // The wrapped coroutine handle
     VlProcessRef m_process;  // Data of the suspended process, null if not needed
     VlFileLineDebug m_fileline;
+    bool m_resumeKilled = false;  // The assertion outcome committed before this region handoff
 
 public:
     // CONSTRUCTORS
@@ -119,10 +120,12 @@ public:
         if (m_process && m_process->state() != VlProcess::SUSPENDED)
             m_process->state(VlProcess::WAITING);
     }
-    VlCoroutineHandle(std::coroutine_handle<> coro, VlProcessRef process, VlFileLineDebug fileline)
+    VlCoroutineHandle(std::coroutine_handle<> coro, VlProcessRef process, VlFileLineDebug fileline,
+                      bool resumeKilled = false)
         : m_coro{coro}
         , m_process{process}
-        , m_fileline{fileline} {
+        , m_fileline{fileline}
+        , m_resumeKilled{resumeKilled} {
         if (m_process && m_process->state() != VlProcess::SUSPENDED)
             m_process->state(VlProcess::WAITING);
     }
@@ -132,7 +135,8 @@ public:
     VlCoroutineHandle(VlCoroutineHandle&& moved)
         : m_coro{std::exchange(moved.m_coro, nullptr)}
         , m_process{std::exchange(moved.m_process, nullptr)}
-        , m_fileline{moved.m_fileline} {}
+        , m_fileline{moved.m_fileline}
+        , m_resumeKilled{moved.m_resumeKilled} {}
     // Destroy if the handle isn't null
     ~VlCoroutineHandle() {
         // Usually these coroutines should get resumed; we only need to clean up if we destroy a
@@ -150,6 +154,7 @@ public:
         m_coro = std::exchange(moved.m_coro, nullptr);
         m_process = std::exchange(moved.m_process, nullptr);
         m_fileline = moved.m_fileline;
+        m_resumeKilled = moved.m_resumeKilled;
         return *this;
     }
     // Resume the coroutine if the handle isn't null and the process isn't killed
@@ -175,12 +180,30 @@ class VlProcessScheduler final {
     bool m_resuming = false;
 
 public:
+    struct Awaitable final {
+        VlProcessScheduler& m_scheduler;
+        VlProcessRef m_process;
+        VlFileLineDebug m_fileline;
+        bool m_committed;
+        bool await_ready() const { return false; }
+        void await_suspend(std::coroutine_handle<> coro) {
+            m_scheduler.schedule(VlCoroutineHandle{coro, m_process, m_fileline, m_committed});
+        }
+        void await_resume() const {}
+    };
+
     VlProcessScheduler() = default;
     ~VlProcessScheduler();
     void schedule(VlCoroutineHandle&& coroutine);
     void retain(const VlProcessRef& processp);
     void release(VlProcess* processp);
     void resume();
+    Awaitable defer(VlProcessRef process, const char* filename, int lineno) {
+        return Awaitable{*this, process, VlFileLineDebug{filename, lineno}, false};
+    }
+    Awaitable deferCommitted(VlProcessRef process, const char* filename, int lineno) {
+        return Awaitable{*this, process, VlFileLineDebug{filename, lineno}, true};
+    }
     bool awaiting() const { return !m_queue.empty(); }
     bool resuming() const { return m_resuming; }
 };
@@ -324,6 +347,8 @@ public:
 //     __Vtrigger = 0;
 //     <locals and inits required for trigger eval>
 //     while (!__Vtrigger) {
+//         [optionally] co_await __VdynSched.sampling();
+//         [optionally] <capture dynamically-owned sampled values>
 //         co_await __VdynSched.evaluation();
 //         <pre updates>;
 //         __Vtrigger = <trigger eval>;
@@ -342,6 +367,9 @@ class VlDynamicTriggerScheduler final {
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
+    bool m_samplingTimeValid = false;  // True after the first dynamic sampling phase
+    QData m_samplingTime = 0;  // Time slot in which dynamic samples were last captured
+    VlCoroutineVec m_sampling;  // Coroutines awaiting the next time-slot sampling phase
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
     VlCoroutineVec m_evaluated;  // Coroutines currently being evaluated (for evaluate())
     VlCoroutineVec m_triggered;  // Coroutines whose triggers were set, and are awaiting resumption
@@ -382,6 +410,14 @@ public:
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         return awaitable(process, m_suspended, filename, lineno);
+    }
+    // Used by dynamically-owned sampled expressions. Unlike trigger evaluation, this queue is
+    // resumed at most once per simulation time slot, before evaluating any dynamic trigger.
+    auto sampling(VlProcessRef process, const char* eventDescription, const char* filename,
+                  int lineno) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Process waiting to sample %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        return awaitable(process, m_sampling, filename, lineno);
     }
     // Used by coroutines for co_awaiting the trigger post update step
     auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,
