@@ -1507,7 +1507,9 @@ private:
 
     static bool isProcessExpandedRangePropertySpec(const AstPropSpec* specp) {
         const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
-        if (!implp || implp->isFollowedBy()) return false;
+        if (!implp || implp->isFollowedBy() || isProcessFirstMatchAntecedentSpec(specp)) {
+            return false;
+        }
         const AstNodeExpr* const consequentp = implp->rhsp();
         if (!consequentp->exists([](const AstDelay* delayp) {
                 return delayp->isCycleDelay() && delayp->isRangeDelay();
@@ -1525,7 +1527,9 @@ private:
 
     static bool expandedRangePropertyExceedsLimit(const AstPropSpec* specp) {
         const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
-        if (!implp || implp->isFollowedBy()) return false;
+        if (!implp || implp->isFollowedBy() || isProcessFirstMatchAntecedentSpec(specp)) {
+            return false;
+        }
         const AstNodeExpr* const consequentp = implp->rhsp();
         if (!consequentp->exists([](const AstDelay* delayp) {
                 return delayp->isCycleDelay() && delayp->isRangeDelay();
@@ -1660,25 +1664,54 @@ private:
                && isFixedLinearSequence(implp->lhsp());
     }
 
+    static bool isFiniteRangedConsequenceSequence(const AstNodeExpr* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        const AstExprStmt* const prefixStmtp
+            = sexprp ? VN_CAST(sexprp->preExprp(), ExprStmt) : nullptr;
+        const AstNodeExpr* const prefixp = prefixStmtp ? prefixStmtp->resultp()
+                                                      : (sexprp ? sexprp->preExprp() : nullptr);
+        const AstExprStmt* const endpointStmtp
+            = sexprp ? VN_CAST(sexprp->exprp(), ExprStmt) : nullptr;
+        const AstNodeExpr* const endpointp
+            = endpointStmtp ? endpointStmtp->resultp() : (sexprp ? sexprp->exprp() : nullptr);
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
+            || !VN_IS(delayp->rhsp(), Const) || (prefixp && prefixp->isMultiCycleSva())
+            || !endpointp || endpointp->isMultiCycleSva()
+            || sexprp->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        return VN_AS(delayp->rhsp(), Const)->toUQuad()
+               >= VN_AS(delayp->lhsp(), Const)->toUQuad();
+    }
+
     static bool isProcessFirstMatchAntecedentSpec(const AstPropSpec* specp) {
         const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
         const AstExprStmt* const antecedentp = implp ? VN_CAST(implp->lhsp(), ExprStmt) : nullptr;
-        return implp && !implp->isFollowedBy() && antecedentp
-               && VN_IS(antecedentp->resultp(), SFirstMatch)
-               && isFixedLinearSequence(implp->rhsp());
+        const AstNodeExpr* const resultp
+            = antecedentp ? antecedentp->resultp() : (implp ? implp->lhsp() : nullptr);
+        return implp && !implp->isFollowedBy() && VN_IS(resultp, SFirstMatch)
+               && (antecedentp || isFiniteRangedConsequenceSequence(implp->rhsp()))
+               && (isFixedLinearSequence(implp->rhsp())
+                   || isFiniteRangedConsequenceSequence(implp->rhsp()));
     }
 
     static bool isProcessFiniteParallelFirstMatchSpec(const AstPropSpec* specp) {
-        const AstExprStmt* exprStmtp = nullptr;
+        const AstNodeExpr* firstMatchp = nullptr;
         if (isProcessFirstMatchSpec(specp)) {
-            exprStmtp = VN_AS(specp->propp(), ExprStmt);
+            firstMatchp = VN_AS(specp->propp(), ExprStmt)->resultp();
         } else if (isProcessFirstMatchConsequentSpec(specp)) {
-            exprStmtp = VN_AS(VN_AS(specp->propp(), Implication)->rhsp(), ExprStmt);
+            firstMatchp
+                = VN_AS(VN_AS(specp->propp(), Implication)->rhsp(), ExprStmt)->resultp();
         } else if (isProcessFirstMatchAntecedentSpec(specp)) {
-            exprStmtp = VN_AS(VN_AS(specp->propp(), Implication)->lhsp(), ExprStmt);
+            const AstNodeExpr* const antecedentp = VN_AS(specp->propp(), Implication)->lhsp();
+            const AstExprStmt* const holderp = VN_CAST(antecedentp, ExprStmt);
+            firstMatchp = holderp ? holderp->resultp() : antecedentp;
         }
-        if (!exprStmtp) return false;
-        const AstNodeExpr* const sequencep = VN_AS(exprStmtp->resultp(), SFirstMatch)->lhsp();
+        const AstSFirstMatch* const firstp = VN_CAST(firstMatchp, SFirstMatch);
+        if (!firstp) return false;
+        const AstNodeExpr* const sequencep = firstp->lhsp();
         return isFiniteAndSequenceWithinLimit(VN_CAST(sequencep, SAnd))
                || isFiniteIntersectSequenceWithinLimit(VN_CAST(sequencep, SIntersect))
                || isFiniteWithinSequenceWithinLimit(VN_CAST(sequencep, SWithin));
@@ -4224,7 +4257,15 @@ private:
                 const unsigned hi = unbounded ? 0 : VN_AS(delayp->rhsp(), Const)->toUInt();
                 AstNodeExpr* const prep
                     = sexprp->preExprp() ? sexprp->preExprp()->unlinkFrBack() : nullptr;
-                AstNodeExpr* const endpointp = sexprp->exprp()->unlinkFrBack();
+                AstNodeExpr* endpointp = sexprp->exprp()->unlinkFrBack();
+                AstNode* endpointItemsp = nullptr;
+                if (AstExprStmt* const endpointStmtp = VN_CAST(endpointp, ExprStmt)) {
+                    endpointp = endpointStmtp->resultp()->unlinkFrBack();
+                    endpointItemsp = endpointStmtp->stmtsp()
+                                        ? endpointStmtp->stmtsp()->unlinkFrBackWithNext()
+                                        : nullptr;
+                    VL_DO_DANGLING(pushDeletep(endpointStmtp), endpointStmtp);
+                }
 
                 AstBegin* const searchp = new AstBegin{flp, "", nullptr, true};
                 AstVar* const candidatep = new AstVar{
@@ -4285,8 +4326,10 @@ private:
                     loopp->addStmtsp(waitTick(nextCandidatep));
                     searchp->addStmtsp(loopp);
                 }
+                AstBegin* const matchedp = new AstBegin{flp, "", endpointItemsp, true};
+                matchedp->addStmtsp(onMatchp);
                 searchp->addStmtsp(
-                    new AstIf{flp, new AstVarRef{flp, candidatep, VAccess::READ}, onMatchp,
+                    new AstIf{flp, new AstVarRef{flp, candidatep, VAccess::READ}, matchedp,
                               unbounded ? nullptr : newLinearReject(flp, rejectKind)});
                 // A missing prefix represents concatenation glue, not a sequence element.  In
                 // particular, the consequent of `a |-> ##N b` must not report a second
@@ -10648,12 +10691,21 @@ private:
         // payload into the implication continuation. Keep the search and fixed-linear
         // consequence in one attempt-owned coroutine so later candidates cannot overwrite the
         // selected locals or publish additional outcomes.
-        if (AstExprStmt* const antecedentp = VN_CAST(nodep->lhsp(), ExprStmt)) {
-            if (VN_IS(antecedentp->resultp(), SFirstMatch)
-                && isFixedLinearSequence(nodep->rhsp())) {
+        AstExprStmt* antecedentp = VN_CAST(nodep->lhsp(), ExprStmt);
+        const bool directFirstMatch = VN_IS(nodep->lhsp(), SFirstMatch)
+                                      && isFiniteRangedConsequenceSequence(nodep->rhsp());
+        if ((antecedentp && VN_IS(antecedentp->resultp(), SFirstMatch)) || directFirstMatch) {
+            if (isFixedLinearSequence(nodep->rhsp())
+                || isFiniteRangedConsequenceSequence(nodep->rhsp())) {
                 FileLine* const flp = nodep->fileline();
                 AstNodeExpr* const consequentp = nodep->rhsp()->unlinkFrBack();
-                antecedentp->unlinkFrBack();
+                if (directFirstMatch) {
+                    AstSFirstMatch* const firstp
+                        = VN_AS(nodep->lhsp()->unlinkFrBack(), SFirstMatch);
+                    antecedentp = new AstExprStmt{flp, nullptr, firstp};
+                } else {
+                    antecedentp->unlinkFrBack();
+                }
                 AstNode* consequentBodyp = lowerFixedLinearSequence(
                     consequentp, new AstPExprClause{flp},
                     m_underCover ? LinearRejectKind::NONE : LinearRejectKind::FAIL);

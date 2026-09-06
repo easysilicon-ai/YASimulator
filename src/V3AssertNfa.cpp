@@ -4293,12 +4293,37 @@ class AssertNfaVisitor final : public VNVisitor {
                && isFixedLinearSequence(implp->lhsp());
     }
 
+    static bool isFiniteRangedConsequenceSequence(const AstNodeExpr* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        const AstExprStmt* const prefixStmtp
+            = sexprp ? VN_CAST(sexprp->preExprp(), ExprStmt) : nullptr;
+        const AstNodeExpr* const prefixp = prefixStmtp ? prefixStmtp->resultp()
+                                                      : (sexprp ? sexprp->preExprp() : nullptr);
+        const AstExprStmt* const endpointStmtp
+            = sexprp ? VN_CAST(sexprp->exprp(), ExprStmt) : nullptr;
+        const AstNodeExpr* const endpointp
+            = endpointStmtp ? endpointStmtp->resultp() : (sexprp ? sexprp->exprp() : nullptr);
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
+            || !VN_IS(delayp->rhsp(), Const) || (prefixp && prefixp->isMultiCycleSva())
+            || !endpointp || endpointp->isMultiCycleSva()
+            || sexprp->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        return VN_AS(delayp->rhsp(), Const)->toUQuad()
+               >= VN_AS(delayp->lhsp(), Const)->toUQuad();
+    }
+
     static bool isProcessFirstMatchAntecedentSpec(const AstPropSpec* specp) {
         const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
         const AstExprStmt* const antecedentp = implp ? VN_CAST(implp->lhsp(), ExprStmt) : nullptr;
-        return implp && !implp->isFollowedBy() && antecedentp
-               && VN_IS(antecedentp->resultp(), SFirstMatch)
-               && isFixedLinearSequence(implp->rhsp());
+        const AstNodeExpr* const resultp
+            = antecedentp ? antecedentp->resultp() : (implp ? implp->lhsp() : nullptr);
+        return implp && !implp->isFollowedBy() && VN_IS(resultp, SFirstMatch)
+               && (antecedentp || isFiniteRangedConsequenceSequence(implp->rhsp()))
+               && (isFixedLinearSequence(implp->rhsp())
+                   || isFiniteRangedConsequenceSequence(implp->rhsp()));
     }
 
     static bool isProcessFirstMatchProperty(const AstProperty* propyp) {
