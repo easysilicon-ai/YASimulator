@@ -347,7 +347,12 @@ private:
 
     static bool isNestedPropertyImplicationTree(const AstNodeExpr* const nodep) {
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
-            return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+            bool finiteAntecedent = isFixedLinearSequence(implp->lhsp());
+            if (!finiteAntecedent && isMultiEndpointLinearAntecedent(implp->lhsp())) {
+                const AstSExpr* const sexprp = VN_AS(implp->lhsp(), SExpr);
+                finiteAntecedent = !VN_AS(sexprp->delayp(), Delay)->isUnbounded();
+            }
+            return !implp->isFollowedBy() && finiteAntecedent
                    && isNestedPropertyImplicationTree(implp->rhsp());
         }
         // A ranged sequence used as a property has one Boolean outcome: the first matching
@@ -2650,7 +2655,9 @@ private:
                     "Unsupported nested property reached process lowering");
         AstBegin* const resultp = new AstBegin{flp, "", nullptr, true};
         AstNode* initsp = nullptr;
-        AstPropSpec* const specp = cloneNestedPropertySpec(funcrefp, propp, resultp, &initsp);
+        std::vector<AstVar*> attemptLocals;
+        AstPropSpec* const specp
+            = cloneNestedPropertySpec(funcrefp, propp, resultp, &initsp, &attemptLocals);
         UASSERT_OBJ(!specp->sensesp() && specp->disablep(), specp,
                     "Nested property lost its inherited clock or disable condition");
         AstNodeExpr* const disablep = specp->disablep()->unlinkFrBack();
@@ -2658,8 +2665,18 @@ private:
         VL_DO_DANGLING(pushDeletep(specp), specp);
         VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
 
+        const bool needsDetachedBarrier = bodyExprp->exists([](const AstImplication* const implp) {
+            return isMultiEndpointLinearAntecedent(implp->lhsp());
+        });
+        AstVar* const outstandingp
+            = needsDetachedBarrier
+                  ? new AstVar{flp, VVarType::BLOCKTEMP, "__VnestedOutstanding",
+                               m_modp->findUInt32DType()}
+                  : nullptr;
+        if (outstandingp) outstandingp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         AstNode* const loweredBodyp
-            = lowerLinearImplicationTree(bodyExprp, onMatchp, semanticClockp);
+            = lowerLinearImplicationTree(bodyExprp, onMatchp, semanticClockp, &attemptLocals,
+                                         outstandingp);
 
         // The disable condition belongs to this nested property activation, not to the whole
         // outer property.  Suppress an endpoint that coincides with disable becoming true, and
@@ -2678,6 +2695,17 @@ private:
         }
 
         AstBegin* const bodyBranchp = new AstBegin{flp, "", loweredBodyp, true};
+        if (outstandingp) {
+            // A ranged antecedent detaches every consequence so the endpoint search can
+            // continue. Wait once at the activation root rather than inside each producer:
+            // nested ranged implications share this counter, and an inner producer must not
+            // wait for the outer consequence process that is currently executing it.
+            bodyBranchp->addStmtsp(new AstWait{
+                flp,
+                new AstEq{flp, new AstVarRef{flp, outstandingp, VAccess::READ},
+                          new AstConst{flp, 0U}},
+                nullptr});
+        }
         AstBegin* const disableBranchp = new AstBegin{flp, "", nullptr, true};
         disableBranchp->addStmtsp(
             new AstWait{flp, cloneAbortCondition(disablep, /*synchronous=*/false), nullptr});
@@ -2685,6 +2713,12 @@ private:
 
         AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
         racep->immediateStart(true);
+        if (outstandingp) {
+            racep->addDeclsp(outstandingp);
+            racep->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, outstandingp, VAccess::WRITE},
+                              new AstConst{flp, 0U}});
+        }
         racep->addForksp(bodyBranchp);
         racep->addForksp(disableBranchp);
         AstBegin* const activep = new AstBegin{flp, "", initsp, true};
@@ -7151,7 +7185,8 @@ private:
 
     AstNode* lowerLinearImplicationTree(AstNodeExpr* nodep, AstNode* onMatchp,
                                         AstSenItem* currentClockp = nullptr,
-                                        const std::vector<AstVar*>* attemptLocalsp = nullptr) {
+                                        const std::vector<AstVar*>* attemptLocalsp = nullptr,
+                                        AstVar* detachedCounterp = nullptr) {
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
             if (!andp->propertyControl()) {
                 FileLine* const flp = andp->fileline();
@@ -7194,7 +7229,7 @@ private:
                 AstNodeExpr* const bodyp = branchp->rhsp()->unlinkFrBack();
                 AstNode* const branchMatchp = onMatchp->cloneTree(true);
                 AstNode* const loweredp = lowerLinearImplicationTree(
-                    bodyp, branchMatchp, currentClockp, attemptLocalsp);
+                    bodyp, branchMatchp, currentClockp, attemptLocalsp, detachedCounterp);
                 selectedp = new AstIf{branchp->fileline(), guardp, loweredp, selectedp};
             }
             VL_DO_DANGLING(onMatchp->deleteTree(), onMatchp);
@@ -7265,7 +7300,7 @@ private:
                         bodyp, attemptLocals, sourceClockp, branchMatchp, sourceClockp);
                 } else if (VN_IS(bodyp, Implication)) {
                     loweredp = lowerLinearImplicationTree(bodyp, branchMatchp, sourceClockp,
-                                                          &attemptLocals);
+                                                          &attemptLocals, detachedCounterp);
                 } else {
                     loweredp = lowerFixedLinearSequence(bodyp, branchMatchp,
                                                         m_underCover ? LinearRejectKind::NONE
@@ -7282,7 +7317,8 @@ private:
                           ? lowerFinitePropertyControlTree(destinationExprp, destinationClockp,
                                                            attemptLocals, branchMatchp)
                           : lowerLinearImplicationTree(destinationExprp, branchMatchp,
-                                                       destinationClockp, attemptLocalsp);
+                                                       destinationClockp, attemptLocalsp,
+                                                       detachedCounterp);
                 if (!sourceClockp || !sourceClockp->sameTree(destinationClockp)) {
                     continuationp = makeMulticlockWait(flp, destinationClockp,
                                                        implp->isOverlapped(), continuationp);
@@ -7306,7 +7342,8 @@ private:
                               ? lowerFinitePropertyControlTree(consequencep, sourceClockp,
                                                                attemptLocals, branchMatchp)
                               : lowerLinearImplicationTree(consequencep, branchMatchp,
-                                                           sourceClockp, attemptLocalsp);
+                                                           sourceClockp, attemptLocalsp,
+                                                           detachedCounterp);
                 }
                 if (!implp->isOverlapped()) {
                     if (sourceClockp) {
@@ -7410,7 +7447,8 @@ private:
                                                  newLinearReject(flp, antReject), attemptLocals);
             } else if (isMultiEndpointLinearAntecedent(antecedentp)) {
                 resultp = lowerRangedAntecedentSequence(antecedentp, continuationp, antReject,
-                                                        currentClockp, attemptLocals);
+                                                        currentClockp, attemptLocals,
+                                                        detachedCounterp);
             } else {
                 resultp = lowerFixedLinearSequence(antecedentp, continuationp, antReject,
                                                    currentClockp);
@@ -7466,7 +7504,8 @@ private:
 
     AstNode* newRangedAntecedentEndpoint(FileLine* flp, AstNodeExpr* endpointp,
                                          AstNode* continuationp, AstVar* matchedp,
-                                         const std::vector<AstVar*>& attemptLocals) {
+                                         const std::vector<AstVar*>& attemptLocals,
+                                         AstVar* detachedCounterp) {
         AstBegin* const endpointFramep = new AstBegin{flp, "", nullptr, true};
         std::unordered_map<const AstVar*, AstVar*> localMap;
         for (AstVar* const localp : attemptLocals) {
@@ -7488,8 +7527,21 @@ private:
         AstBegin* const outcomeBodyp = new AstBegin{flp, "", nullptr, true};
         outcomeBodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, matchedp, VAccess::WRITE},
                                               new AstConst{flp, AstConst::BitTrue{}}});
+        if (detachedCounterp) {
+            outcomeBodyp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
+                new AstAdd{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
+                           new AstConst{flp, 1U}}});
+        }
+        AstBegin* const consequencep = new AstBegin{flp, "", continuationp, true};
+        if (detachedCounterp) {
+            consequencep->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
+                new AstSub{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
+                           new AstConst{flp, 1U}}});
+        }
         AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
-        forkp->addForksp(new AstBegin{flp, "", continuationp, true});
+        forkp->addForksp(consequencep);
         outcomeBodyp->addStmtsp(forkp);
         endpointFramep->addStmtsp(
             lowerFixedLinearSequence(endpointp, outcomeBodyp, LinearRejectKind::NONE));
@@ -7501,7 +7553,8 @@ private:
     // ranged consequent.
     AstNode* lowerRangedAntecedentSequence(AstNodeExpr* nodep, AstNode* continuationp,
                                            LinearRejectKind rejectKind, AstSenItem* currentClockp,
-                                           const std::vector<AstVar*>& attemptLocals) {
+                                           const std::vector<AstVar*>& attemptLocals,
+                                           AstVar* detachedCounterp = nullptr) {
         AstSExpr* const sexprp = VN_AS(nodep, SExpr);
         FileLine* const flp = sexprp->fileline();
         AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
@@ -7509,6 +7562,8 @@ private:
                     "Ranged antecedent must be a direct linear sequence");
         const unsigned lo = VN_AS(delayp->lhsp(), Const)->toUInt();
         const bool unbounded = delayp->isUnbounded();
+        UASSERT_OBJ(!detachedCounterp || !unbounded, delayp,
+                    "Nested detached ranged antecedent must be finite");
         const unsigned hi = unbounded ? 0 : VN_AS(delayp->rhsp(), Const)->toUInt();
         AstNodeExpr* const prefixp
             = sexprp->preExprp()
@@ -7541,7 +7596,8 @@ private:
 
         AstNode* firstEndpointp = newRangedAntecedentEndpoint(flp, endpointp->cloneTree(false),
                                                               continuationp->cloneTree(false),
-                                                              matchedp, attemptLocals);
+                                                              matchedp, attemptLocals,
+                                                              detachedCounterp);
         for (unsigned i = 0; i < lo; ++i) firstEndpointp = waitTick(firstEndpointp);
         searchp->addStmtsp(firstEndpointp);
         if (unbounded || hi > lo) {
@@ -7566,7 +7622,8 @@ private:
             }
             nextEndpointp->addStmtsp(newRangedAntecedentEndpoint(flp, endpointp->cloneTree(false),
                                                                  continuationp->cloneTree(false),
-                                                                 matchedp, attemptLocals));
+                                                                 matchedp, attemptLocals,
+                                                                 detachedCounterp));
             loopp->addStmtsp(waitTick(nextEndpointp));
             searchp->addStmtsp(loopp);
         }
@@ -7582,7 +7639,8 @@ private:
     }
 
     void substituteSequenceCall(AstFuncRef* funcrefp, AstSequence* seqp,
-                                AstBegin* const framep = nullptr) {
+                                AstBegin* const framep = nullptr,
+                                std::vector<AstVar*>* const attemptLocalsp = nullptr) {
         // IEEE 1800-2023 16.7 (sequence declarations), 16.8 (sequence instances)
         // Inline the sequence body at the call site, replacing the FuncRef
         AstNodeExpr* bodyExprp = getSequenceBodyExprp(seqp);
@@ -7609,6 +7667,7 @@ private:
                 } else {
                     m_dynamicPropLocals.push_back(capturedp);
                 }
+                if (attemptLocalsp) attemptLocalsp->push_back(capturedp);
                 callInitsp = AstNode::addNextNull(
                     callInitsp,
                     new AstAssign{funcrefp->fileline(),
@@ -7635,6 +7694,7 @@ private:
                     } else {
                         m_dynamicPropLocals.push_back(newVarp);
                     }
+                    if (attemptLocalsp) attemptLocalsp->push_back(newVarp);
                 }
             }
         }
@@ -7731,14 +7791,15 @@ private:
         seqp->isReferenced(false);
     }
 
-    void substituteAllSequenceCalls(AstNode* rootp, AstBegin* const framep = nullptr) {
+    void substituteAllSequenceCalls(AstNode* rootp, AstBegin* const framep = nullptr,
+                                    std::vector<AstVar*>* const attemptLocalsp = nullptr) {
         bool changed = true;
         while (changed) {
             changed = false;
             rootp->foreach([&](AstFuncRef* funcrefp) {
                 if (changed) return;
                 if (AstSequence* const seqp = VN_CAST(funcrefp->taskp(), Sequence)) {
-                    substituteSequenceCall(funcrefp, seqp, framep);
+                    substituteSequenceCall(funcrefp, seqp, framep, attemptLocalsp);
                     changed = true;
                 }
             });
@@ -7834,7 +7895,8 @@ private:
     AstPropSpec* cloneNestedPropertySpec(AstFuncRef* const funcrefp,
                                          const AstProperty* const propp,
                                          AstBegin* const framep = nullptr,
-                                         AstNode** const initpp = nullptr) {
+                                         AstNode** const initpp = nullptr,
+                                         std::vector<AstVar*>* const attemptLocalsp = nullptr) {
         AstPropSpec* const specp = getPropertyExprp(propp);
         UASSERT_OBJ(specp, funcrefp, "Property has no body PropSpec");
         AstPropSpec* clonedp = specp->cloneTree(false);
@@ -7852,6 +7914,7 @@ private:
                 copyOriginalName(capturedp, formalp);
                 capturedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
                 framep->addDeclsp(capturedp);
+                if (attemptLocalsp) attemptLocalsp->push_back(capturedp);
                 localFormalMap[formalp] = capturedp;
                 *initpp = AstNode::addNextNull(
                     *initpp,
@@ -7874,6 +7937,7 @@ private:
             copyOriginalName(localp, varp);
             localp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             framep->addDeclsp(localp);
+            if (attemptLocalsp) attemptLocalsp->push_back(localp);
             localVarMap[varp] = localp;
         }
 
@@ -7900,8 +7964,8 @@ private:
         // local input its own storage; the static expression path remains restricted to
         // payload-free textual substitution.
         if (framep) {
-            substituteAllNestedPropertyActivations(clonedp, framep);
-            substituteAllSequenceCalls(clonedp, framep);
+            substituteAllNestedPropertyActivations(clonedp, framep, attemptLocalsp);
+            substituteAllSequenceCalls(clonedp, framep, attemptLocalsp);
         } else {
             substituteAllNestedPropertyExprs(clonedp);
         }
@@ -7936,12 +8000,13 @@ private:
 
     void substituteNestedPropertyActivation(AstFuncRef* const funcrefp,
                                              const AstProperty* const propp,
-                                             AstBegin* const framep) {
+                                             AstBegin* const framep,
+                                             std::vector<AstVar*>* const attemptLocalsp = nullptr) {
         UASSERT_OBJ(canInstantiateNestedPropertyExpr(propp), funcrefp,
                     "Unsupported nested property reached activation instantiation");
         AstNode* initsp = nullptr;
         AstPropSpec* const instancep
-            = cloneNestedPropertySpec(funcrefp, propp, framep, &initsp);
+            = cloneNestedPropertySpec(funcrefp, propp, framep, &initsp, attemptLocalsp);
         UASSERT_OBJ(!instancep->sensesp() && !instancep->disablep(), instancep,
                     "Activation-inline property retained a clock or disable condition");
         AstNodeExpr* clonedp = VN_AS(instancep->propp()->unlinkFrBack(), NodeExpr);
@@ -7959,7 +8024,9 @@ private:
     }
 
     void substituteAllNestedPropertyActivations(AstNode* const rootp,
-                                                AstBegin* const framep) {
+                                                AstBegin* const framep,
+                                                std::vector<AstVar*>* const attemptLocalsp
+                                                = nullptr) {
         while (true) {
             AstFuncRef* nestedRefp = nullptr;
             rootp->foreach([&](AstFuncRef* const refp) {
@@ -7969,7 +8036,8 @@ private:
             });
             if (!nestedRefp) return;
             substituteNestedPropertyActivation(nestedRefp,
-                                               VN_AS(nestedRefp->taskp(), Property), framep);
+                                               VN_AS(nestedRefp->taskp(), Property), framep,
+                                               attemptLocalsp);
         }
     }
 

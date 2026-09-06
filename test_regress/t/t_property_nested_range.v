@@ -33,6 +33,10 @@ module t;
   int named_passes = 0;
   int named_fails = 0;
   int cover_hits = 0;
+  int antecedent_initializer_calls = 0;
+  int multi_passes = 0;
+  int multi_fails = 0;
+  int nested_multi_passes = 0;
 
   initial forever #1 clk = ~clk;
 
@@ -55,6 +59,25 @@ module t;
 
   property p_named_range;
     disable iff (cancel) s_named_range;
+  endproperty
+
+  function automatic int capture_antecedent_initializer(input int value);
+    antecedent_initializer_calls++;
+    return value;
+  endfunction
+
+  property p_ranged_antecedent(local input int expected);
+    int saved = capture_antecedent_initializer(expected);
+    int endpoint_value;
+    disable iff (cancel)
+        1'b1 ##[1:2] (endpoint, endpoint_value = current) |->
+            ##1 current == endpoint_value + 1 && saved == expected;
+  endproperty
+
+  property p_nested_ranged_antecedent;
+    disable iff (cancel)
+        (1'b1 ##[1:2] endpoint) |->
+            ((1'b1 ##[1:2] endpoint) |-> ##1 1'b1);
   endproperty
 
   // IEEE 1800-2023 16.8, 16.9, and 16.12: the nested property remains one
@@ -115,6 +138,23 @@ module t;
     cover property (@(posedge clk) 1'b1 |-> p_ranged(expected)) begin
       cover_hits++;
       $display("RANGE_COVER");
+    end
+  endtask
+
+  task automatic arm_multi(input int expected);
+    assert property (@(posedge clk) 1'b1 |-> p_ranged_antecedent(expected)) begin
+      multi_passes++;
+      $display("MULTI_PASS current=%0d", current);
+    end else begin
+      multi_fails++;
+      $display("MULTI_FAIL current=%0d", current);
+    end
+  endtask
+
+  task automatic arm_nested_multi;
+    assert property (@(posedge clk) 1'b1 |-> p_nested_ranged_antecedent) begin
+      nested_multi_passes++;
+      $display("NESTED_MULTI_PASS");
     end
   endtask
 
@@ -248,6 +288,69 @@ module t;
     arm_cover(230);
     wait_ticks(4);
 
+    // A ranged antecedent is deliberately not a single outcome. Both matching
+    // endpoints start their own consequence and retain the match-item payload.
+    current = 300;
+    arm_multi(300);
+    @(negedge clk);
+    endpoint = 1;
+    current = 11;
+    @(negedge clk);
+    current = 12;
+    @(negedge clk);
+    endpoint = 0;
+    current = 13;
+    @(negedge clk);
+
+    // The same root activation may publish one pass and one failure without
+    // either endpoint overwriting the other's payload.
+    current = 400;
+    arm_multi(400);
+    @(negedge clk);
+    endpoint = 1;
+    current = 21;
+    @(negedge clk);
+    current = 22;
+    @(negedge clk);
+    endpoint = 0;
+    current = 99;
+    @(negedge clk);
+
+    // Exhaustion is a vacuous implication success and is suppressed by
+    // $assertvacuousoff. Cancellation publishes no result, while an initially
+    // disabled activation also suppresses its initializer.
+    current = 500;
+    arm_multi(500);
+    wait_ticks(4);
+    current = 600;
+    arm_multi(600);
+    @(negedge clk);
+    endpoint = 1;
+    current = 31;
+    @(negedge clk);
+    cancel = 1;
+    #0.2;
+    cancel = 0;
+    endpoint = 0;
+    current = 32;
+    wait_ticks(3);
+    cancel = 1;
+    arm_multi(700);
+    @(negedge clk);
+    cancel = 0;
+    wait_ticks(3);
+
+    // Two nested ranged antecedents produce a Cartesian set of four child
+    // consequences. The root activation waits for every descendant without
+    // an inner producer waiting on its own parent process.
+    endpoint = 0;
+    arm_nested_multi();
+    @(negedge clk);
+    endpoint = 1;
+    wait_ticks(4);
+    endpoint = 0;
+    wait_ticks(2);
+
     `checkd(initializer_calls, 15);
     `checkd(direct_passes, 2);
     `checkd(direct_fails, 1);
@@ -260,6 +363,10 @@ module t;
     `checkd(named_passes, 1);
     `checkd(named_fails, 1);
     `checkd(cover_hits, 1);
+    `checkd(antecedent_initializer_calls, 4);
+    `checkd(multi_passes, 3);
+    `checkd(multi_fails, 1);
+    `checkd(nested_multi_passes, 4);
     $display("*-* All Finished *-*");
     $finish;
   end
