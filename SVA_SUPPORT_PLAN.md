@@ -124,6 +124,95 @@ high implementation cost. The already supported common linear cross-clock and
 | Assertion VPI visibility and callbacks | In progress | Static assertion handles now expose concurrent assert/assume/cover/restrict and immediate assert/assume/cover objects, including source location, retained user hierarchy under module inlining, global/instance iteration, `vpiScope`, and `vpi_handle_by_name`. Handle-selective control reuses the `$assertcontrol` state. `vpiAssertCoverage` exposes 64-bit attempt/success/failure/vacuous/disable/kill counters, and `vpiCoverageReset` resets one assertion's counters and live process-backed attempts without disturbing peer instances. Sparse assertion metadata is emitted by the generated symbol-table constructor, so startup routines discover and control handles before the first model evaluation; inline, no-inline, and split-constructor builds are executable. `vpi_register_assertion_cb` supports all eleven per-assertion control reasons. It also carries exact start/success/failure/vacuous/disabled-evaluation events, including `attemptStartTime`, for immediate assertions, direct concurrent assertions, process-backed PExpr attempts, and recursive liveness-binary roots whose automatic token survives ordinary completion or strong EOS. Clock-step mode can be enabled or disabled for an anticipated process-backed attempt before it starts; exact step-success/failure callbacks report distinct state transitions, and reset, kill, and `disable iff` remove the selected attempt's pending steps. Static set-valued NFA assertions explicitly reject lifecycle and step callback registration because their merged state does not yet preserve root-attempt identity or same-state multiplicity. Matched-expression handles/payload, internal liveness-tree step callbacks, and exact static-NFA lifecycle callbacks remain open. |
 | VCS differential suite | Open | Same source, seed, clocking, and expected action counts on both simulators |
 
+### Four-state residual issues tracked by SVA development
+
+The passing focused four-state regressions prove only the documented whitelist.
+They do not yet make `--fourstate` a complete SystemVerilog four-state model.  The
+following issues remain explicit acceptance blockers or deferred boundaries:
+
+- **Representative-design performance:** the known-value four-state Fastfwd
+  model is about 7.8 times slower than its two-state model, above the frozen
+  five-times single-workload gate.  The smaller P11 workload measures 1.44 times
+  simulation time, 1.90 times generated model source, an 80-byte final executable
+  increase, and no measurable runtime RSS increase.  Correctness is accepted for
+  this checkpoint; representative performance is not.
+- **Benchmark coverage:** the P11 B0/B1/B2/B3 checkpoint is only one workload.
+  The wider benchmark matrix and a fresh latest-compiler Fastfwd measurement are
+  still required before accepting the performance architecture.
+- **Container coverage:** one-dimensional dynamic arrays, queues, associative
+  arrays, and packed aggregate elements are covered.  Nested dynamically sized
+  containers and other nested unpacked container shapes remain outside the
+  verified contract.
+- **Net and primitive semantics:** same-strength resolution is covered.  Unequal
+  drive strength, complex tristate expressions, `tran`/`rtran`, MOS primitives,
+  `trireg`, and UDP behavior remain unsupported or unverified.
+- **External X/Z transport:** VPI and supported DPI-C/hierarchical interfaces
+  preserve X versus Z.  Top-level non-VPI X/Z injection, DPI open arrays, and
+  dynamically sized compound DPI shapes remain open.
+- **Tool integrations:** SystemC, save/restore, SAIF, SDF/`specify`, and automatic
+  toggle/expression/FSM four-state coverage combinations are not in the accepted
+  whitelist.  Automatic line coverage is supported.
+- **Language breadth:** operators and storage shapes not named in the Stage 3
+  whitelist, including four-state `case matches`, require either executable
+  semantics or an early clean Unsupported diagnostic; they must never silently
+  collapse to two-state behavior.
+- **Commercial differential evidence:** a same-source, same-seed VCS differential
+  suite with exact assert/cover action counts and EOS outcomes is still open.
+- **Project revalidation:** Fastfwd and AXI4 AVIP passed earlier project gates, but
+  all downloaded projects have not yet been rerun after the latest four-state
+  changes.  A passing repository regression is necessary but does not replace
+  those external-project gates.
+
+The latest complete repository regression after these changes passed 6948 tests,
+failed 0, and skipped 148 in 65 minutes 53 seconds.  This closes the outstanding
+two-state compatibility regression checkpoint, but not the four-state acceptance
+items above.
+
+### Remaining common-use SVA priorities
+
+This list is intentionally narrower than every legal IEEE composition.  It ranks
+the remaining gaps by expected use in RTL and verification environments; general
+nonlinear multi-clock composition and uncommon sequence-method contexts remain last.
+
+1. **Nested named-property reuse with local control:** a named property used as an
+   operand of another temporal property is supported when it has no local clock,
+   `disable iff`, strength, or local storage.  Reusing the common
+   `disable iff (reset)` property idiom inside an implication or property operator
+   still reaches a clean Unsupported boundary.  Add cancellation, ordinary
+   pass/fail, and overlapping-attempt tests before extending inlining.
+2. **Temporal operands of bounded `always`/`s_always`:** fixed forms are supported,
+   but general sequence/property operands such as nested `until`, implications,
+   and multi-endpoint ranges are not.  These are more common in formal-oriented
+   checkers than in UVM simulation and follow named-property reuse.
+3. **Nonlinear `first_match` with match items:** finite linear and several ranged
+   forms work.  Match-item payload on an unbounded or arbitrarily nested operand is
+   still unsupported.  This matters for dynamic-delay/repeat SVA idioms that capture
+   a counter in a local variable.
+4. **Local payload through unbounded composition:** common finite `within`,
+   `and`, `intersect`, repetition, implication, and followed-by paths are covered.
+   Unbounded nested `within`/branch/repetition combinations can still reject a legal
+   property rather than carrying one payload record per endpoint.
+5. **General sequence operands of `eventually`/`s_eventually`:** fixed delay,
+   finite range, sequence `or`, finite repetition, and their common implication
+   forms execute.  Arbitrary unbounded nonlinear operands remain open.  Direct
+   delayed-sequence eventually cancellation is now a focused regression: a killed
+   attempt must not publish a phantom strong failure, weak success, or cover hit at
+   end of simulation.
+6. **Nonlinear `expect`:** linear, finite-ranged, repetition, sequence `or`/`and`,
+   finite `within`/`intersect`, and common clock handoffs block and resume correctly.
+   Unbounded nonlinear expressions remain unsupported.  `expect` is useful in
+   procedural testbenches but less common than concurrent assertions.
+7. **Exact lifecycle for static-NFA assertions through Assertion VPI:** object
+   discovery, metrics, control, and process-backed exact attempts work.  Static-NFA
+   lifecycle/step callbacks still reject exact-attempt registration because the
+   compact state representation merges attempt identity.
+
+Regression hygiene is part of this work: several historical `_unsup` filenames or
+unused `.out` files describe diagnostics that the current compiler no longer emits.
+They must be converted to executable behavior tests or retained only when their
+driver still proves the intended diagnostic; filenames and old golden text are not
+accepted as evidence of a current feature gap.
+
 ## Regression and performance gates
 
 During development, run the directly affected SVA tests first. Before declaring

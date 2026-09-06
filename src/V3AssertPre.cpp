@@ -8823,37 +8823,45 @@ private:
         }
         bodyp->addStmtsp(getProcessAssocArrayDelete(new AstVarRef{flp, activep, VAccess::WRITE}));
 
-        // Resolve every still-live attempt at end of simulation. The process has already
-        // tested every assertion-clock sample that occurred. Thus a live weak attempt succeeds
-        // because its window is incomplete, while a live strong attempt fails; values changed
-        // after the last assertion clock must not create an endpoint at end of simulation.
-        AstVar* const activeCountp = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
-                                                nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
-        activeCountp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        AstBegin* const finalp = new AstBegin{flp, "", nullptr, true};
-        finalp->addDeclsp(activeCountp);
-        const auto addFinalSet = [&](AstVar* setp) {
-            finalp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
-                              getProcessAssocArraySize(new AstVarRef{flp, setp, VAccess::READ})});
-            AstLoop* const finalLoopp = new AstLoop{flp};
-            finalLoopp->addStmtsp(
-                new AstLoopTest{flp, finalLoopp,
-                                new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
-                                           new AstConst{flp, 0}}});
-            if (!nodep->isStrong()) {
-                finalLoopp->addStmtsp(new AstPExprClause{flp});
-            } else {
-                finalLoopp->addStmtsp(new AstPExprClause{flp, false});
-            }
-            finalLoopp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
-                              new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
-                                         new AstConst{flp, 1}}});
-            finalp->addStmtsp(finalLoopp);
-        };
-        if (waitingp) addFinalSet(waitingp);
-        addFinalSet(activep);
+        // Resolve every still-live root attempt at end of simulation.  Use the assertion process
+        // registry as the authority rather than the search bookkeeping above: disable iff and
+        // $assertkill destroy a suspended coroutine immediately, before it can erase its process
+        // key from waitingp/activep.  Counting those stale keys would publish a phantom strong
+        // failure or weak success after a canceled attempt.  The process registry already groups
+        // child branches by root and excludes completed or killed processes.
+        AstNodeStmt* finalp = nullptr;
+        if (AstNodeCoverOrAssert* const assertionp = enclosingAssertion(nodep)) {
+            finalp = newProcessFinalOutcome(assertionp, /*pass=*/!nodep->isStrong());
+        } else {
+            // A liveness-property combiner temporarily detaches its child eventually operands
+            // before lowering them.  Their finalizers are consumed by the outer outcome tree,
+            // so retain local accounting until that combiner installs its root-owned finalizer.
+            AstVar* const activeCountp
+                = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
+                             nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+            activeCountp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstBegin* const localFinalp = new AstBegin{flp, "", nullptr, true};
+            localFinalp->addDeclsp(activeCountp);
+            const auto addFinalSet = [&](AstVar* setp) {
+                localFinalp->addStmtsp(new AstAssign{
+                    flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                    getProcessAssocArraySize(new AstVarRef{flp, setp, VAccess::READ})});
+                AstLoop* const finalLoopp = new AstLoop{flp};
+                finalLoopp->addStmtsp(new AstLoopTest{
+                    flp, finalLoopp,
+                    new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                               new AstConst{flp, 0}}});
+                finalLoopp->addStmtsp(new AstPExprClause{flp, /*pass=*/!nodep->isStrong()});
+                finalLoopp->addStmtsp(new AstAssign{
+                    flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                    new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                               new AstConst{flp, 1}}});
+                localFinalp->addStmtsp(finalLoopp);
+            };
+            if (waitingp) addFinalSet(waitingp);
+            addFinalSet(activep);
+            finalp = localFinalp;
+        }
         if (!usedSenTree) VL_DO_DANGLING(pushDeletep(sentreep), sentreep);
         VL_DO_DANGLING(pushDeletep(condTemplatep), condTemplatep);
 

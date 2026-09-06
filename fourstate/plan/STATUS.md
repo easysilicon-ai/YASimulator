@@ -251,8 +251,9 @@ before legacy two-state optimization.
 - Unequal drive strength, tran/rtran, MOS, trireg, UDP, SDF/specify, SystemC, save/restore, SAIF,
   and automatic toggle/expression/FSM four-state coverage combinations are not part of the
   accepted R2 whitelist. Automatic line coverage is supported.
-- The complete two-state regression has not yet been accepted after the latest changes. The focused
-  four-state matrix passes, while the representative P11 measurements remain.
+- The complete two-state regression passed after the latest changes: 6948 passed, 0 failed, and
+  148 skipped in 65 minutes 53 seconds. The focused four-state matrix passes, while the
+  representative P11 measurements remain.
 - Fastfwd currently fails the frozen R2 single-workload performance gate. Its known-value B2 model
   is about 7.8x slower than B1 with `-O3`, exceeding the plan's 5x single-case threshold. Correctness
   is accepted for this checkpoint; representative-design performance is not.
