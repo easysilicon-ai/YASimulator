@@ -1011,6 +1011,46 @@ class CaseVisitor final : public VNVisitor {
                 nodep->fileline(), new AstConst{nodep->fileline(), AstConst::BitTrue{}}, nullptr});
         }
 
+        // The grouping optimization below evaluates each condition once in a coarse group test
+        // and again in the selected group's exact chain.  V3LiftExpr deliberately keeps impure
+        // case-item expressions at their source position, so preserve their source-order,
+        // once-only semantics with a direct if/else chain.  Pure cases retain the balanced
+        // grouping optimization.
+        bool hasImpureCondition = false;
+        for (AstCaseItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            // AstExprStmt may have a pure result while retaining an impure call for later inlining
+            // at this exact expression position.  A call's cached purity can likewise predate
+            // four-state ABI rewriting.  Keep either shape in the direct chain: the balanced
+            // grouping optimization evaluates group predicates ahead of source order, which
+            // would execute an unreachable item after an earlier item matched.
+            if (itemp->condsp()
+                && (!itemp->condsp()->isPure()
+                    || itemp->condsp()->exists([](const AstExprStmt*) { return true; })
+                    || itemp->condsp()->exists([](const AstNodeFTaskRef*) { return true; }))) {
+                hasImpureCondition = true;
+                break;
+            }
+        }
+        if (hasImpureCondition) {
+            AstIf* rootp = nullptr;
+            AstIf* nextp = nullptr;
+            for (AstCaseItem* itemp = nodep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                AstNode* const stmtsp
+                    = itemp->stmtsp() ? itemp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+                AstNodeExpr* const condp = itemp->condsp()->unlinkFrBack();
+                AstIf* const ifp = new AstIf{itemp->fileline(), condp, stmtsp};
+                if (nextp) {
+                    nextp->addElsesp(ifp);
+                } else {
+                    rootp = ifp;
+                }
+                nextp = ifp;
+            }
+            return rootp;
+        }
+
         // Now build the IF statement tree
         // The tree can be quite huge.  Pull every group of 8 out, and make a OR tree.
         // This reduces the depth for the bottom elements, at the cost of

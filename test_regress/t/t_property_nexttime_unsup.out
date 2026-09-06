@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_property_nexttime_unsup.v:11:45: Unsupported: nexttime tick count exceeds implementation limit of 4294967295
+                                                       : ... note: In instance 't'
+   11 |   assert property (@(posedge clk) nexttime [64'h1_0000_0000] 1'b1);
+      |                                             ^~~~~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

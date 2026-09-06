@@ -301,6 +301,9 @@ module Vt_debug_emitv_t;
             end
             sub.r = 62.0;
             mod_res = (mod_val % 'sh5);
+            sum = $countbits(cyc, 1'h1);
+            sum = $countbits(cyc, 1'h0, );
+            sum = $countbits(cyc, 1'h0, , in);
             $display("%g", $log10(r));
             $display("%g", $ln(r));
             $display("%g", $exp(r));
@@ -679,6 +682,22 @@ module Vt_debug_emitv_t;
     begin : assert_prop_s_always
         assert property (@(posedge clk) s_always ['sh1:
                          'sh2] in
+        ) begin
+        end
+        else begin
+        end
+    end
+    begin : assert_prop_nexttime
+        assert property (@(posedge clk) nexttime ['sh2]
+                          in
+        ) begin
+        end
+        else begin
+        end
+    end
+    begin : assert_prop_s_nexttime
+        assert property (@(posedge clk) s_nexttime [
+                         32'h1] in
         ) begin
         end
         else begin

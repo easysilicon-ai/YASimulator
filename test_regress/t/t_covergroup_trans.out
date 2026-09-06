@@ -11,3 +11,5 @@ cg_array.cp_mix.tr: 1
 cg_array.cp_mix.vals[0]: 1
 cg_array.cp_mix.vals[1]: 0
 cg_array.cp_mix.vals[2]: 0
+cg_enum.cp_enum.idle_to_load_a: 1
+cg_enum.cp_enum.load_a_to_load_b: 1

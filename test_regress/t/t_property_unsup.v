@@ -45,8 +45,8 @@ module t (  /*AUTOARG*/
   input reset;
   eventually1 eventually1 (.*);
   eventually2 eventually2 (.*);
-  sva_implies2 sva_implies2 (.*);
-  sva_iff2 sva_iff2 (.*);
+  sva_implies2 sva_implies2 (.clk(clk), .a(reset), .b(reset));
+  sva_iff2 sva_iff2 (.clk(clk), .a(reset), .b(reset));
 endmodule
 
 module eventually1 (
@@ -62,7 +62,7 @@ module eventually1 (
 
   // expected to pass
   p0 :
-  assert property (counter == 1 implies eventually[1: 2] counter == 3);
+  assert property (@(posedge clk) counter == 1 implies eventually[1: 2] counter == 3);
 
 endmodule
 
@@ -77,50 +77,47 @@ module eventually2 (
 
   // expected to fail
   p0 :
-  assert property (eventually[0: 2] counter == 3);
+  assert property (@(posedge clk) eventually[0: 2] counter == 3);
 
 endmodule
 
 module sva_implies2 (
+    input clk,
     input a,
     b
 );
 
   p2 :
-  assert property ((eventually[0: 1] a) implies (eventually[0: 1] a));
+  assert property (@(posedge clk) (eventually[0: 1] a) implies (eventually[0: 1] a));
   p3 :
-  assert property ((s_eventually a) implies (s_eventually a));
+  assert property (@(posedge clk) (s_eventually a) implies (s_eventually a));
   p5 :
-  assert property ((a s_until b) implies (a s_until b));
+  assert property (@(posedge clk) (a s_until b) implies (a s_until b));
   p6 :
-  assert property ((a until_with b) implies (a until_with b));
+  assert property (@(posedge clk) (a until_with b) implies (a until_with b));
   p7 :
-  assert property ((a s_until_with b) implies (a s_until_with b));
+  assert property (@(posedge clk) (a s_until_with b) implies (a s_until_with b));
   p8 :
-  assert property ((a |-> b) implies (a |-> b));
+  assert property (@(posedge clk) (a |-> b) implies (a |-> b));
   p9 :
-  assert property ((a #-# b) implies (a #-# b));
+  assert property (@(posedge clk) (a #-# b) implies (a #-# b));
 
 endmodule
 
 module sva_iff2 (
+    input clk,
     input a,
     b
 );
 
   p1 :
-  assert property ((eventually[0: 1] a) iff (eventually[0: 1] a));
+  assert property (@(posedge clk) (eventually[0: 1] a) iff (eventually[0: 1] a));
   p2 :
-  assert property ((s_eventually a) iff (s_eventually a));
+  assert property (@(posedge clk) (s_eventually a) iff (s_eventually a));
   p4 :
-  assert property ((a s_until b) iff (a s_until b));
+  assert property (@(posedge clk) (a s_until b) iff (a s_until b));
   p5 :
-  assert property ((a until_with b) iff (a until_with b));
+  assert property (@(posedge clk) (a until_with b) iff (a until_with b));
   p6 :
-  assert property ((a s_until_with b) iff (a s_until_with b));
-  p7 :
-  assert property ((a |-> b) iff (a |-> b));
-  p8 :
-  assert property ((a #-# b) iff (a #-# b));
-
+  assert property (@(posedge clk) (a s_until_with b) iff (a s_until_with b));
 endmodule

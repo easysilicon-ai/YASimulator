@@ -263,6 +263,8 @@ struct VerilatedForceControlSignals;
 class VerilatedVar final : public VerilatedVarProps {
     // MEMBERS
     void* const m_datap;  // Location of data
+    void* m_fourStateUnknownDatap;  // Location of hidden X-or-Z mask, if any
+    void* m_fourStateZDatap;  // Location of hidden Z mask, if any
     const char* const m_namep;  // Name - slowpath
     std::unique_ptr<const VerilatedForceControlSignals>
         m_forceControlSignals;  // Force control signals
@@ -272,7 +274,8 @@ protected:
     friend class VerilatedScope;
     // CONSTRUCTORS
     VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,
-                 VerilatedVarFlags vlflags, int udims, int pdims, bool isParam);
+                 VerilatedVarFlags vlflags, int udims, int pdims, bool isParam,
+                 void* fourStateUnknownDatap = nullptr, void* fourStateZDatap = nullptr);
     VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,
                  VerilatedVarFlags vlflags, int udims, int pdims, bool isParam, uint32_t entSize);
     VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,
@@ -284,6 +287,30 @@ public:
     VerilatedVar(VerilatedVar&&);
     // ACCESSORS
     void* datap() const { return m_datap; }
+    /// Return compiler-generated X-or-Z mask storage, or nullptr for a two-state variable
+    void* fourStateUnknownDatap() const { return m_fourStateUnknownDatap; }
+    /// Return compiler-generated Z mask storage, or nullptr for a two-state variable
+    void* fourStateZDatap() const { return m_fourStateZDatap; }
+    /// Return true when this variable carries compiler-generated X/Z mask storage
+    bool isFourState() const { return m_fourStateUnknownDatap && m_fourStateZDatap; }
+    /// Return true when data and the aliased mask pointer are canonical A/B planes
+    bool isFourStateAb() const {
+        return m_fourStateUnknownDatap
+               && m_fourStateUnknownDatap == m_fourStateZDatap;
+    }
+    /// Attach compiler-generated X-or-Z and Z mask storage to this variable
+    VerilatedVar* fourStateMasks(void* unknownDatap, void* zDatap) {
+        m_fourStateUnknownDatap = unknownDatap;
+        m_fourStateZDatap = zDatap;
+        return this;
+    }
+    /// Attach the canonical B/XZ plane. Aliased metadata pointers distinguish it from legacy
+    /// separate unknown and Z masks without adding per-variable runtime storage.
+    VerilatedVar* fourStateAb(void* xzDatap) {
+        m_fourStateUnknownDatap = xzDatap;
+        m_fourStateZDatap = xzDatap;
+        return this;
+    }
     const char* name() const { return m_namep; }
     bool isParam() const { return m_isParam; }
     const VerilatedForceControlSignals* forceControlSignals() const {
@@ -301,9 +328,12 @@ struct VerilatedForceControlSignals final {
 };
 
 inline VerilatedVar::VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,
-                                  VerilatedVarFlags vlflags, int udims, int pdims, bool isParam)
+                                  VerilatedVarFlags vlflags, int udims, int pdims, bool isParam,
+                                  void* fourStateUnknownDatap, void* fourStateZDatap)
     : VerilatedVarProps{vltype, vlflags, udims, pdims}
     , m_datap{datap}
+    , m_fourStateUnknownDatap{fourStateUnknownDatap}
+    , m_fourStateZDatap{fourStateZDatap}
     , m_namep{namep}
     , m_isParam{isParam} {}
 inline VerilatedVar::VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,
@@ -311,6 +341,8 @@ inline VerilatedVar::VerilatedVar(const char* namep, void* datap, VerilatedVarTy
                                   uint32_t entSize)
     : VerilatedVarProps{vltype, vlflags, udims, pdims, entSize}
     , m_datap{datap}
+    , m_fourStateUnknownDatap{nullptr}
+    , m_fourStateZDatap{nullptr}
     , m_namep{namep}
     , m_isParam{isParam} {}
 inline VerilatedVar::VerilatedVar(
@@ -319,6 +351,8 @@ inline VerilatedVar::VerilatedVar(
     std::unique_ptr<const VerilatedForceControlSignals> forceControlSignals)
     : VerilatedVarProps{vltype, vlflags, udims, pdims}
     , m_datap{datap}
+    , m_fourStateUnknownDatap{nullptr}
+    , m_fourStateZDatap{nullptr}
     , m_namep{namep}
     , m_forceControlSignals{std::move(forceControlSignals)}
     , m_isParam{isParam} {}

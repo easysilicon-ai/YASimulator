@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_sva_fourstate_dynarray.v:114:12: Unsupported: This four-state expression has not been handled
+                                                       : ... note: In instance 't'
+  114 |     values[write_index] = 4'bzx10;
+      |            ^~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sva_fourstate_dynarray.v:119:12: Unsupported: This four-state expression has not been handled
+                                                       : ... note: In instance 't'
+  119 |     values[write_index] = 4'b1111;
+      |            ^~~~~~~~~~~
+%Error: Exiting due to

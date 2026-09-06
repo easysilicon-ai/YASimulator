@@ -66,6 +66,7 @@
 
 #include "V3Const.h"
 #include "V3EmitV.h"
+#include "V3File.h"
 #include "V3Global.h"
 #include "V3Graph.h"
 #include "V3MemberMap.h"
@@ -307,6 +308,13 @@ class TimingSuspendableVisitor final : public VNVisitor {
         if (m_procp) addFlags(m_procp, T_SUSPENDEE | T_SUSPENDER | T_NEEDS_PROC | forceProc);
         iterateChildren(nodep);
     }
+    void visit(AstAwaitObserved* nodep) override {
+        v3Global.setUsesTiming();
+        if (m_procp) {
+            addFlags(m_procp, T_SUSPENDEE | T_SUSPENDER | T_FORCES_PROC | T_NEEDS_PROC);
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
@@ -372,6 +380,10 @@ class TimingSuspendableVisitor final : public VNVisitor {
                         P_CALL};
 
         if (m_underFork) addFlags(nodep, T_NEEDS_PROC | T_ALLOCS_PROC);
+        // Earlier lowering passes may insert code that directly references vlProcess without
+        // adding another timing-control node. Honor that explicit requirement when building the
+        // process dependency graph so awaits in the same branch retain the process handle.
+        if (nodep->needProcess()) addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
 
         m_procp = nodep;
         m_underFork = 0;
@@ -387,6 +399,11 @@ class TimingSuspendableVisitor final : public VNVisitor {
         if (nodep->isTimingControl() && m_procp) {
             addFlags(m_procp, T_SUSPENDEE | T_SUSPENDER);
             m_underFork |= F_MIGHT_SUSPEND;
+        }
+        // Immediate-start forks are used for deferred assertion reports.  The child must keep
+        // the executing process as its parent so process flush points can cancel pending reports.
+        if (nodep->deferredParent() && m_procp) {
+            addFlags(m_procp, T_FORCES_PROC | T_NEEDS_PROC);
         }
         m_underFork |= F_MIGHT_NEED_PROC;
         iterateChildren(nodep);
@@ -457,6 +474,48 @@ public:
 // ######################################################################
 //  Transform nodes affected by timing
 
+class DynamicSampleCollector final : public VNVisitor {
+    // STATE
+    const std::function<AstVarScope*(AstSampled*)> m_makeTempp;
+    std::vector<AstNodeStmt*>& m_updates;
+
+    static bool needsDynamicStorage(const AstSampled* nodep) {
+        bool dynamic = false;
+        nodep->exprp()->foreach([&](const AstVarRef* const refp) {
+            const AstVarScope* const vscp = refp->varScopep();
+            if (vscp && VN_IS(vscp->scopep()->modp(), Class)) dynamic = true;
+        });
+        return dynamic;
+    }
+
+    void visit(AstSampled* nodep) override {
+        if (!needsDynamicStorage(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
+        FileLine* const flp = nodep->fileline();
+        AstVarScope* const sampleVscp = m_makeTempp(nodep);
+        AstNodeExpr* const exprp = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
+        m_updates.push_back(
+            new AstAssign{flp, new AstVarRef{flp, sampleVscp, VAccess::WRITE}, exprp});
+        nodep->replaceWith(new AstVarRef{flp, sampleVscp, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    // A later timing control owns the samples in its continuation.
+    void visit(AstEventControl* nodep) override {}
+    void visit(AstCAwait* nodep) override {}
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    DynamicSampleCollector(AstNode* nodep,
+                           const std::function<AstVarScope*(AstSampled*)>& makeTempp,
+                           std::vector<AstNodeStmt*>& updates)
+        : m_makeTempp{makeTempp}
+        , m_updates{updates} {
+        iterate(nodep);
+    }
+};
+
 class TimingControlVisitor final : public VNVisitor {
     // NODE STATE
     //  Ast{Always,NodeCCall,Fork,NodeAssign}::user1()  -> bool.         Set true if the node has
@@ -502,6 +561,7 @@ class TimingControlVisitor final : public VNVisitor {
     V3UniqueNames m_intraLsbNames{"__Vintralsb"};  // Intra assign delay LSB var names
     V3UniqueNames m_trigSchedNames{"__VtrigSched"};  // Trigger scheduler name generator
     V3UniqueNames m_dynTrigNames{"__VdynTrigger"};  // Dynamic trigger name generator
+    V3UniqueNames m_dynSampleNames{"__VdynSample"};  // Dynamic sampled-value name generator
 
     // DTypes
     AstBasicDType* m_forkDtp = nullptr;  // Fork variable type
@@ -511,6 +571,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstVarScope* m_delaySchedp = nullptr;  // Global delay scheduler
     AstVarScope* m_dynamicSchedp = nullptr;  // Global dynamic trigger scheduler
     AstVarScope* m_processSchedp = nullptr;  // Global Active-region process scheduler
+    AstVarScope* m_observedSchedp = nullptr;  // Global Observed-region process scheduler
     AstVarScope* m_reactiveSchedp = nullptr;  // Global Reactive-region scheduler
     AstSenTree* m_delaySensesp = nullptr;  // Domain to trigger if a delayed coroutine is resumed
     AstSenTree* m_dynamicSensesp = nullptr;  // Domain to trigger if a dynamic trigger is set
@@ -613,7 +674,16 @@ class TimingControlVisitor final : public VNVisitor {
         m_netlistp->processSchedulerp(m_processSchedp);
         return m_processSchedp;
     }
-    // Creates the scheduler that owns program-block coroutines awaiting the Reactive region
+    // Creates the scheduler for deferred assertions awaiting the Observed region
+    AstVarScope* getCreateObservedScheduler() {
+        if (m_observedSchedp) return m_observedSchedp;
+        AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
+        m_netlistp->typeTablep()->addTypesp(dtypep);
+        m_observedSchedp = m_scopeTopp->createTemp("__VobservedSched", dtypep);
+        m_netlistp->observedSchedulerp(m_observedSchedp);
+        return m_observedSchedp;
+    }
+    // Creates the scheduler that owns coroutines awaiting the Reactive region
     AstVarScope* getCreateReactiveScheduler() {
         if (m_reactiveSchedp) return m_reactiveSchedp;
         AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
@@ -1058,6 +1128,28 @@ class TimingControlVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
     }
+    void visit(AstAwaitObserved* nodep) override {
+        FileLine* const flp = nodep->fileline();
+        AstCExpr* const awaitp = new AstCExpr{flp, AstCExpr::Pure{}};
+        // The scheduler mutates its opaque C++ state, but this is not a write to an HDL value.
+        // Marking this READWRITE creates a false combinational dependency between the process
+        // enqueue and the Observed-region resume loop.
+        AstVarScope* const schedulerp
+            = nodep->reactive() ? getCreateReactiveScheduler() : getCreateObservedScheduler();
+        awaitp->add(new AstVarRef{flp, schedulerp, VAccess::READ});
+        awaitp->add(nodep->committed() ? ".deferCommitted(vlProcess, \"" : ".defer(vlProcess, \"");
+        awaitp->add(V3OutFormatter::quoteNameControls(flp->filename()));
+        awaitp->add("\", " + std::to_string(flp->lineno()) + ")");
+        AstNodeStmt* const awaitStmtp = new AstCAwait{flp, awaitp};
+        if (nodep->deferredReport()) {
+            AstCStmt* const markp = new AstCStmt{flp, "vlProcess->deferredAssertionReport(true);"};
+            AstNode::addNext<AstNodeStmt, AstNodeStmt>(markp, awaitStmtp);
+            nodep->replaceWith(markp);
+        } else {
+            nodep->replaceWith(awaitStmtp);
+        }
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstDelay* nodep) override {
         UASSERT_OBJ(!nodep->isCycleDelay(), nodep,
                     "Cycle delays should have been handled in V3AssertPre");
@@ -1123,9 +1215,14 @@ class TimingControlVisitor final : public VNVisitor {
         addDebugInfo(delayMethodp);
         // Create the co_await
         AstNode* const awaitp = new AstCAwait{flp, delayMethodp, getCreateDelaySenTree()};
-        // Relink child statements after the co_await
-        if (AstNode* const stmtsp = nodep->stmtsp()) {
-            awaitp->addNext(stmtsp->unlinkFrBackWithNext());
+        AstNode* const stmtsp
+            = nodep->stmtsp() ? nodep->stmtsp()->unlinkFrBackWithNext() : nullptr;
+        if (m_hasProcess) {
+            AstCStmt* const flushp = new AstCStmt{flp, "vlProcess->flushDeferredAssertions();"};
+            awaitp->addNext(flushp);
+            if (stmtsp) AstNode::addNext<AstNode, AstNode>(flushp, stmtsp);
+        } else if (stmtsp) {
+            awaitp->addNext(stmtsp);
         }
         nodep->replaceWith(awaitp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -1141,9 +1238,22 @@ class TimingControlVisitor final : public VNVisitor {
             return;
         }
         FileLine* const flp = nodep->fileline();
+        AstCStmt* const flushp
+            = m_hasProcess ? new AstCStmt{flp, "vlProcess->flushDeferredAssertions();"} : nullptr;
+        const bool dynamicTrigger = needDynamicTrigger(nodep->sentreep());
+        std::vector<AstNodeStmt*> dynamicSampleUpdates;
+        if (dynamicTrigger && nodep->stmtsp()) {
+            DynamicSampleCollector{nodep->stmtsp(),
+                                   [&](AstSampled* const sampledp) {
+                                       return createTemp(sampledp->fileline(),
+                                                         m_dynSampleNames.get(sampledp),
+                                                         sampledp->dtypep(), nodep);
+                                   },
+                                   dynamicSampleUpdates};
+        }
         // Relink child statements after the event control
         if (nodep->stmtsp()) nodep->addNextHere(nodep->stmtsp()->unlinkFrBackWithNext());
-        if (needDynamicTrigger(nodep->sentreep())) {
+        if (dynamicTrigger) {
             // Create the trigger variable and init it with 0
             AstVarScope* const trigvscp
                 = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findBitDType(), nodep);
@@ -1178,6 +1288,19 @@ class TimingControlVisitor final : public VNVisitor {
                 = new AstLogNot{flp, new AstVarRef{flp, trigvscp, VAccess::READ}};
             AstLoop* const loopp = new AstLoop{flp};
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
+            if (!dynamicSampleUpdates.empty()) {
+                auto* const sampleMethodp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
+                    VCMethod::SCHED_SAMPLING};
+                sampleMethodp->dtypeSetVoid();
+                addProcessInfo(sampleMethodp);
+                addEventDebugInfo(sampleMethodp, sentreep);
+                loopp->addStmtsp(
+                    new AstCAwait{flp, sampleMethodp, getCreateDynamicTriggerSenTree()});
+                for (AstNodeStmt* const updatep : dynamicSampleUpdates) {
+                    loopp->addStmtsp(updatep);
+                }
+            }
             loopp->addStmtsp(awaitEvalp);
             // Put pre updates before the trigger check and assignment
             for (AstNodeStmt* const stmtp : senResults.m_preUpdates) loopp->addStmtsp(stmtp);
@@ -1203,6 +1326,7 @@ class TimingControlVisitor final : public VNVisitor {
             AstCAwait* const awaitResumep = awaitEvalp->cloneTree(false);
             VN_AS(awaitResumep->exprp(), CMethodHard)->method(VCMethod::SCHED_RESUMPTION);
             AstNode::addNext<AstNodeStmt, AstNodeStmt>(loopp, awaitResumep);
+            if (flushp) { AstNode::addNext<AstNodeStmt, AstNodeStmt>(awaitResumep, flushp); }
             // Replace the event control with one explicit stmt chain:
             //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption
             AstNodeStmt* chainp = nullptr;
@@ -1233,6 +1357,7 @@ class TimingControlVisitor final : public VNVisitor {
             addEventDebugInfo(triggerMethodp, sentreep);
             // Create the co_await
             AstCAwait* const awaitp = new AstCAwait{flp, triggerMethodp, sentreep};
+            if (flushp) { AstNode::addNext<AstNodeStmt, AstNodeStmt>(awaitp, flushp); }
             nodep->replaceWith(awaitp);
         }
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -1490,7 +1615,14 @@ class TimingControlVisitor final : public VNVisitor {
         m_procp = nodep;
         if (m_hasProcess) nodep->setNeedProcess();
         iterateChildren(nodep);
-        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
+        const AstFork* const forkp = VN_CAST(nodep->backp(), Fork);
+        // Observed deferred reports are resumed directly by their region scheduler.  Giving
+        // these branch processes an Active/Reactive scheduler is unnecessary and, for a
+        // structural assertion, would leak a vlProcess reference into static evaluation code
+        // when V3Fork extracts the branch task.
+        if (hasFlags(nodep, T_HAS_PROC) && !(forkp && forkp->deferredReport())) {
+            addProcessScheduler(nodep);
+        }
     }
     void visit(AstFork* nodep) override {
         if (nodep->user1SetOnce()) return;

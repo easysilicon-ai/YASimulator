@@ -42,6 +42,12 @@ CPPFLAGS += -DVL_LOCK_SPINS=10000
 ifeq ($(CFG_WITH_LONGTESTS),yes)
   ifeq ($(DRIVER_STD),newest)
     CPPFLAGS += $(CFG_CXXFLAGS_STD)
+    # Timing requires coroutine support.  Keep its standard-selection flag
+    # last, as CFG_CXXFLAGS_STD may otherwise downgrade it (notably on macOS,
+    # where the compiler default is too old and this variable is nonempty).
+    ifneq ($(VM_TIMING),0)
+      CPPFLAGS += $(CFG_CXXFLAGS_COROUTINES)
+    endif
   endif
 endif
 

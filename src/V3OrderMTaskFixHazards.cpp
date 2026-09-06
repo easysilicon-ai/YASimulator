@@ -147,6 +147,30 @@ public:
 };
 
 //######################################################################
+// CoroutineCallVisitor
+
+// Scan node, indicate whether it contains a call that starts a coroutine.  Starting a coroutine
+// can immediately suspend it on one of the model-global timing schedulers.  Those schedulers are
+// deliberately single-threaded, so two MTasks must not start coroutines concurrently even when
+// the HDL variables accessed by the MTasks are otherwise disjoint.
+class CoroutineCallVisitor final : public VNVisitorConst {
+    bool m_hasCoroutineCall = false;
+
+    void visit(AstNodeCCall* nodep) override {
+        if (nodep->funcp()->isCoroutine()) m_hasCoroutineCall = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    explicit CoroutineCallVisitor(AstNode* nodep) { iterateConst(nodep); }
+
+public:
+    static bool hasCoroutineCall(AstNode* nodep) {
+        return CoroutineCallVisitor{nodep}.m_hasCoroutineCall;
+    }
+};
+
+//######################################################################
 // FixDataHazards
 
 class FixDataHazards final {
@@ -301,6 +325,14 @@ class FixDataHazards final {
         return false;
     }
 
+    bool hasCoroutineHazard(LogicMTask* mtaskp) {
+        for (const OrderMoveVertex& mVtx : mtaskp->vertexList()) {
+            OrderLogicVertex* const lvtxp = mVtx.logicp();
+            if (lvtxp && CoroutineCallVisitor::hasCoroutineCall(lvtxp->nodep())) return true;
+        }
+        return false;
+    }
+
     // CONSTRUCTOR
     FixDataHazards(OrderMTaskGraph& mTaskGraph)
         : m_mTaskGraph{mTaskGraph} {
@@ -346,6 +378,17 @@ class FixDataHazards final {
             }
             serializeMTasks(m_scratch);
         }
+
+        // A coroutine can immediately register itself with a timing scheduler.  Scheduler queues
+        // are consumed by the main evaluation thread and are not safe for concurrent mutation by
+        // independent MTasks.  Serialize only the MTasks that can start a coroutine; surrounding
+        // RTL logic remains available for parallel execution.
+        m_scratch.clear();
+        for (V3GraphVertex& vtx : m_mTaskGraph.vertices()) {
+            LogicMTask& mtask = static_cast<LogicMTask&>(vtx);
+            if (hasCoroutineHazard(&mtask)) m_scratch.push_back(&mtask);
+        }
+        serializeMTasks(m_scratch);
     }
 
 public:

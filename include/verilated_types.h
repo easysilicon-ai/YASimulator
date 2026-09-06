@@ -312,6 +312,7 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
         = nullptr;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
     VlProcessScheduler* m_schedulerp = nullptr;  // Scheduler for the process's simulation region
+    bool m_deferredAssertionReport = false;  // Process executes a pending deferred assertion
     void* m_suspendedCorop = nullptr;  // Coroutine deferred by process::suspend()
     void (*m_suspendedDeleterp)(void*) = nullptr;  // Destructor for m_suspendedCorop
     void* m_foreverCorop = nullptr;  // Coroutine chain blocked by wait(0)
@@ -376,9 +377,12 @@ public:
         const std::set<VlProcess*> children = m_children;
         for (VlProcess* childp : children) childp->disable();
     }
+    void flushDeferredAssertions();
     void forkSyncOnKill(VlForkSyncState* forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
+    bool deferredAssertionReport() const { return m_deferredAssertionReport; }
+    void deferredAssertionReport(bool flag) { m_deferredAssertionReport = flag; }
     VlProcessScheduler* schedulerp() const { return m_schedulerp; }
     void schedulerp(VlProcessScheduler* schedulerp) {
         if (!m_schedulerp) m_schedulerp = schedulerp;
@@ -388,6 +392,7 @@ public:
             if (!childp->completed()) return false;
         return true;
     }
+    VlProcess* parentp() const { return m_parentp.get(); }
     // Coroutine plumbing is expressed as void* here to keep <coroutine> private to timing support.
     void suspendedCoroutine(void* corop, void (*deleterp)(void*));
     void foreverCoroutine(void* corop, void (*deleterp)(void*));
@@ -402,6 +407,23 @@ public:
     static void currentp(VlProcess* processp) VL_MT_UNSAFE { t_currentp = processp; }
     // Return process RNG if in a process, else thread RNG
     static VlRNG& currentRng() VL_MT_SAFE;
+};
+
+/// Registers one process-backed concurrent assertion attempt for $assertkill.
+class VlAssertionProcessGuard final {
+    VerilatedContext* const m_contextp;
+    VlProcess* const m_processp;
+
+public:
+    VlAssertionProcessGuard(VerilatedContext* contextp, VerilatedAssertType_t type,
+                            VerilatedAssertDirectiveType_t directive, VlAssertionState* statep,
+                            const VlAssertionAttempt* attemptp, const VlProcessRef& processp)
+        : m_contextp{contextp}
+        , m_processp{processp.get()} {
+        m_contextp->assertProcessRegister(type, directive, statep, attemptp, processp);
+    }
+    ~VlAssertionProcessGuard() { m_contextp->assertProcessUnregister(m_processp); }
+    VL_UNCOPYABLE(VlAssertionProcessGuard);
 };
 
 inline std::string VL_TO_STRING(const VlProcessRef&) { return std::string("process"); }
@@ -561,6 +583,7 @@ public:
     int linenum() const { return m_linenum; }
     bool get(QData& addrr, std::string& valuer);
     void setData(void* valuep, const std::string& rhs);
+    void setDataFourstate(void* valuep, void* xzp, const std::string& rhs);
 };
 
 class VlWriteMem final {
@@ -573,6 +596,7 @@ public:
     ~VlWriteMem();
     bool isOpen() const { return m_fp != nullptr; }
     void print(QData addr, bool addrstamp, const void* valuep);
+    void printFourstate(QData addr, bool addrstamp, const void* valuep, const void* xzp);
 };
 
 template <typename T_Class>
@@ -685,6 +709,18 @@ public:
         clear();
         m_deque.resize(size, atDefault());
     }
+    // Compiler-internal four-state shadow helpers.  The ordinary dynamic array keeps its
+    // existing SystemVerilog API; parallel mask arrays use these methods to establish the
+    // element default and to initialize newly allocated elements atomically.
+    void default_set(const T_Value& value) {
+        clear();
+        m_defaultValue = value;
+    }
+    void renew_fill(size_t size, const T_Value& value) {
+        m_defaultValue = value;
+        clear();
+        m_deque.resize(size, value);
+    }
     // Dynamic array new[]() becomes a renew_copy()
     void renew_copy(size_t size, const VlQueue<T_Value, N_MaxSize>& rhs) {
         if (size == 0) {
@@ -692,6 +728,17 @@ public:
         } else {
             *this = rhs;
             m_deque.resize(size, atDefault());
+        }
+    }
+    void renew_copy_fill(size_t size, const VlQueue<T_Value, N_MaxSize>& rhs,
+                         const T_Value& value) {
+        m_defaultValue = value;
+        if (size == 0) {
+            clear();
+        } else {
+            *this = rhs;
+            m_defaultValue = value;
+            m_deque.resize(size, value);
         }
     }
     // Unpacked array new[]() becomes a renew_copy()
@@ -1113,6 +1160,12 @@ public:
     bool empty() const { return m_map.empty(); }
     // Clear array. Verilog: function void delete([input index])
     void clear() { m_map.clear(); }
+    // Compiler-internal four-state shadow helper.  Parallel mask arrays use this to reset
+    // their element default without changing the ordinary SystemVerilog associative-array API.
+    void default_set(const T_Value& value) {
+        clear();
+        m_defaultValue = value;
+    }
     void erase(const T_Key& index) { m_map.erase(index); }
     // Return 0/1 if element exists. Verilog: function int exists(input index)
     int exists(const T_Key& index) const { return m_map.find(index) != m_map.end(); }

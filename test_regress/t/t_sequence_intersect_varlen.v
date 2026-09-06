@@ -23,6 +23,7 @@ module t (
 
   int f_var = 0;
   int f_ieee = 0;
+  int f_ieee_ref = 0;
   int f_collapse = 0;
   int f_over = 0;
 
@@ -48,7 +49,14 @@ module t (
   // IEEE 16.9.6 canonical: one variable + one fixed operand, common length {4}.
   ap_ieee :
   assert property (disable iff (cyc < 2) a |-> ((a ##[1:5] b) intersect (c ##2 d ##2 e)))
-  else f_ieee <= f_ieee + 1;
+  else f_ieee++;
+
+  // Only the length-4 realization of the left operand can intersect the
+  // fixed length-4 right operand.  This fixed sequence is an independent
+  // executable oracle for both the selected checks and per-attempt failures.
+  ap_ieee_ref :
+  assert property (disable iff (cyc < 2) a |-> ((a && c) ##2 d ##2 (b && e)))
+  else f_ieee_ref++;
 
   // Common length collapses to {0}: (a ##[0:3] b) intersect c == a & b & c,
   // so this implication never fails (exercises the bare-boolean lowering path).
@@ -65,7 +73,8 @@ module t (
 
   final begin
     `checkd(f_var, 7);
-    `checkd(f_ieee, 41);
+    `checkd(f_ieee, 43);
+    `checkd(f_ieee_ref, 43);
     `checkd(f_collapse, 0);
     `checkd(f_over, 84);
   end

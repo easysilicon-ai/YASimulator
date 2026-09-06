@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_property_eventually_sequence_limit_unsup.v:10:35: Unsupported: eventually endpoint expansion exceeds --assert-unroll-limit
+                                                                        : ... note: In instance 't'
+   10 |   assert property (@(posedge clk) s_eventually [0:0] (1'b1 ##[1:2] 1'b1));
+      |                                   ^~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

@@ -35,6 +35,7 @@ module t (
   int count_fail8 = 0;
   int count_fail9 = 0;
   int count_fail10 = 0;
+  bit check_pending = 0;
 
   // Test 1: accept_on (async) -- property succeeds when cnd_a fires
   assert property (@(posedge clk) disable iff (cyc < 2) accept_on (cnd_a) body)
@@ -92,15 +93,23 @@ module t (
     end
     else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
-      `checkd(count_fail1, 14);
-      `checkd(count_fail2, 64);  // One other sim: 66
+      check_pending <= 1'b1;
+    end
+  end
+
+  // Concurrent assertion action blocks execute in Reactive, after this clock's Active region.
+  // Check on the following negedge so the final sampled outcome is included.
+  always @(negedge clk) begin
+    if (check_pending) begin
+      `checkd(count_fail1, 15);
+      `checkd(count_fail2, 66);
       `checkd(count_fail3, 14);
       `checkd(count_fail4, 64);
       `checkd(count_fail5, 31);  // One other sim: 32
       `checkd(count_fail6, 59);  // One other sim: 60
-      `checkd(count_fail7, 14);  // One other sim: 15
+      `checkd(count_fail7, 15);
       `checkd(count_fail8, 10);
-      `checkd(count_fail9, 14);  // One other sim: 15
+      `checkd(count_fail9, 15);
       `checkd(count_fail10, 14);
       $write("*-* All Finished *-*\n");
       $finish;

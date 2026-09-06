@@ -7,18 +7,10 @@
                                    : ... note: In instance 't'
    14 |   assert property (always [5:2] a);
       |                              ^
-%Error: t/t_prop_always_bad.v:15:28: Expecting expression to be constant, but variable isn't const: 'x'
-                                   : ... note: In instance 't'
-   15 |   assert property (always [x:3] a);
-      |                            ^
 %Error: t/t_prop_always_bad.v:15:28: always range low bound must be a constant expression (IEEE 1800-2023 16.12.11)
                                    : ... note: In instance 't'
    15 |   assert property (always [x:3] a);
       |                            ^
-%Error: t/t_prop_always_bad.v:16:30: Expecting expression to be constant, but variable isn't const: 'x'
-                                   : ... note: In instance 't'
-   16 |   assert property (always [1:x] a);
-      |                              ^
 %Error: t/t_prop_always_bad.v:16:30: always range high bound must be a constant expression (IEEE 1800-2023 16.12.11)
                                    : ... note: In instance 't'
    16 |   assert property (always [1:x] a);

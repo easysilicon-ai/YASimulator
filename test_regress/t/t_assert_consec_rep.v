@@ -25,12 +25,20 @@ module t (
   wire c = crc[8];
   wire d = crc[12];
 
+  bit a_d1;
+  bit a_d2;
+  bit a_d3;
+  bit b_d1;
+  bit b_d2;
+  int expected_fail6 = 0;
+
   int count_fail1 = 0;
   int count_fail2 = 0;
   int count_fail3 = 0;
   int count_fail4 = 0;
   int count_fail5 = 0;
   int count_fail6 = 0;
+  int count_pass6 = 0;
   int count_fail7 = 0;
   int count_fail8 = 0;
   int count_fail9 = 0;
@@ -71,7 +79,8 @@ module t (
 
   // Test 6: a[*1:3] ##1 b -- bounded range in SExpr
   assert property (@(posedge clk) a [* 1:3] ##1 b)
-  else count_fail6 <= count_fail6 + 1;
+  count_pass6++;
+  else count_fail6++;
 
   // Test 7: a[+] ##1 b -- one-or-more in SExpr
   assert property (@(posedge clk) a [+] ##1 b)
@@ -145,6 +154,17 @@ module t (
 `ifdef TEST_VERBOSE
     $write("[%0t] cyc==%0d crc=%x a=%b b=%b c=%b d=%b\n", $time, cyc, crc, a, b, c, d);
 `endif
+    // Independent per-attempt oracle for a[*1:3] ##1 b.  One start exhausts only when none of
+    // its three legal repetition endpoints matched; a later endpoint cannot erase an earlier
+    // success or create another failure for the same start.
+    if (!(a_d3 && b_d2 || a_d3 && a_d2 && b_d1 || a_d3 && a_d2 && a_d1 && b)) begin
+      expected_fail6 <= expected_fail6 + 1;
+    end
+    a_d3 <= a_d2;
+    a_d2 <= a_d1;
+    a_d1 <= a;
+    b_d2 <= b_d1;
+    b_d1 <= b;
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == 0) begin
@@ -157,10 +177,16 @@ module t (
       `checkd(count_fail3, 9);
       `checkd(count_fail4, 49);
       `checkd(count_fail5, 0);
-      // NFA merge-node range [*M:N] over-counts rejects; match
-      // detection is correct, only reject counting is imprecise
-      `checkd(count_fail6, 59);  // All other sims: 51
+      `checkd(expected_fail6, 68);
+      `checkd(count_fail6, expected_fail6);
+      // Nine starts have two matching repetition endpoints, but a property action executes at
+      // most once for each evaluation attempt.  Cover sequence tests retain all endpoints.
+      `checkd(count_pass6, 31);
       `checkd(count_fail7, 51);
+      // Per-attempt all-endpoint behavior is independently checked by
+      // t_assert_consec_rep_unbounded_antecedent.
+      // Process-backed action blocks run together in Reactive. Same-tick nonblocking updates to
+      // this counter coalesce, matching ordinary SystemVerilog NBA semantics.
       `checkd(count_fail8, 20);
       // IEEE 1800-2023 16.9.2 permits empty match of [*0]; NFA reports
       // rejects on each tick while others suppress

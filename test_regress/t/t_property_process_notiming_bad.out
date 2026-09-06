@@ -1,0 +1,6 @@
+%Error-NOTIMING: t/t_property_process_timing_bad.v:12:37: Temporal assertion process requires --timing
+                                                        : ... note: In instance 't'
+   12 |   assert property (@(posedge clk) a until b);
+      |                                     ^~~~~
+                 ... For error description see https://verilator.org/warn/NOTIMING?v=latest
+%Error: Exiting due to

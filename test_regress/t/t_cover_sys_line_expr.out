@@ -200,8 +200,8 @@
 +000010  point: type=branch comment=if hier=top.t
 -000000  point: type=branch comment=else hier=top.t
 ~000010     if (($countbits(123, 2) != 0) && foo) bump <= bump + 1;
--000000  point: type=expr comment=(($countbits(32'sh7b, 32'sh2, , 32'sh2) != 32'sh0)==0) => 0 hier=top.t
-+000010  point: type=expr comment=(($countbits(32'sh7b, 32'sh2, , 32'sh2) != 32'sh0)==1 && foo==1) => 1 hier=top.t
+-000000  point: type=expr comment=(($countbits(32'sh7b, 32'sh2) != 32'sh0)==0) => 0 hier=top.t
++000010  point: type=expr comment=(($countbits(32'sh7b, 32'sh2) != 32'sh0)==1 && foo==1) => 1 hier=top.t
 -000000  point: type=expr comment=(foo==0) => 0 hier=top.t
 +000010  point: type=branch comment=if hier=top.t
 -000000  point: type=branch comment=else hier=top.t

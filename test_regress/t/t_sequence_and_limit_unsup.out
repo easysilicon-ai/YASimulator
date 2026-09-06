@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_sequence_and_limit_unsup.v:13:5: Unsupported: sequence 'and' endpoint expansion exceeds --assert-unroll-limit
+                                                       : ... note: In instance 't'
+   13 |     @(posedge clk)
+      |     ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sequence_and_limit_unsup.v:23:37: Unsupported: sequence 'and' match items in this sequence composition (IEEE 1800-2023 16.9.5, 16.10, 16.11)
+                                                        : ... note: In instance 't'
+   23 |         (((a, saved = 1) ##[1:$] a) and
+      |                                     ^~~
+%Error-UNSUPPORTED: t/t_sequence_and_limit_unsup.v:30:5: Unsupported: sequence 'and' endpoint expansion exceeds --assert-unroll-limit
+                                                       : ... note: In instance 't'
+   30 |     @(posedge clk)
+      |     ^
+%Error: Exiting due to

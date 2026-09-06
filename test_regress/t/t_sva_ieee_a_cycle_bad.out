@@ -1,0 +1,6 @@
+%Error: t/t_sva_ieee_a_cycle_bad.v:11:12: Recursive sequence call: 'seq_sva_028_a' (IEEE 1800-2023 16.8)
+                                        : ... note: In instance 't'
+   11 |   sequence seq_sva_028_a;
+      |            ^~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

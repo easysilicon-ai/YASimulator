@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=['--assert', '--binary'])
+test.compile(verilator_flags2=['--assert', '--binary', '--coverage-user'])
 
 test.execute()
 

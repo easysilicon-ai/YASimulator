@@ -1,20 +1,42 @@
-%Error-UNSUPPORTED: t/t_property_unsup.v:65:41: Unsupported: eventually[] (in property expression)
-   65 |   assert property (counter == 1 implies eventually[1: 2] counter == 3);
-      |                                         ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:91:36: Unsupported: eventually embedded inside a complex property expression
+                                              : ... note: In instance 't.sva_implies2'
+   91 |   assert property (@(posedge clk) (eventually[0: 1] a) implies (eventually[0: 1] a));
+      |                                    ^~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_unsup.v:80:20: Unsupported: eventually[] (in property expression)
-   80 |   assert property (eventually[0: 2] counter == 3);
-      |                    ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_unsup.v:90:21: Unsupported: eventually[] (in property expression)
-   90 |   assert property ((eventually[0: 1] a) implies (eventually[0: 1] a));
-      |                     ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_unsup.v:90:50: Unsupported: eventually[] (in property expression)
-   90 |   assert property ((eventually[0: 1] a) implies (eventually[0: 1] a));
-      |                                                  ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_unsup.v:112:21: Unsupported: eventually[] (in property expression)
-  112 |   assert property ((eventually[0: 1] a) iff (eventually[0: 1] a));
-      |                     ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_unsup.v:112:46: Unsupported: eventually[] (in property expression)
-  112 |   assert property ((eventually[0: 1] a) iff (eventually[0: 1] a));
-      |                                              ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:93:36: Unsupported: eventually embedded inside a complex property expression
+                                              : ... note: In instance 't.sva_implies2'
+   93 |   assert property (@(posedge clk) (s_eventually a) implies (s_eventually a));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:95:38: Unsupported: 's_until' embedded inside a complex property expression
+                                              : ... note: In instance 't.sva_implies2'
+   95 |   assert property (@(posedge clk) (a s_until b) implies (a s_until b));
+      |                                      ^~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:97:38: Unsupported: 'until_with' embedded inside a complex property expression
+                                              : ... note: In instance 't.sva_implies2'
+   97 |   assert property (@(posedge clk) (a until_with b) implies (a until_with b));
+      |                                      ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:99:38: Unsupported: 's_until_with' embedded inside a complex property expression
+                                              : ... note: In instance 't.sva_implies2'
+   99 |   assert property (@(posedge clk) (a s_until_with b) implies (a s_until_with b));
+      |                                      ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:114:36: Unsupported: eventually embedded inside a complex property expression
+                                               : ... note: In instance 't.sva_iff2'
+  114 |   assert property (@(posedge clk) (eventually[0: 1] a) iff (eventually[0: 1] a));
+      |                                    ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:116:36: Unsupported: eventually embedded inside a complex property expression
+                                               : ... note: In instance 't.sva_iff2'
+  116 |   assert property (@(posedge clk) (s_eventually a) iff (s_eventually a));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:118:38: Unsupported: 's_until' embedded inside a complex property expression
+                                               : ... note: In instance 't.sva_iff2'
+  118 |   assert property (@(posedge clk) (a s_until b) iff (a s_until b));
+      |                                      ^~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:120:38: Unsupported: 'until_with' embedded inside a complex property expression
+                                               : ... note: In instance 't.sva_iff2'
+  120 |   assert property (@(posedge clk) (a until_with b) iff (a until_with b));
+      |                                      ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_unsup.v:122:38: Unsupported: 's_until_with' embedded inside a complex property expression
+                                               : ... note: In instance 't.sva_iff2'
+  122 |   assert property (@(posedge clk) (a s_until_with b) iff (a s_until_with b));
+      |                                      ^~~~~~~~~~~~
 %Error: Exiting due to

@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_sva_fourstate_top.v:14:25: Unsupported: Four-state top-level inout requires --pins-inout-enables
+   14 |     inout  tri   [6:0]  io7,
+      |                         ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

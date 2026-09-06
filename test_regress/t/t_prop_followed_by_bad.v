@@ -15,17 +15,11 @@ module t (  /*AUTOARG*/
   reg b = 0;
   reg c = 0;
 
-  // True multi-cycle sequence LHS of followed-by is not yet supported.
-  // IEEE 1800-2023 16.12.9 allows sequence_expr #-# property_expr, but the
-  // NFA needs a different fail detector for sequence-failure than for
-  // boolean-failure (see V3AssertNfa::buildImplication). Rejected with an
-  // explicit UNSUPPORTED message.
-  assert property (@(posedge clk) (a ##1 b) #-# c);
-
-  // Followed-by embedded inside boolean property connectives (`implies`, `iff`)
-  // is currently unsupported: NFA claims the assertion but only routes
-  // top-level / directly-reachable AstImplication through the followed-by
-  // NFA builder. A loud UNSUPPORTED beats a silent lowering-as-plain-implication.
-  assert property (@(posedge clk) (a #-# b) iff c);
+  // Followed-by is a property operator, not a sequence operator.  Nested
+  // property use is covered by t_property_binary_temporal; keep this _bad
+  // test for the genuinely illegal sequence-declaration placement.
+  sequence s_bad;
+    a #-# b;
+  endsequence
 
 endmodule

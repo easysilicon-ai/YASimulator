@@ -4,6 +4,14 @@
 // SPDX-FileCopyrightText: 2020 Yossi Nivin
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv, expv) do if ((gotv) !== (expv)) begin \
+    $write("%%Error: %s:%0d: got=%0d exp=%0d\n", `__FILE__, `__LINE__, (gotv), (expv)); \
+    `stop; \
+  end while (0)
+// verilog_format: on
+
 module t (
     input clk
 );
@@ -20,6 +28,13 @@ module t (
   reg [31:0] ctrl0;
   reg [31:0] ctrl1;
   reg [31:0] ctrl2;
+
+  int control_calls = 0;
+
+  function automatic int impure_control(input int control_value);
+    ++control_calls;
+    return control_value;
+  endfunction
 
   int result_16_1;
   int result_16_2;
@@ -45,6 +60,16 @@ module t (
     if ($countbits(4'b1xx0, 'x, '0) != 3) $stop;
     if ($countbits(4'b1xx0, 'x, '0, '1) != 4) $stop;
     if ($countbits(4'bzzx0, 'x, 'z) != 3) $stop;
+
+    // Each source control expression is evaluated exactly once.  In particular, the one- and
+    // two-control forms must not duplicate an impure expression to fill the internal operands.
+    `checkd($countbits(8'b1010_0011, impure_control(1)), 4);
+    `checkd(control_calls, 1);
+    `checkd($countbits(8'b1010_0011, impure_control(0), impure_control(1)), 8);
+    `checkd(control_calls, 3);
+    `checkd($countbits(8'b1010_0011, impure_control(1), impure_control(1),
+                       impure_control(0)), 8);
+    `checkd(control_calls, 6);
   end
 
   always @* begin

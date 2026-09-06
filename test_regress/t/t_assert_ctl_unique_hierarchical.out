@@ -1,0 +1,9 @@
+[1] %Error: t_assert_ctl_unique_hierarchical.v:9: Assertion failed in t.u1: 'unique if' statement violated
+[1] %Error: t_assert_ctl_unique_hierarchical.v:10: Assertion failed in t.u1: priority case, but non-match found for '1'h0'
+[3] %Error: t_assert_ctl_unique_hierarchical.v:10: Assertion failed in t.u1: priority case, but non-match found for '1'h0'
+[3] %Error: t_assert_ctl_unique_hierarchical.v:9: Assertion failed in t.u0: 'unique if' statement violated
+[3] %Error: t_assert_ctl_unique_hierarchical.v:10: Assertion failed in t.u0: priority case, but non-match found for '1'h0'
+[5] %Error: t_assert_ctl_unique_hierarchical.v:9: Assertion failed in t.u1: 'unique if' statement violated
+[5] %Error: t_assert_ctl_unique_hierarchical.v:10: Assertion failed in t.u1: priority case, but non-match found for '1'h0'
+[5] %Error: t_assert_ctl_unique_hierarchical.v:9: Assertion failed in t.u0: 'unique if' statement violated
+*-* All Finished *-*

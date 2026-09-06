@@ -733,6 +733,7 @@ class AstCMethodHard final : public AstNodeExpr {
     VCMethod m_method;  // Which method to call
     bool m_pure = false;  // Pure optimizable
     bool m_usePtr = false;  // Use '->' not '.'
+    bool m_fourStateShadowsAdded = false;  // Dynamic-array mutation has parallel X/Z calls
 public:
     AstCMethodHard(FileLine* fl, AstNodeExpr* fromp, VCMethod method, AstNodeExpr* pinsp = nullptr)
         : ASTGEN_SUPER_CMethodHard(fl)
@@ -756,6 +757,8 @@ public:
     void usePtr(bool flag) { m_usePtr = flag; }
     VCMethod method() const VL_MT_STABLE { return m_method; }
     void method(VCMethod value) { m_method = value; }
+    bool fourStateShadowsAdded() const { return m_fourStateShadowsAdded; }
+    void fourStateShadowsAdded(bool flag) { m_fourStateShadowsAdded = flag; }
 
 private:
     void setPurity();
@@ -1448,6 +1451,7 @@ class AstExprStmt final : public AstNodeExpr {
     // @astgen op2 := resultp : AstNodeExpr
 private:
     bool m_hasResult = true;
+    bool m_svaMatchItem = false;  // Expression carries SVA sequence match-item statements
 
 public:
     AstExprStmt(FileLine* fl, AstNode* stmtsp, AstNodeExpr* resultp)
@@ -1468,6 +1472,8 @@ public:
     bool sameNode(const AstNode*) const override { return true; }
     bool hasResult() const { return m_hasResult; }
     void hasResult(bool flag) { m_hasResult = flag; }
+    bool svaMatchItem() const { return m_svaMatchItem; }
+    void svaMatchItem(bool flag) { m_svaMatchItem = flag; }
 };
 class AstFError final : public AstNodeExpr {
     // @astgen op1 := filep : AstNodeExpr
@@ -1682,6 +1688,27 @@ public:
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
     bool isSystemFunc() const override { return true; }
 };
+class AstFourstateExpr final : public AstNodeExpr {
+    // When AstNode wants a value as an child and that value is a splitted four-state value (so, it
+    // has value and xz part) this node shall be used to put them both there
+    // @astgen op1 := valuep : AstNodeExpr // value part of a four-state expression
+    // @astgen op2 := xzp : AstNodeExpr // xz part of a four-state expression
+public:
+    AstFourstateExpr(FileLine* fl, AstNodeExpr* const valuePartp, AstNodeExpr* const xzPartp)
+        : ASTGEN_SUPER_FourstateExpr(fl) {
+        UASSERT_OBJ(valuePartp->width() == xzPartp->width(), this,
+                    "Value and XZ part shall have same width but they have: "
+                        << valuePartp->width() << " and " << xzPartp->width());
+        valuep(valuePartp);
+        xzp(xzPartp);
+        dtypeSetLogicUnsized(valuePartp->width(), valuePartp->dtypep()->widthMin(),
+                             valuePartp->dtypep()->numeric());
+    }
+    ASTGEN_MEMBERS_AstFourstateExpr;
+    string emitVerilog() override { V3ERROR_NA_RETURN(""); }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return true; }
+};
 class AstFuture final : public AstNodeExpr {
     // Verilog $future_gclk
     // @astgen op1 := exprp : AstNodeExpr
@@ -1736,8 +1763,10 @@ public:
 };
 class AstImplication final : public AstNodeExpr {
     // Implication |-> |=> (IEEE 1800-2023 16.12.6) and followed-by #-# #=#
-    // (IEEE 1800-2023 16.12.9). Antecedent-miss is vacuous-pass for implication
-    // and non-vacuous-fail for followed-by, hence the separate flag.
+    // (IEEE 1800-2023 16.12.9). The NFA also uses this node for the safe single-cycle-left
+    // lowering of fail-only property `implies` (16.12.8). Antecedent-miss is a vacuous pass for
+    // implication, a nonvacuous failure for followed-by, and an unreported nonvacuous success
+    // for this restricted property-`implies` lowering.
     // @astgen op1 := lhsp : AstNodeExpr
     // @astgen op2 := rhsp : AstNodeExpr
     // @astgen op3 := sentreep : Optional[AstSenTree]
@@ -1745,13 +1774,15 @@ class AstImplication final : public AstNodeExpr {
 private:
     const bool m_isOverlapped;  // True if overlapped form (|-> / #-#)
     const bool m_isFollowedBy;  // True if followed-by (#-# / #=#) rather than implication
+    const bool m_isPropertyImplies;  // True for a lowered property `implies`
 
 public:
     AstImplication(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool isOverlapped,
-                   bool isFollowedBy = false)
+                   bool isFollowedBy = false, bool isPropertyImplies = false)
         : ASTGEN_SUPER_Implication(fl)
         , m_isOverlapped{isOverlapped}
-        , m_isFollowedBy{isFollowedBy} {
+        , m_isFollowedBy{isFollowedBy}
+        , m_isPropertyImplies{isPropertyImplies} {
         this->lhsp(lhsp);
         this->rhsp(rhsp);
     }
@@ -1766,6 +1797,13 @@ public:
     bool isMultiCycleSva() const override { return m_isFollowedBy; }
     bool isOverlapped() const { return m_isOverlapped; }
     bool isFollowedBy() const { return m_isFollowedBy; }
+    bool isPropertyImplies() const { return m_isPropertyImplies; }
+    bool sameNode(const AstNode* samep) const override {
+        const AstImplication* const implicationp = VN_DBG_AS(samep, Implication);
+        return m_isOverlapped == implicationp->m_isOverlapped
+               && m_isFollowedBy == implicationp->m_isFollowedBy
+               && m_isPropertyImplies == implicationp->m_isPropertyImplies;
+    }
 };
 class AstInitArray final : public AstNodeExpr {
     // This is also used as an array value in V3Simulate/const prop.
@@ -2029,13 +2067,15 @@ class AstPast final : public AstNodeExpr {
     // @astgen op1 := exprp : AstNodeExpr
     // @astgen op2 := ticksp : Optional[AstNodeExpr]
     // @astgen op3 := sentreep : Optional[AstSenTree]
+    // @astgen op4 := gatep : Optional[AstNodeExpr]
 public:
     AstPast(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* ticksp = nullptr,
-            AstSenTree* sentreep = nullptr)
+            AstSenTree* sentreep = nullptr, AstNodeExpr* gatep = nullptr)
         : ASTGEN_SUPER_Past(fl) {
         this->exprp(exprp);
         this->ticksp(ticksp);
         this->sentreep(sentreep);
+        this->gatep(gatep);
     }
     ASTGEN_MEMBERS_AstPast;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
@@ -2148,6 +2188,36 @@ public:
     string emitSimpleOperator() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
     int instrCount() const override { V3ERROR_NA_RETURN(0); }
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_LINE
+        return m_isStrong == VN_DBG_AS(samep, PropAlways)->m_isStrong;  // LCOV_EXCL_LINE
+    }
+    bool isStrong() const { return m_isStrong; }
+    bool isMultiCycleSva() const override { return true; }
+};
+class AstPropNexttime final : public AstNodeExpr {
+    // nexttime[n] / s_nexttime[n] (IEEE 1800-2023 16.12.10)
+    // @astgen op1 := propp : AstNodeExpr
+    // @astgen op2 := ticksp : AstNodeExpr
+    const bool m_isStrong = false;  // s_nexttime
+
+public:
+    AstPropNexttime(FileLine* fl, AstNodeExpr* propp, AstNodeExpr* ticksp, bool isStrong)
+        : ASTGEN_SUPER_PropNexttime(fl)
+        , m_isStrong{isStrong} {
+        this->propp(propp);
+        this->ticksp(ticksp);
+    }
+    ASTGEN_MEMBERS_AstPropNexttime;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    string emitVerilog() override { V3ERROR_NA_RETURN(""); }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
+    int instrCount() const override { V3ERROR_NA_RETURN(0); }
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_LINE
+        return m_isStrong == VN_DBG_AS(samep, PropNexttime)->m_isStrong;  // LCOV_EXCL_LINE
+    }
     bool isStrong() const { return m_isStrong; }
     bool isMultiCycleSva() const override { return true; }
 };
@@ -2254,7 +2324,8 @@ public:
 class AstSClocked final : public AstNodeExpr {
     // Sequence expression with an explicit leading clocking event
     // IEEE 1800-2023 16.7: sequence_expr ::= clocking_event sequence_expr
-    // The clocking event is hoisted to the enclosing assertion clock by V3AssertNfa.
+    // A semantic-leading clock is hoisted by V3AssertNfa. Nested instances remain in the AST
+    // until V3AssertPre lowers their clock handoff into a per-attempt timing process.
     // @astgen op1 := sensesp : AstSenItem
     // @astgen op2 := exprp : AstNodeExpr
 public:
@@ -2319,17 +2390,32 @@ public:
     bool isMultiCycleSva() const override { return true; }
 };
 class AstSEventually final : public AstNodeExpr {
-    // s_eventually
+    // eventually[m:n] / s_eventually[m:n] (IEEE 1800-2023 16.12.13)
     // @astgen op1 := exprp : AstNodeExpr
+    // @astgen op2 := loBoundp : AstNodeExpr
+    // @astgen op3 := hiBoundp : AstNodeExpr
+    const bool m_isStrong = false;  // s_eventually
 public:
-    explicit AstSEventually(FileLine* fl, AstNodeExpr* exprp)
-        : ASTGEN_SUPER_SEventually(fl) {
+    AstSEventually(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* loBoundp, AstNodeExpr* hiBoundp,
+                   bool isStrong)
+        : ASTGEN_SUPER_SEventually(fl)
+        , m_isStrong{isStrong} {
         this->exprp(exprp);
+        this->loBoundp(loBoundp);
+        this->hiBoundp(hiBoundp);
     }
     ASTGEN_MEMBERS_AstSEventually;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
+    int instrCount() const override { V3ERROR_NA_RETURN(0); }
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_LINE
+        return m_isStrong == VN_DBG_AS(samep, SEventually)->m_isStrong;  // LCOV_EXCL_LINE
+    }
+    bool isStrong() const { return m_isStrong; }
 };
 class AstSExpr final : public AstNodeExpr {
     // Sequence expression
@@ -2563,10 +2649,13 @@ class AstSampled final : public AstNodeExpr {
     // Verilog $sampled
     // @astgen op1 := exprp : AstNode<AstNodeExpr|AstPropSpec>
     bool m_internal : 1;  // Internally created, not from a source $sampled
+    bool m_assertLive : 1;  // Internal marker that cancels enclosing assertion sampling
 public:
-    AstSampled(FileLine* fl, AstNode* exprp, AstNodeDType* dtypep, bool internal = false)
+    AstSampled(FileLine* fl, AstNode* exprp, AstNodeDType* dtypep, bool internal = false,
+               bool assertLive = false)
         : ASTGEN_SUPER_Sampled(fl)
-        , m_internal{internal} {
+        , m_internal{internal}
+        , m_assertLive{assertLive} {
         this->exprp(exprp);
         this->dtypep(dtypep);
     }
@@ -2579,9 +2668,11 @@ public:
     bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
     int instrCount() const override { return 0; }
     bool sameNode(const AstNode* samep) const override {
-        return m_internal == VN_DBG_AS(samep, Sampled)->m_internal;
+        const AstSampled* const asamep = VN_DBG_AS(samep, Sampled);
+        return m_internal == asamep->m_internal && m_assertLive == asamep->m_assertLive;
     }
     bool internal() const { return m_internal; }
+    bool assertLive() const { return m_assertLive; }
     bool isSystemFunc() const override { return true; }
 };
 class AstScopeName final : public AstNodeExpr {
@@ -2590,6 +2681,7 @@ class AstScopeName final : public AstNodeExpr {
     std::string m_scopeAttr;
     std::string m_scopeEntr;
     bool m_dpiExport = false;  // Is for dpiExport
+    bool m_deferredFormat = false;  // Format scope was fixed before deferred task extraction
     const bool m_forFormat;  // Is for a format %m
     static std::string scopeNameFormatter(const std::string& text);
     static std::string scopePrettyNameFormatter(const std::string& text);
@@ -2607,6 +2699,7 @@ public:
         return m_scopeAttr == sp->m_scopeAttr  //
                && m_scopeEntr == sp->m_scopeEntr  //
                && m_dpiExport == sp->m_dpiExport  //
+               && m_deferredFormat == sp->m_deferredFormat  //
                && m_forFormat == sp->m_forFormat;
     }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
@@ -2621,6 +2714,8 @@ public:
     void scopeEntr(const std::string& val) { m_scopeEntr = val; }
     bool dpiExport() const { return m_dpiExport; }
     void dpiExport(bool flag) { m_dpiExport = flag; }
+    bool deferredFormat() const { return m_deferredFormat; }
+    void deferredFormat(bool flag) { m_deferredFormat = flag; }
     bool forFormat() const { return m_forFormat; }
     // Name for __Vscopep variable including children
     string scopeSymName() const { return scopeNameFormatter(m_scopeAttr); }
@@ -3554,9 +3649,13 @@ public:
 };
 class AstLogOr final : public AstNodeBiop {
     // @astgen makeDfgVertex
+private:
+    const bool m_fromPropertyImplies;  // True for parser expansion of property `implies`
+
 public:
-    AstLogOr(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_LogOr(fl, lhsp, rhsp) {
+    AstLogOr(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool fromPropertyImplies = false)
+        : ASTGEN_SUPER_LogOr(fl, lhsp, rhsp)
+        , m_fromPropertyImplies{fromPropertyImplies} {
         dtypeSetBit();
     }
     ASTGEN_MEMBERS_AstLogOr;
@@ -3573,6 +3672,12 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     int instrCount() const override { return widthInstrs() + INSTR_COUNT_BRANCH; }
+    bool fromPropertyImplies() const { return m_fromPropertyImplies; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_fromPropertyImplies == VN_DBG_AS(samep, LogOr)->m_fromPropertyImplies;
+    }
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
 };
 class AstLt final : public AstNodeBiop {
     // @astgen makeDfgVertex
@@ -4510,9 +4615,12 @@ public:
 };
 class AstLogEq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
+    const bool m_fromPropertyIff;  // True for parser expansion of property `iff`
+
 public:
-    AstLogEq(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_LogEq(fl, lhsp, rhsp) {
+    AstLogEq(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool fromPropertyIff = false)
+        : ASTGEN_SUPER_LogEq(fl, lhsp, rhsp)
+        , m_fromPropertyIff{fromPropertyIff} {
         dtypeSetBit();
     }
     ASTGEN_MEMBERS_AstLogEq;
@@ -4520,15 +4628,19 @@ public:
         out.opLogEq(lhs, rhs);
     }
     string emitVerilog() override { return "%k(%l %f<-> %r)"; }
-    string emitC() override { return "VL_LOGEQ_%nq%lq%rq(%nw,%lw,%rw, %P, %li, %ri)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
     string emitSMT() const override { return "(bvxnor %l %r)"; }
-    string emitSimpleOperator() override { return "<->"; }
+    string emitSimpleOperator() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
     bool cleanLhs() const override { return true; }
     bool cleanRhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     int instrCount() const override { return widthInstrs() + INSTR_COUNT_BRANCH; }
+    bool fromPropertyIff() const { return m_fromPropertyIff; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_fromPropertyIff == VN_DBG_AS(samep, LogEq)->m_fromPropertyIff;
+    }
 };
 class AstNeq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
@@ -5190,21 +5302,44 @@ public:
 // === AstNodeQuadop ===
 class AstCountBits final : public AstNodeQuadop {
     // Number of bits set in vector
+    uint8_t m_controlCount;  // Number of source control expressions, from 1 through 3
+
+    static AstConst* newUnusedControl(FileLine* fl) {
+        return new AstConst{fl, AstConst::BitFalse{}};
+    }
+
 public:
     AstCountBits(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* ctrl1p)
-        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, ctrl1p->cloneTreePure(false),
-                                 ctrl1p->cloneTreePure(false)) {}
+        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, newUnusedControl(fl), newUnusedControl(fl))
+        , m_controlCount{1} {}
     AstCountBits(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* ctrl1p, AstNodeExpr* ctrl2p)
-        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, ctrl2p, ctrl2p->cloneTreePure(false)) {}
+        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, ctrl2p, newUnusedControl(fl))
+        , m_controlCount{2} {}
     AstCountBits(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* ctrl1p, AstNodeExpr* ctrl2p,
                  AstNodeExpr* ctrl3p)
-        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, ctrl2p, ctrl3p) {}
+        : ASTGEN_SUPER_CountBits(fl, exprp, ctrl1p, ctrl2p, ctrl3p)
+        , m_controlCount{3} {}
     ASTGEN_MEMBERS_AstCountBits;
+    void dump(std::ostream& str = std::cout) const override;
+    void dumpJson(std::ostream& str = std::cout) const override;
+    bool sameNode(const AstNode* samep) const override {
+        return controlCount() == VN_DBG_AS(samep, CountBits)->controlCount();
+    }
     void numberOperate(V3Number& out, const V3Number& expr, const V3Number& ctrl1,
                        const V3Number& ctrl2, const V3Number& ctrl3) override {
-        out.opCountBits(expr, ctrl1, ctrl2, ctrl3);
+        if (controlCount() == 1) {
+            out.opCountBits(expr, ctrl1, ctrl1, ctrl1);
+        } else if (controlCount() == 2) {
+            out.opCountBits(expr, ctrl1, ctrl2, ctrl2);
+        } else {
+            out.opCountBits(expr, ctrl1, ctrl2, ctrl3);
+        }
     }
-    string emitVerilog() override { return "%f$countbits(%l, %r, %f, %o)"; }
+    string emitVerilog() override {
+        if (controlCount() == 1) return "%f$countbits(%l, %r)";
+        if (controlCount() == 2) return "%f$countbits(%l, %r, %f)";
+        return "%f$countbits(%l, %r, %f, %o)";
+    }
     string emitC() override { return ""; }
     bool cleanOut() const override { return false; }
     bool cleanLhs() const override { return true; }
@@ -5217,6 +5352,17 @@ public:
     bool sizeMattersFhs() const override { return false; }
     bool isSystemFunc() const override { return true; }
     int instrCount() const override { return widthInstrs() * 16; }
+    uint8_t controlCount() const { return m_controlCount; }
+    void controlCount(uint8_t count) {
+        UASSERT_OBJ(count >= 1 && count <= 3, this, "Invalid $countbits control count");
+        m_controlCount = count;
+    }
+    AstNodeExpr* controlp(uint8_t index) const {
+        UASSERT_OBJ(index < controlCount(), this, "Invalid $countbits control index");
+        if (index == 0) return rhsp();
+        if (index == 1) return thsp();
+        return fhsp();
+    }
 };
 
 // === AstNodeTermop ===
@@ -5742,8 +5888,8 @@ public:
 class AstLogNot final : public AstNodeUniop {
     // @astgen makeDfgVertex
 private:
-    const bool m_fromProperty;  // True if from property 'not' keyword (IEEE 1800-2023 16.12.3),
-                                // false for boolean '!' (IEEE 1800-2023 11.4.7)
+    const bool m_fromProperty;  // True for property-level negation (IEEE 1800-2023 16.12.3),
+                                // false for Boolean '!' (IEEE 1800-2023 11.4.7)
 public:
     AstLogNot(FileLine* fl, AstNodeExpr* lhsp, bool fromProperty = false)
         : ASTGEN_SUPER_LogNot(fl, lhsp)
@@ -5760,6 +5906,9 @@ public:
     bool cleanLhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
     bool fromProperty() const { return m_fromProperty; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_fromProperty == VN_DBG_AS(samep, LogNot)->m_fromProperty;
+    }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
 };
@@ -6083,6 +6232,24 @@ public:
     bool cleanLhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
     int instrCount() const override { return 0; }
+};
+class AstSFirstMatch final : public AstNodeUniop {
+    // first_match(seq) (IEEE 1800-2023 16.9.8): retain only the earliest endpoint.
+public:
+    AstSFirstMatch(FileLine* fl, AstNodeExpr* lhsp)
+        : ASTGEN_SUPER_SFirstMatch(fl, lhsp) {
+        dtypeSetBit();
+    }
+    ASTGEN_MEMBERS_AstSFirstMatch;
+    void numberOperate(V3Number& out, const V3Number& lhs) override { out.opAssign(lhs); }
+    string emitVerilog() override { return "%ffirst_match(%l)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return false; }
+    bool cleanLhs() const override { return true; }
+    bool sizeMattersLhs() const override { return false; }
+    int instrCount() const override { return widthInstrs() + INSTR_COUNT_BRANCH; }
+    bool isMultiCycleSva() const override { return true; }
 };
 class AstSigned final : public AstNodeUniop {
     // $signed(lhs)

@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_sva_ieee_b_clock_methods_unsup.v:12:30: Unsupported: automatic arguments to a sequence endpoint monitor (IEEE 1800-2023 16.13.6)
+                                                              : ... note: In instance 't'
+   12 |     if (seq_methods(enabled).triggered) $display("BAD");
+      |                              ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

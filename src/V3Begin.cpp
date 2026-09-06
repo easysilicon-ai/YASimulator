@@ -395,6 +395,7 @@ class BeginVisitor final : public VNVisitor {
     void visit(AstScopeName* nodep) override {
         // If there's a %m in the display text, we add a special node that will contain the name()
         // Similar code in V3Inline
+        if (nodep->deferredFormat()) return;  // Scope fixed before generated task extraction
         if (nodep->user1SetOnce()) return;  // Don't double-add text's
         // DPI svGetScope doesn't include function name, but %m does
         const std::string scname = nodep->forFormat() ? m_displayScope : m_namedScope;
@@ -425,6 +426,8 @@ class BeginVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
     }
+    // Silently omit this node as should not be considered here
+    void visit(AstCastWrap* nodep) override { iterateChildren(nodep); }
     void visit(AstNode* nodep) override {
         VL_RESTORER(m_keepBegins);
         m_keepBegins = false;

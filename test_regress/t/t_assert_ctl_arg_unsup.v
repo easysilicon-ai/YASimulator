@@ -16,5 +16,9 @@ module t;
     $assertcontrol(OFF, UNIQUE0);
     $assertcontrol(OFF, PRIORITY);
     $assertcontrol(OFF, 1, directive_type);
+    $assertcontrol(OFF, 1, 1, 0);
+    $assertcontrol(OFF, 1, 1, 0, t);
+    $assertoff(0);
+    $assertoff(0, t);
   end
 endmodule

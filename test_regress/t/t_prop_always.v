@@ -52,7 +52,8 @@ module t (
   assert property (@(posedge clk) always [0:3] a_rand) rand_bounded_pass_q.push_back(cyc);
   else rand_bounded_fail_q.push_back(cyc);
 
-  // disable iff suppresses attempts whose start cyc has rst_rand=1.
+  // disable iff suppresses a new attempt and asynchronously cancels every
+  // pending attempt whenever rst_rand becomes true.
   assert property (@(posedge clk) disable iff (rst_rand) always [0:3] a_rand)
     disable_bounded_pass_q.push_back(cyc);
   else disable_bounded_fail_q.push_back(cyc);
@@ -88,7 +89,9 @@ module t (
       `checkd(rand_bounded_pass_q.size(), 0);
       `checkd(rand_bounded_fail_q.size(), 20);  // Other sims: 19, 11
       `checkd(disable_bounded_pass_q.size(), 0);
-      `checkd(disable_bounded_fail_q.size(), 8);  // Other sims: 5, 6
+      // Only starts 2, 6, 11, 16, and 19 fail. Other live starts are canceled
+      // when rst_rand rises before their four-sample window completes.
+      `checkd(disable_bounded_fail_q.size(), 5);
       $write("*-* All Finished *-*\n");
       $finish;
     end

@@ -1,0 +1,69 @@
+{
+  "spdx_copyright": "SPDX-FileCopyrightText: 2026-2026 Wilson Snyder",
+  "spdx_license": "SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0",
+  "schema_version": 1,
+  "suites": {
+    "smoke": [
+      "t_sva_fourstate_bitwise",
+      "t_sva_fourstate_case",
+      "t_sva_fourstate_ports",
+      "t_sva_fourstate_wide"
+    ],
+    "numeric": [
+      "@python_oracle",
+      "t_sva_fourstate_bitwise",
+      "t_sva_fourstate_dynamic",
+      "t_sva_fourstate_random_numeric",
+      "t_sva_fourstate_sysfunc",
+      "t_sva_fourstate_wide"
+    ],
+    "lowering": [
+      "t_fourstate_subst_scope",
+      "t_sva_fourstate_assoc",
+      "t_sva_fourstate_container_packed",
+      "t_sva_fourstate_coverage_line",
+      "t_sva_fourstate_dynarray",
+      "t_sva_fourstate_func_expr",
+      "t_sva_fourstate_impure_func",
+      "t_sva_fourstate_nested_container",
+      "t_sva_fourstate_ports_noinl",
+      "t_sva_fourstate_queue"
+    ],
+    "scheduling": [
+      "t_sva_fourstate_perf_event_fourstate",
+      "t_sva_fourstate_perf_event_xz",
+      "t_sva_fourstate_perf_memory_fourstate",
+      "t_sva_fourstate_perf_memory_xz"
+    ],
+    "nets": [
+      "t_sva_fourstate_perf_bus_fourstate",
+      "t_sva_fourstate_perf_bus_xz",
+      "t_sva_fourstate_hier_ref",
+      "t_sva_fourstate_ports",
+      "t_sva_fourstate_ports_noinl"
+    ],
+    "observation": [
+      "t_fourstate_format",
+      "t_sva_fourstate_dpi",
+      "t_sva_fourstate_readmem",
+      "t_sva_fourstate_top",
+      "t_sva_fourstate_trace",
+      "t_sva_fourstate_trace_fst",
+      "t_sva_fourstate_vpi",
+      "t_sva_fourstate_vpi_force"
+    ],
+    "negative": [
+      "t_fourstate_construct_unsup",
+      "t_fourstate_coverage_unsup",
+      "t_fourstate_saif_unsup",
+      "t_fourstate_savable_unsup",
+      "t_fourstate_strength_unsup",
+      "t_fourstate_systemc_unsup",
+      "t_sva_fourstate_assoc_unsup",
+      "t_sva_fourstate_case_unsup",
+      "t_sva_fourstate_return_unsup",
+      "t_sva_fourstate_sysfunc_unsup",
+      "t_sva_fourstate_top_unsup"
+    ]
+  }
+}

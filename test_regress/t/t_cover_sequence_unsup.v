@@ -13,24 +13,13 @@ module t (
   default clocking cb @(posedge clk);
   endclocking
 
-  // cover sequence (IEEE 1800-2023 16.14.3) counts every end-of-match. The
-  // following forms put a sub-sequence where only its final end is forwarded,
-  // so they are ignored (COVERIGN) rather than under-counted.
-
-  // Sequence operand of 'or' (ranged cycle delay).
-  cover sequence ((a ##[1:3] b) or 1'b0);
-
-  // Sequence operand of 'or' (consecutive repetition).
-  cover sequence ((a [* 1: 3]) or 1'b0);
-
-  // Ranged cycle delay before a multi-cycle sequence.
+  // A cover sequence needs one action per range endpoint.  Keep the configured
+  // limit deliberately below this two-endpoint expansion.
   cover sequence (a ##[1:2] (b ##1 c));
 
-  // Ranged cycle delay wide enough to use the counter FSM.
+  // A wide Boolean range is handed from the compact NFA to the process-backed
+  // all-endpoint producer.  Its 300 endpoints exceed this test's configured
+  // expansion limit.
   cover sequence (a ##[1:300] b);
-
-  // Goto repetition coalesces multiple live attempts into one NFA state.
-  cover sequence (a [-> 2]);
-  cover sequence (a [-> 2: 3]);
 
 endmodule

@@ -1,0 +1,4 @@
+[0] %Error: t_assert_ctl_unique.v:19: Assertion failed in top.t: 'unique if' statement violated
+[0] %Error: t_assert_ctl_unique.v:25: Assertion failed in top.t: 'unique if' statement violated
+[0] %Error: t_assert_ctl_unique.v:33: Assertion failed in top.t: priority case, but non-match found for '1'h0'
+*-* All Finished *-*

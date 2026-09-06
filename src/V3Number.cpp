@@ -654,6 +654,20 @@ string V3Number::displayed(FileLine* fl, const string& vformat,
     // Similar code flow in verilated.cpp _vl_vsformat
     // Correct number of zero bits/width matters
     // UINFO(9, "displayed(\"" << vformat << "\", formatAttr=" << formatAttr);
+    if (formatAttr.isFourstate()) {
+        UASSERT(!(width() % 2), "Packed four-state format value has odd width");
+        const int valueWidth = width() / 2;
+        V3Number unpacked{fl, valueWidth, 0};
+        for (int bit = 0; bit < valueWidth; ++bit) {
+            const bool value = bitIs1(bit);
+            const bool xz = bitIs1(bit + valueWidth);
+            unpacked.setBit(bit, !xz ? static_cast<char>(value) : value ? 'x' : 'z');
+        }
+        return unpacked.displayed(
+            fl, vformat,
+            formatAttr == VFormatAttr::FOURSTATE_SIGNED ? VFormatAttr::SIGNED
+                                                        : VFormatAttr::UNSIGNED);
+    }
     auto pos = vformat.cbegin();
     UASSERT(pos != vformat.cend() && pos[0] == '%',
             "$display-like function with non-format argument " << *this);
@@ -1338,6 +1352,16 @@ V3Number& V3Number::opBitsOne(const V3Number& lhs) {  // 1->1, 0/X/Z->0
     setZero();
     for (int bit = 0; bit < width(); ++bit) {
         if (lhs.bitIs1(bit)) setBit(bit, 1);
+    }
+    return *this;
+}
+V3Number& V3Number::opBitsOneX(const V3Number& lhs) {
+    // op i, L(lhs) bit return
+    NUM_ASSERT_OP_ARGS1(lhs);
+    NUM_ASSERT_LOGIC_ARGS1(lhs);
+    setZero();
+    for (int bit = 0; bit < width(); ++bit) {
+        if (lhs.bitIs1(bit) || lhs.bitIsX(bit)) setBit(bit, 1);
     }
     return *this;
 }

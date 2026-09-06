@@ -110,19 +110,39 @@ public:
         UASSERT_OBJ(m_instance.initialized(), m_procp, "No DynScope prototype");
 
         // Move variables into the class
-        for (AstVar* varp : m_captureOrder) {
-            if (varp->direction().isAny()) {
-                varp = varp->cloneTree(false);
-                varp->direction(VDirection::NONE);
+        std::map<const AstVar*, AstVar*> captureMap;
+        for (AstVar* sourcep : m_captureOrder) {
+            AstVar* memberp = sourcep;
+            if (sourcep->direction().isAny()) {
+                memberp = sourcep->cloneTree(false);
+                memberp->direction(VDirection::NONE);
             } else {
-                varp->unlinkFrBack();
+                memberp->unlinkFrBack();
             }
-            varp->funcLocal(false);
-            varp->varType(VVarType::MEMBER);
-            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-            varp->usedLoopIdx(false);  // No longer unrollable
-            UINFO(9, "insert DynScope member " << varp);
-            m_instance.m_classp->addStmtsp(varp);
+            captureMap.emplace(sourcep, memberp);
+            memberp->funcLocal(false);
+            memberp->varType(VVarType::MEMBER);
+            memberp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            memberp->usedLoopIdx(false);  // No longer unrollable
+            UINFO(9, "insert DynScope member " << memberp);
+            m_instance.m_classp->addStmtsp(memberp);
+        }
+
+        // Four-state values and their X/Z shadow variables are one captured lifetime unit.
+        // Input ports are cloned above, so their shadow pointers must be rebound from the
+        // original task ports to the corresponding dynamic-frame members.  Locals are moved,
+        // but applying the same map also documents and enforces that association uniformly.
+        for (const auto& item : captureMap) {
+            const AstVar* const sourcep = item.first;
+            AstVar* const memberp = item.second;
+            if (sourcep->fourStateUnknownp()) {
+                const auto it = captureMap.find(sourcep->fourStateUnknownp());
+                if (it != captureMap.end()) memberp->fourStateUnknownp(it->second);
+            }
+            if (sourcep->fourStateZp()) {
+                const auto it = captureMap.find(sourcep->fourStateZp());
+                if (it != captureMap.end()) memberp->fourStateZp(it->second);
+            }
         }
 
         // Create class's constructor
@@ -326,9 +346,10 @@ class DynScopeVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(refp), refp);
     }
 
-    static bool hasAsyncFork(AstNode* nodep) {
-        return nodep->exists([](AstFork* forkp) { return !forkp->joinType().join(); })
-               || nodep->exists([](AstAssignDly*) { return true; });
+    static bool hasDynamicFork(AstNode* nodep) {
+        return nodep->exists([](AstFork* forkp) {
+            return !forkp->joinType().join() || forkp->immediateStart();
+        }) || nodep->exists([](AstAssignDly*) { return true; });
     }
 
     void bindNodeToDynScope(AstNode* nodep, ForkDynScopeFrame* framep) {
@@ -357,9 +378,11 @@ class DynScopeVisitor final : public VNVisitor {
     bool needsDynScope(const AstVarRef* refp) const {
         const AstVar* const varp = refp->varp();
         return
-            // Can this variable escape the scope
-            ((m_forkDepth > varp->user1()) && varp->isFuncLocal())
-            && varp->lifetime().isAutomatic()
+            // Can this variable escape the automatic frame it was declared in?  Variables
+            // introduced inside a compiler-generated process are not marked function-local
+            // until the later taskification pass, so frame membership is the authoritative
+            // ownership test here.
+            (m_forkDepth > varp->user1()) && varp->lifetime().isAutomatic()
             && (
                 // Is it mutated
                 (varp->isClassHandleValue() ? refp->user2() : refp->access().isWriteOrRW())
@@ -380,18 +403,22 @@ class DynScopeVisitor final : public VNVisitor {
         m_procp = nodep;
         VL_RESTORER(m_inFunc);
         m_inFunc = VN_IS(nodep, Func);
-        if (hasAsyncFork(nodep)) pushDynScopeFrame(m_procp);
+        if (hasDynamicFork(nodep)) pushDynScopeFrame(m_procp);
         iterateChildren(nodep);
     }
     void visit(AstBegin* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
-        if (hasAsyncFork(nodep)) pushDynScopeFrame(m_procp);
+        if (hasDynamicFork(nodep)) pushDynScopeFrame(m_procp);
         iterateChildren(nodep);
     }
     void visit(AstFork* nodep) override {
         VL_RESTORER(m_forkDepth);
-        if (!nodep->joinType().join()) ++m_forkDepth;
+        // Compiler-generated immediate-start joins are taskified below.  A writable automatic
+        // variable shared with one of those coroutine branches needs the same dynamic frame as
+        // an asynchronous fork; otherwise task inlining can promote it to module storage and
+        // concurrent invocations alias one another.
+        if (!nodep->joinType().join() || nodep->immediateStart()) ++m_forkDepth;
 
         const bool oldAfterTimingControl = m_afterTimingControl;
 
@@ -526,28 +553,33 @@ class ForkVisitor final : public VNVisitor {
 
     // STATE - for current AstNodeModule
     AstNodeModule* m_modp = nullptr;  // Class/module we are currently under
+    AstNodeFTask* m_ftaskp = nullptr;  // Function/task we are currently under
     AstTask* m_tasksp = nullptr;  // Tasks exrtracted under current module
     size_t m_nForkTasks = 0;  // Sequence numbers for task names
 
     // STATE - for current AstFork item
     bool m_inFork = false;  // Traversal in an async fork
     bool m_inInitStmt = false;  // Traversal in InitialStaticStmt/InitialAutomaticStmt
+    bool m_joinSafeCapture = false;  // Taskified join branch cannot outlive its caller
     std::set<AstVar*> m_forkLocalsp;  // Variables local to a given fork
     AstVar* m_capturedVarsp = nullptr;  // Local copies of captured variables
     AstArg* m_capturedArgsp = nullptr;  // References to captured variables (as args)
 
     // METHODS
-    AstVar* capture(AstVarRef* refp) {
+    AstVar* capture(AstVarRef* refp, bool byRef = false) {
         AstVar* varp = nullptr;
         for (varp = m_capturedVarsp; varp; varp = VN_AS(varp->nextp(), Var)) {
             if (varp->name() == refp->name()) break;
         }
-        if (varp) return varp;
+        if (varp) {
+            if (byRef) varp->direction(VDirection::REF);
+            return varp;
+        }
 
         // Create a local copy to capture
         FileLine* const flp = refp->fileline();
         varp = new AstVar{flp, VVarType::BLOCKTEMP, refp->name(), refp->dtypep()};
-        varp->direction(VDirection::INPUT);
+        varp->direction(byRef ? VDirection::REF : VDirection::INPUT);
         varp->funcLocal(true);
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         m_capturedVarsp = AstNode::addNext(m_capturedVarsp, varp);
@@ -575,6 +607,14 @@ class ForkVisitor final : public VNVisitor {
         FileLine* const flp = beginp->fileline();
         const std::string name = "__VforkTask_" + std::to_string(m_nForkTasks++);
         AstTask* const taskp = new AstTask{flp, name, m_capturedVarsp};
+        // V3Class moves static class methods into their companion ClassPackage.  Keep an
+        // extracted branch with its enclosing method; otherwise the caller is emitted in the
+        // ClassPackage while this non-inlined coroutine is emitted as an instance-class method.
+        if (m_ftaskp && m_ftaskp->isStatic()) taskp->isStatic(true);
+        // A taskified asynchronous branch may be entered again while an earlier invocation is
+        // suspended.  Keep its captured inputs in the generated C++ coroutine frame instead of
+        // allowing V3Task to inline them into shared module temporaries.
+        taskp->forkTask(true);
         m_tasksp = AstNode::addNext(m_tasksp, taskp);
         if (beginp->declsp()) taskp->addStmtsp(beginp->declsp()->unlinkFrBackWithNext());
         if (beginp->stmtsp()) taskp->addStmtsp(beginp->stmtsp()->unlinkFrBackWithNext());
@@ -652,6 +692,12 @@ class ForkVisitor final : public VNVisitor {
         if (m_tasksp) nodep->addStmtsp(m_tasksp);
     }
 
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
+        iterateChildren(nodep);
+    }
+
     void visit(AstFork* nodep) override {
         // IEEE 1800-2023 9.3.2: In all cases, processes spawned by a fork-join block shall not
         // start executing until the parent process is blocked or terminates. Because join and
@@ -681,12 +727,12 @@ class ForkVisitor final : public VNVisitor {
         iterateAndNextNull(nodep->declsp());
         iterateAndNextNull(nodep->stmtsp());
 
-        // A plain 'join' blocks the parent until every branch finishes, so a branch cannot
-        // outlive the variables it references and need not be extracted into a task; just
-        // recurse to process any forks nested inside the branches. join_any and join_none
-        // branches may outlive the fork, so each branch body is wrapped in a task that
-        // captures the variables it references.
-        if (nodep->joinType().join()) {
+        // A source-level plain 'join' blocks the parent until every branch finishes, so a branch
+        // cannot outlive the variables it references and need not be extracted into a task; just
+        // recurse to process any forks nested inside the branches.  Compiler-generated
+        // immediate-start joins may deliberately use a branch task as the automatic coroutine
+        // frame, so taskify those below along with join_any and join_none.
+        if (nodep->joinType().join() && !nodep->immediateStart()) {
             iterateAndNextNull(nodep->forksp());
             return;
         }
@@ -694,7 +740,9 @@ class ForkVisitor final : public VNVisitor {
         std::vector<AstBegin*> wrappedp;
         {
             VL_RESTORER(m_inFork);
+            VL_RESTORER(m_joinSafeCapture);
             m_inFork = true;
+            m_joinSafeCapture = nodep->joinType().join();
             for (AstBegin* itemp = nodep->forksp(); itemp; itemp = VN_AS(itemp->nextp(), Begin)) {
                 if (taskify(itemp)) wrappedp.push_back(itemp);
             }
@@ -703,7 +751,12 @@ class ForkVisitor final : public VNVisitor {
         for (AstBegin* const beginp : wrappedp) iterateAndNextNull(beginp);
     }
     void visit(AstVar* nodep) override {
-        if (m_inFork) m_forkLocalsp.insert(nodep);
+        if (!m_inFork) return;
+        m_forkLocalsp.insert(nodep);
+        // A nested fork is taskified while recursively collecting the enclosing branch.  Mark
+        // the enclosing branch's locals before that recursion so the nested task captures a
+        // writable automatic local by reference instead of treating it as module storage.
+        nodep->funcLocal(true);
     }
     void visit(AstVarRef* nodep) override {
         if (!m_inFork) return;
@@ -719,6 +772,10 @@ class ForkVisitor final : public VNVisitor {
 
         if (nodep->access().isWriteOrRW() && (!nodep->isClassHandleValue() || nodep->user2())
             && !m_inInitStmt) {
+            if (m_joinSafeCapture) {
+                nodep->varp(capture(nodep, true));
+                return;
+            }
             nodep->v3warn(
                 E_LIFETIME,
                 "Invalid reference: Process might outlive variable "

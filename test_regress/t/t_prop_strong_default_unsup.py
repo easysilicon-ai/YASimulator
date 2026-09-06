@@ -11,8 +11,6 @@ import vltest_bootstrap
 
 test.scenarios('linter')
 
-test.lint(fails=True,
-          expect_filename=test.golden_filename,
-          verilator_flags2=['--language 1800-2005'])
+test.lint(verilator_flags2=['--language 1800-2005'])
 
 test.passes()

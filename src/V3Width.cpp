@@ -208,6 +208,49 @@ public:
     virtual ~WidthClearVisitor() = default;
 };
 
+// Commit dtypes created by call-site assertion specialization after the main V3WidthCommit pass.
+// Unlike V3WidthCommit this deliberately has no whole-netlist task/lifetime side effects.
+class WidthLateCommitVisitor final : public VNVisitor {
+    std::unordered_set<AstNodeDType*> m_seenDTypes;
+
+    void commitDType(AstNodeDType* dtypep) {
+        if (!dtypep || !m_seenDTypes.emplace(dtypep).second) return;
+        dtypep->widthMinFromWidth();
+        if (dtypep->numeric().isNosign()) dtypep->numeric(VSigning::UNSIGNED);
+        commitDType(dtypep->subDTypep());
+        commitDType(dtypep->subDType2p());
+        commitDType(dtypep->virtRefDTypep());
+        commitDType(dtypep->virtRefDType2p());
+    }
+
+    void visit(AstConst* nodep) override {
+        if (((nodep->dtypep()->width() != nodep->num().width()) || !nodep->num().sized())
+            && !nodep->num().isString()) {
+            V3Number num{nodep, nodep->dtypep()->width(), nodep->num()};
+            num.isSigned(nodep->isSigned());
+            AstConst* const newp = new AstConst{nodep->fileline(), num};
+            newp->dtypeFrom(nodep);
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            nodep = newp;
+        }
+        commitDType(nodep->dtypep());
+    }
+    void visit(AstNode* nodep) override {
+        iterateChildren(nodep);
+        commitDType(nodep->dtypep());
+    }
+
+public:
+    AstNode* mainAcceptEdit(AstNode* nodep) { return iterateSubtreeReturnEdits(nodep); }
+    void commitTypeTable(AstTypeTable* nodep) {
+        for (AstNodeDType* dtypep = nodep->typesp(); dtypep;
+             dtypep = VN_AS(dtypep->nextp(), NodeDType)) {
+            commitDType(dtypep);
+        }
+    }
+};
+
 //######################################################################
 
 #define accept in_WidthVisitor_use_AstNode_iterate_instead_of_AstNode_accept
@@ -246,6 +289,7 @@ class WidthVisitor final : public VNVisitor {
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
     const bool m_paramsOnly;  // Computing parameter value; limit operation
     const bool m_doGenerate;  // Do errors later inside generate statement
+    const bool m_suppressWarnings;  // Re-widthing an already diagnosed assertion template
     bool m_streamConcat = false;  // True if visiting arguments of stream concatenation
     int m_dtTables = 0;  // Number of created data type tables
     TableMap m_tableMap;  // Created tables so can remove duplicates
@@ -308,6 +352,16 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstLogOr* nodep) override { visit_log_and_or(nodep); }
     // Sequence and/or/intersect (IEEE 1800-2023 16.9.2), same width rules as LogAnd/LogOr
     void visit(AstSAnd* nodep) override { visit_log_and_or(nodep); }
+    void visit(AstSFirstMatch* nodep) override {
+        VL_RESTORER(m_underSExpr);
+        m_underSExpr = true;
+        m_hasSExpr = true;
+        assertAtExpr(nodep);
+        if (m_vup->prelim()) {
+            iterateCheckBool(nodep, "sequence", nodep->lhsp(), BOTH);
+            nodep->dtypeSetBit();
+        }
+    }
     void visit(AstSIntersect* nodep) override { visit_log_and_or(nodep); }
     void visit(AstSOr* nodep) override { visit_log_and_or(nodep); }
     void visit(AstSWithin* nodep) override { visit_log_and_or(nodep); }
@@ -1137,7 +1191,8 @@ class WidthVisitor final : public VNVisitor {
             const bool inParameterizedTemplate
                 = m_modep && (m_modep->dead() || m_modep->parameterizedTemplate());
 
-            if (VN_IS(nodep->lsbp(), Const) && nodep->msbConst() < nodep->lsbConst()) {
+            if (!v3Global.opt.fourstate() && VN_IS(nodep->lsbp(), Const)
+                && nodep->msbConst() < nodep->lsbConst()) {
                 // Likely impossible given above width check
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: left < right of bit extract: "  // LCOV_EXCL_LINE
@@ -1228,7 +1283,7 @@ class WidthVisitor final : public VNVisitor {
                 if (lrefp) UINFO(9, "    Select extend lrefp " << lrefp);
                 // Extend unless it's a lvalue,
                 // because extending lvalue would lose write access.
-                if (!isWriteSelect) {
+                if (!v3Global.opt.fourstate() && !isWriteSelect) {
                     // Extend it
                     const int extendTo = nodep->msbConst() + 1;
                     AstNodeDType* const subDTypep = nodep->findLogicDType(
@@ -1242,7 +1297,7 @@ class WidthVisitor final : public VNVisitor {
             // If we have a width problem with GENERATE etc, this will reduce
             // it down and mask it, so we have no chance of finding a real
             // error in the future. So don't do this for them.
-            if (!m_doGenerate) {
+            if (!v3Global.opt.fourstate() && !m_doGenerate) {
                 // lsbp() must be self-determined, however for performance
                 // we want the select to be truncated to fit within the
                 // maximum select range, e.g. turn Xs outside of the select
@@ -1592,6 +1647,7 @@ class WidthVisitor final : public VNVisitor {
                     }
                 }
             }
+            if (nodep->gatep()) iterateCheckBool(nodep, "Gate", nodep->gatep(), BOTH);
             userIterate(nodep->sentreep(), nullptr);
         }
     }
@@ -1609,8 +1665,6 @@ class WidthVisitor final : public VNVisitor {
             } else if (minConstp->toSInt() < 0) {
                 nodep->v3error("Consecutive repetition count must be non-negative"
                                " (IEEE 1800-2023 16.9.2)");
-            } else if (!nodep->unbounded() && !nodep->maxCountp() && minConstp->toSInt() < 1) {
-                nodep->v3warn(E_UNSUPPORTED, "Unsupported: [*0] consecutive repetition");
             }
             if (nodep->maxCountp()) {
                 userIterateAndNext(nodep->maxCountp(), WidthVP{SELF, BOTH}.p());
@@ -1622,9 +1676,6 @@ class WidthVisitor final : public VNVisitor {
                 } else if (minConstp && maxConstp->toSInt() < minConstp->toSInt()) {
                     nodep->v3error("Consecutive repetition max count must be >= min count"
                                    " (IEEE 1800-2023 16.9.2)");
-                } else if (maxConstp->toSInt() < 1) {
-                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: [*N:0] consecutive repetition"
-                                                 " with zero max count");
                 }
             }
             nodep->dtypeSetBit();
@@ -1638,11 +1689,11 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* propp = nodep->propp();
             if (!VN_IS(nodep->loBoundp(), Unbounded)) {
                 userIterateAndNext(nodep->loBoundp(), WidthVP{SELF, BOTH}.p());
-                V3Const::constifyParamsEdit(nodep->loBoundp());
+                V3Const::constifyParamsNoWarnEdit(nodep->loBoundp());
             }
             if (!VN_IS(nodep->hiBoundp(), Unbounded)) {
                 userIterateAndNext(nodep->hiBoundp(), WidthVP{SELF, BOTH}.p());
-                V3Const::constifyParamsEdit(nodep->hiBoundp());
+                V3Const::constifyParamsNoWarnEdit(nodep->hiBoundp());
             }
             const bool loUnbounded = VN_IS(nodep->loBoundp(), Unbounded);
             const bool hiUnbounded = VN_IS(nodep->hiBoundp(), Unbounded);
@@ -1688,10 +1739,66 @@ class WidthVisitor final : public VNVisitor {
                     }
                 });
             }
-            if (hasPropertyOp) {
+            const auto isFixedLinear = [&](const auto& self, const AstNodeExpr* exprp) -> bool {
+                if (VN_IS(exprp, ExprStmt) || VN_IS(exprp, SClocked) || VN_IS(exprp, SEventually)
+                    || VN_IS(exprp, Until) || VN_IS(exprp, PropAlways)) {
+                    return false;
+                }
+                if (const AstSExpr* const sexprp = VN_CAST(exprp, SExpr)) {
+                    const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+                    return delayp && delayp->isCycleDelay() && !delayp->isRangeDelay()
+                           && !delayp->isUnbounded() && VN_IS(delayp->lhsp(), Const)
+                           && (!sexprp->preExprp() || self(self, sexprp->preExprp()))
+                           && self(self, sexprp->exprp());
+                }
+                if (const AstImplication* const implicationp = VN_CAST(exprp, Implication)) {
+                    return !implicationp->isFollowedBy() && self(self, implicationp->lhsp())
+                           && self(self, implicationp->rhsp());
+                }
+                if (exprp->isMultiCycleSva()) return false;
+                bool nestedTemporal = false;
+                exprp->foreach([&](const AstNode* np) {
+                    if (VN_IS(np, SExpr) || VN_IS(np, Implication) || VN_IS(np, SEventually)
+                        || VN_IS(np, Until) || VN_IS(np, PropAlways) || VN_IS(np, SClocked)
+                        || VN_IS(np, ExprStmt)) {
+                        nestedTemporal = true;
+                    }
+                });
+                return !nestedTemporal;
+            };
+            const AstPropSpec* const parentSpecp = VN_CAST(nodep->backp(), PropSpec);
+            const bool processLinearAlways = parentSpecp && parentSpecp->propp() == nodep
+                                             && !loUnbounded && !hiUnbounded
+                                             && isFixedLinear(isFixedLinear, propp);
+            if (hasPropertyOp && !processLinearAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"
                               " always (IEEE 1800-2023 16.12.11)");
+            }
+            VL_DO_DANGLING(fixWidthReduce(propp), propp);
+            nodep->dtypeSetBit();
+        }
+    }
+    void visit(AstPropNexttime* nodep) override {
+        // IEEE 1800-2023 16.12.10
+        assertAtExpr(nodep);
+        if (m_vup->prelim()) {
+            userIterateAndNext(nodep->propp(), WidthVP{SELF, BOTH}.p());
+            AstNodeExpr* const propp = nodep->propp();
+            userIterateAndNext(nodep->ticksp(), WidthVP{SELF, BOTH}.p());
+            V3Const::constifyParamsNoWarnEdit(nodep->ticksp());
+            const AstConst* const ticksp = VN_CAST(nodep->ticksp(), Const);
+            if (!ticksp) {
+                nodep->ticksp()->v3error("nexttime tick count is not an elaboration-time constant"
+                                         " (IEEE 1800-2023 16.12.10)");
+            } else if (ticksp->dtypep()->isSigned() && ticksp->num().isNegative()) {
+                nodep->ticksp()->v3error("nexttime tick count must be non-negative"
+                                         " (IEEE 1800-2023 16.12.10)");
+            } else if (ticksp->num().mostSetBitP1() > 32) {
+                nodep->ticksp()->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: nexttime tick count exceeds implementation limit of"
+                    " 4294967295");
             }
             VL_DO_DANGLING(fixWidthReduce(propp), propp);
             nodep->dtypeSetBit();
@@ -1798,12 +1905,43 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
     }
 
+    static bool isExactEmptySequence(const AstNodeExpr* nodep) {
+        const AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        return countp && countp->isZero() && !repp->unbounded() && !repp->maxCountp();
+    }
+
+    static bool isZeroMinSequence(const AstNodeExpr* nodep) {
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            return countp && countp->isZero();
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            return countp && countp->isZero();
+        }
+        return false;
+    }
+
     void visit(AstImplication* nodep) override {
         m_seqUnsupp = nodep;
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterateCheckBool(nodep, "LHS", nodep->lhsp(), BOTH);
             iterateCheckBool(nodep, "RHS", nodep->rhsp(), BOTH);
+            if (nodep->isOverlapped()
+                && (isExactEmptySequence(nodep->lhsp()) || isZeroMinSequence(nodep->lhsp()))) {
+                nodep->v3error("Degenerate sequence used as overlapping implication antecedent"
+                               " (IEEE 1800-2023 16.12.22)");
+            }
+            if (isZeroMinSequence(nodep->rhsp())) {
+                nodep->rhsp()->v3error(
+                    "Sequence that admits an empty match used as implication consequent"
+                    " (IEEE 1800-2023 16.12.22)");
+                AstNodeExpr* const oldp = nodep->rhsp()->unlinkFrBack();
+                nodep->rhsp(new AstConst{oldp->fileline(), AstConst::BitFalse{}});
+                VL_DO_DANGLING(pushDeletep(oldp), oldp);
+            }
             nodep->dtypeSetBit();
         }
     }
@@ -1851,6 +1989,55 @@ class WidthVisitor final : public VNVisitor {
         }
         if (m_vup->prelim()) {
             iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
+            if (!VN_IS(nodep->loBoundp(), Unbounded)) {
+                userIterateAndNext(nodep->loBoundp(), WidthVP{SELF, BOTH}.p());
+                V3Const::constifyParamsEdit(nodep->loBoundp());
+            }
+            if (!VN_IS(nodep->hiBoundp(), Unbounded)) {
+                userIterateAndNext(nodep->hiBoundp(), WidthVP{SELF, BOTH}.p());
+                V3Const::constifyParamsEdit(nodep->hiBoundp());
+            }
+            const bool loUnbounded = VN_IS(nodep->loBoundp(), Unbounded);
+            const bool hiUnbounded = VN_IS(nodep->hiBoundp(), Unbounded);
+            const AstConst* const loConstp = VN_CAST(nodep->loBoundp(), Const);
+            const AstConst* const hiConstp = VN_CAST(nodep->hiBoundp(), Const);
+            bool loValid = false;
+            bool hiValid = hiUnbounded;
+            if (loUnbounded || !loConstp) {
+                nodep->loBoundp()->v3error(
+                    "eventually range low bound must be a constant expression"
+                    " (IEEE 1800-2023 16.12.13)");
+            } else if (loConstp->dtypep()->isSigned() && loConstp->num().isNegative()) {
+                nodep->loBoundp()->v3error("eventually range low bound must be non-negative"
+                                           " (IEEE 1800-2023 16.12.13)");
+            } else if (loConstp->num().mostSetBitP1() > 32) {
+                nodep->loBoundp()->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: eventually range low bound exceeds implementation limit of"
+                    " 4294967295");
+            } else {
+                loValid = true;
+            }
+            if (!hiUnbounded && !hiConstp) {
+                nodep->hiBoundp()->v3error(
+                    "eventually range high bound must be a constant expression"
+                    " (IEEE 1800-2023 16.12.13)");
+            } else if (!hiUnbounded && hiConstp->dtypep()->isSigned()
+                       && hiConstp->num().isNegative()) {
+                nodep->hiBoundp()->v3error("eventually range high bound must be non-negative"
+                                           " (IEEE 1800-2023 16.12.13)");
+            } else if (!hiUnbounded && hiConstp->num().mostSetBitP1() > 32) {
+                nodep->hiBoundp()->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: eventually range high bound exceeds implementation limit of"
+                    " 4294967295");
+            } else if (!hiUnbounded) {
+                hiValid = true;
+            }
+            if (loValid && hiValid && !hiUnbounded && hiConstp->toUQuad() < loConstp->toUQuad()) {
+                nodep->hiBoundp()->v3error("eventually range high bound must be >= low bound"
+                                           " (IEEE 1800-2023 16.12.13)");
+            }
             nodep->dtypeSetBit();
         }
     }
@@ -1894,9 +2081,6 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(
                 E_UNSUPPORTED,
                 "Unsupported: SVA repetition count exceeds implementation limit of 2147483647");
-        } else if (constp->isZero()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: zero repetition count"
-                                         " (IEEE 1800-2023 16.9.2)");
         }
     }
     // IEEE 1800-2023 16.9.2 range-form bound validation for goto/nonconsec.
@@ -1905,6 +2089,10 @@ class WidthVisitor final : public VNVisitor {
     // Templated to cover AstSGotoRep and AstSNonConsRep uniformly.
     template <typename T_Rep>
     void widthCheckGotoRepRange(T_Rep* nodep, const char* kind) {
+        if (VN_IS(nodep->maxCountp(), Unbounded)) {
+            widthCheckRepCount(nodep);
+            return;
+        }
         userIterateAndNext(nodep->maxCountp(), WidthVP{SELF, BOTH}.p());
         V3Const::constifyParamsEdit(nodep->countp());
         V3Const::constifyParamsEdit(nodep->maxCountp());
@@ -1927,10 +2115,6 @@ class WidthVisitor final : public VNVisitor {
                            + " repetition range max count must be >= min count"
                              " (IEEE 1800-2023 16.9.2)");
             return;
-        }
-        if (minConstp->isZero()) {
-            nodep->v3warn(E_UNSUPPORTED, std::string{"Unsupported: zero min count in "} + kind
-                                             + " repetition range (IEEE 1800-2023 16.9.2)");
         }
     }
     void visit(AstSThroughout* nodep) override {
@@ -2164,9 +2348,10 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterateCheckSizedSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
-            iterateCheckSizedSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
-            iterateCheckSizedSelf(nodep, "THS", nodep->thsp(), SELF, BOTH);
-            iterateCheckSizedSelf(nodep, "FHS", nodep->fhsp(), SELF, BOTH);
+            static constexpr std::array<const char*, 3> s_controlNames{"RHS", "THS", "FHS"};
+            for (uint8_t i = 0; i < nodep->controlCount(); ++i) {
+                iterateCheckSizedSelf(nodep, s_controlNames[i], nodep->controlp(i), SELF, BOTH);
+            }
             // For widthMin, if a 32 bit number, we need a 6 bit number as we need to return '32'.
             const int widthMin = V3Number::log2b(nodep->lhsp()->width()) + 1;
             nodep->dtypeSetLogicUnsized(32, widthMin, VSigning::SIGNED);
@@ -2297,6 +2482,16 @@ class WidthVisitor final : public VNVisitor {
         case VAttrType::DIM_SIZE: {
             AstNodeDType* const dtypep = fromDTypep(nodep->fromp());
             UASSERT_OBJ(dtypep, nodep, "Unsized expression");
+            // The type of an untyped property/sequence formal is the self-determined type of the
+            // actual argument at each call site.  Preserve dimension queries until assertion
+            // inlining has substituted that actual; otherwise `$bits(formal)` is irreversibly
+            // folded using the width-zero UNTYPED placeholder.
+            if (dtypep->basicp() && dtypep->basicp()->untyped()) {
+                // Use an explicitly sized temporary result dtype here.  This node intentionally
+                // survives V3WidthCommit, so no unsized widthMin may remain pending.
+                nodep->dtypeSetBitSized(32, VSigning::SIGNED);
+                return;
+            }
             if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)) {
                 switch (nodep->attrType()) {
                 case VAttrType::DIM_SIZE: {
@@ -2345,6 +2540,11 @@ class WidthVisitor final : public VNVisitor {
                     } else {
                         nodep->v3warn(E_UNSUPPORTED, "Unsupported: $bits for queue");
                     }
+                    // Keep the AST well-formed after the diagnostic so later width passes can
+                    // continue checking the rest of the design without dereferencing an untyped
+                    // AstAttrOf.  The value is immaterial because compilation will fail.
+                    nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::Signed32{}, 0});
+                    VL_DO_DANGLING(deleteTreeCaptured(nodep), nodep);
                     break;
                 }
                 default: nodep->v3fatalSrc("Unhandled attribute type");
@@ -3187,9 +3387,21 @@ class WidthVisitor final : public VNVisitor {
         }
         if (nodep->valuep() && !didchk) {
             // UINFOTREE(1, nodep, "", "final");
-            // AstPattern requires assignments to pass datatype on PRELIM
-            userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
-            iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL, nodep->dtypep());
+            // An untyped property/sequence formal is specialized from its actual argument at each
+            // call site (IEEE 1800-2023 16.8.1 and 16.12.1).  Its default actual is likewise
+            // self-determined; sizing it against the width-zero UNTYPED placeholder here would
+            // destroy the value before assertion inlining can clone it.
+            const bool untypedAssertionFormal
+                = m_ftaskp && (VN_IS(m_ftaskp, Property) || VN_IS(m_ftaskp, Sequence))
+                  && nodep->isIO() && bdtypep && bdtypep->untyped();
+            if (untypedAssertionFormal) {
+                iterateCheckSelf(nodep, "Default actual", nodep->valuep(), SELF, BOTH);
+            } else {
+                // AstPattern requires assignments to pass datatype on PRELIM
+                userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
+                iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL,
+                                   nodep->dtypep());
+            }
         }
         userIterateAndNext(nodep->delayp(), WidthVP{nodep->dtypep(), PRELIM}.p());
         UINFO(4, "varWidthed " << nodep);
@@ -4255,6 +4467,19 @@ class WidthVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "", "mts-in");
         // Should check types the method requires, but at present we don't do much
         userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+        if (const AstFuncRef* const funcrefp = VN_CAST(nodep->fromp(), FuncRef)) {
+            if (VN_IS(funcrefp->taskp(), Sequence)
+                && (nodep->name() == "triggered" || nodep->name() == "matched")) {
+                if (nodep->argsp()) {
+                    nodep->v3error("Sequence endpoint method does not take arguments"
+                                   " (IEEE 1800-2023 16.13.6)");
+                    userIterateChildren(nodep->argsp(), nullptr);
+                }
+                nodep->dtypeSetBit();
+                nodep->didWidth(true);
+                return;
+            }
+        }
         // Args are checked within each particular method's decode
         // Any AstWith is checked later when know types, in methodWithClause
         // Find the fromp dtype - should be a class
@@ -6212,6 +6437,14 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {  // First stage evaluation
             iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);
+            if (AstNodeExpr* const propp = VN_CAST(nodep->propp(), NodeExpr);
+                propp && isZeroMinSequence(propp)) {
+                propp->v3error("Sequence that admits an empty match used as property expression"
+                               " (IEEE 1800-2023 16.12.22)");
+                AstNodeExpr* const oldp = propp->unlinkFrBack();
+                nodep->propp(new AstConst{oldp->fileline(), AstConst::BitFalse{}});
+                VL_DO_DANGLING(pushDeletep(oldp), oldp);
+            }
             userIterateAndNext(nodep->sensesp(), nullptr);
             if (nodep->disablep()) {
                 iterateCheckBool(nodep, "Disable", nodep->disablep(),
@@ -6966,8 +7199,29 @@ class WidthVisitor final : public VNVisitor {
         assertAtStatement(nodep);
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
     }
+    void checkDeferredAssertionTiming(AstNodeCoverOrAssert* nodep) {
+        if (nodep->userType() != VAssertType::OBSERVED_DEFERRED_IMMEDIATE
+            || !nodep->fileline()->timingOn()) {
+            return;
+        }
+        // Disabled assertion directives are removed by V3Assert and therefore do not
+        // require a timing scheduler.  In particular, keep legacy builds containing
+        // deferred immediate assertions usable without --timing when neither --assert
+        // nor --coverage-user enables the corresponding directive.
+        if (VN_IS(nodep, Cover) && !v3Global.opt.coverageUser()) return;
+        if (VN_IS(nodep, Assert) && !v3Global.opt.assertOn()) return;
+        if (VN_IS(nodep, Restrict)) return;
+        if (v3Global.opt.timing().isSetFalse()) {
+            nodep->v3warn(E_NOTIMING, "Observed deferred assertions require --timing");
+        } else if (!v3Global.opt.timing().isSetTrue()) {
+            nodep->v3warn(E_NEEDTIMINGOPT,
+                          "Use --timing or --no-timing to specify how observed deferred "
+                          "assertions should be handled");
+        }
+    }
     void visit(AstAssert* nodep) override {
         assertAtStatement(nodep);
+        checkDeferredAssertionTiming(nodep);
         iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);  // it's like an if() condition.
         userIterateAndNext(nodep->passsp(), nullptr);
         userIterateAndNext(nodep->failsp(), nullptr);
@@ -6976,6 +7230,13 @@ class WidthVisitor final : public VNVisitor {
         assertAtStatement(nodep);
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
     }
+    void visit(AstAssertCtlSpec* nodep) override {
+        // The level is an ordinary expression.  Assertion-list targets are source identifiers
+        // retained as metadata and deliberately do not participate in expression widthing.
+        userIterateAndNext(nodep->levelp(), WidthVP{SELF, BOTH}.p());
+        userIterateAndNext(nodep->targetsp(), nullptr);
+    }
+    void visit(AstAssertCtlTarget* /*nodep*/) override {}
     void visit(AstAssertIntrinsic* nodep) override {
         assertAtStatement(nodep);
         iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);  // it's like an if() condition.
@@ -6984,11 +7245,13 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstCover* nodep) override {
         assertAtStatement(nodep);
+        checkDeferredAssertionTiming(nodep);
         iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);  // it's like an if() condition.
         userIterateAndNext(nodep->passsp(), nullptr);
     }
     void visit(AstRestrict* nodep) override {
         assertAtStatement(nodep);
+        checkDeferredAssertionTiming(nodep);
         iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);  // it's like an if() condition.
     }
     void visit(AstPin* nodep) override {
@@ -7327,11 +7590,22 @@ class WidthVisitor final : public VNVisitor {
         nodep->didWidth(true);
     }
     void visit(AstProperty* nodep) override {
+        if (!nodep->untypedBodyp()) {
+            bool hasUntypedFormal = false;
+            AstPropSpec* bodyp = nullptr;
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    hasUntypedFormal
+                        |= varp->isIO() && varp->basicp() && varp->basicp()->untyped();
+                } else if (AstPropSpec* const specp = VN_CAST(stmtp, PropSpec)) {
+                    bodyp = specp;
+                }
+            }
+            if (hasUntypedFormal && bodyp) nodep->untypedBodyp(bodyp->cloneTree(false));
+        }
         if (nodep->didWidth()) return;
         if (nodep->doingWidth()) {
             UINFO(5, "Recursive property call: " << nodep);
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported: Recursive property call: " << nodep->prettyNameQ());
             nodep->recursive(true);
             nodep->didWidth(true);
             return;
@@ -7363,10 +7637,36 @@ class WidthVisitor final : public VNVisitor {
         // IEEE 1800-2023 16.7 (sequence declarations), 16.8 (sequence instances)
         // Width-check the sequence body so expressions are typed for later inlining.
         // Referenced sequences in assertion context will be inlined by V3AssertPre.
+        if (!nodep->untypedBodyp()) {
+            bool hasUntypedFormal = false;
+            AstNodeExpr* bodyp = nullptr;
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    hasUntypedFormal
+                        |= varp->isIO() && varp->basicp() && varp->basicp()->untyped();
+                } else if (AstNodeExpr* const exprp = VN_CAST(stmtp, NodeExpr)) {
+                    bodyp = exprp;
+                }
+            }
+            if (hasUntypedFormal && bodyp) nodep->untypedBodyp(bodyp->cloneTree(false));
+        }
         if (nodep->didWidth()) return;
+        if (nodep->doingWidth()) {
+            nodep->v3error("Recursive sequence call: " << nodep->prettyNameQ()
+                                                       << " (IEEE 1800-2023 16.8)");
+            nodep->recursive(true);
+            nodep->didWidth(true);
+            return;
+        }
+        nodep->doingWidth(true);
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
         nodep->dtypeSetBit();
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (VN_IS(stmtp, Var)) {
+                userIterate(stmtp, nullptr);
+            } else if (VN_IS(stmtp, InitialStaticStmt) || VN_IS(stmtp, InitialAutomaticStmt)) {
+                // Sequence-local variable initialization.
                 userIterate(stmtp, nullptr);
             } else if (VN_IS(stmtp, NodeExpr)) {
                 iterateCheckSelf(nodep, "SeqBody", stmtp, SELF, BOTH);
@@ -7375,6 +7675,7 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         nodep->didWidth(true);
+        nodep->doingWidth(false);
         // Keep all sequences for now; cleanup happens after V3AssertPre inlining.
     }
 
@@ -7527,8 +7828,15 @@ class WidthVisitor final : public VNVisitor {
                     handle.relink(newp);
                     pinp = newp;
                 }
-                // AstPattern requires assignments to pass datatype on PRELIM
-                VL_DO_DANGLING(userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p()), pinp);
+                // Untyped property/sequence formals take the self-determined type of each actual
+                // argument (IEEE 1800-2023 16.8.1 and 16.12.1).  In particular, do not size a
+                // generated default-argument pin against the width-zero UNTYPED placeholder;
+                // doing so turns even 1'b1 into an unknown zero-width value before inlining.
+                if (portp->basicp() && portp->basicp()->untyped()) {
+                    VL_DO_DANGLING(userIterate(pinp, WidthVP{SELF, PRELIM}.p()), pinp);
+                } else {
+                    VL_DO_DANGLING(userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p()), pinp);
+                }
             }
         } while (false);
         // Stage 2
@@ -7552,9 +7860,13 @@ class WidthVisitor final : public VNVisitor {
                 const AstArg* const argp = tconnect.second;
                 AstNodeExpr* const pinp = argp->exprp();
                 if (!pinp) continue;  // Argument error we'll find later
-                // Do PRELIM again, because above accept may have exited early
-                // due to node replacement
-                userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p());
+                // Do PRELIM again, because above accept may have exited early due to node
+                // replacement. Preserve self-determined typing for assertion-template formals.
+                if (portp->basicp() && portp->basicp()->untyped()) {
+                    userIterate(pinp, WidthVP{SELF, PRELIM}.p());
+                } else {
+                    userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p());
+                }
             }
         }
         // Cleanup any open arrays
@@ -8050,7 +8362,11 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterateCheckBool(nodep, "LHS", nodep->op1p(), BOTH);
-            nodep->dtypeSetBit();
+            if (v3Global.opt.fourstate() && nodep->lhsp()->dtypep()->isFourstate()) {
+                nodep->dtypeSetLogic();
+            } else {
+                nodep->dtypeSetBit();
+            }
             // IEEE 1800-2023 16.12.3: property 'not' is not a sequence operator.
             // Boolean '!' is allowed in sequences (16.7 expression_or_dist).
             // The parser distinguishes the two via AstLogNot::fromProperty().
@@ -8073,7 +8389,16 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             iterateCheckBool(nodep, "LHS", nodep->lhsp(), BOTH);
             iterateCheckBool(nodep, "RHS", nodep->rhsp(), BOTH);
-            nodep->dtypeSetBit();
+            const bool fourStateResult = v3Global.opt.fourstate()
+                                         && (nodep->lhsp()->dtypep()->isFourstate()
+                                             || nodep->rhsp()->dtypep()->isFourstate())
+                                         && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogEq)
+                                             || VN_IS(nodep, LogIf) || VN_IS(nodep, LogOr));
+            if (fourStateResult) {
+                nodep->dtypeSetLogic();
+            } else {
+                nodep->dtypeSetBit();
+            }
         }
     }
     void visitAbortProp(AstAbortOn* nodep) {
@@ -8098,7 +8423,11 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterateCheckSizedSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
-            nodep->dtypeSetBit();
+            if (v3Global.opt.fourstate() && nodep->lhsp()->dtypep()->isFourstate()) {
+                nodep->dtypeSetLogic();
+            } else {
+                nodep->dtypeSetBit();
+            }
         }
     }
     void visit_red_unknown(AstNodeUniop* nodep) {
@@ -8233,6 +8562,8 @@ class WidthVisitor final : public VNVisitor {
                 userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
                 userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             }
+            const bool operandsFourState
+                = nodep->lhsp()->dtypep()->isFourstate() || nodep->rhsp()->dtypep()->isFourstate();
 
             const bool isAggrLhs = isAggregateType(nodep->lhsp());
             const bool isAggrRhs = isAggregateType(nodep->rhsp());
@@ -8301,7 +8632,17 @@ class WidthVisitor final : public VNVisitor {
                 iterateCheck(nodep, "RHS", nodep->rhsp(), CONTEXT_DET, FINAL, subDTypep,
                              (signedFl ? EXTEND_LHS : EXTEND_ZERO), warnOn);
             }
-            nodep->dtypeSetBit();
+            const bool fourStateResult
+                = v3Global.opt.fourstate() && operandsFourState
+                  && (VN_IS(nodep, Eq) || VN_IS(nodep, Gt) || VN_IS(nodep, Gte)
+                      || VN_IS(nodep, GtS) || VN_IS(nodep, GteS) || VN_IS(nodep, Lt)
+                      || VN_IS(nodep, Lte) || VN_IS(nodep, LtS) || VN_IS(nodep, LteS)
+                      || VN_IS(nodep, EqWild) || VN_IS(nodep, Neq) || VN_IS(nodep, NeqWild));
+            if (fourStateResult) {
+                nodep->dtypeSetLogic();
+            } else {
+                nodep->dtypeSetBit();
+            }
         }
     }
     void visit_cmp_real(AstNodeBiop* nodep) {
@@ -8853,6 +9194,17 @@ class WidthVisitor final : public VNVisitor {
         const int expWidth = 1;
         const int expSigned = false;
         if (nodep->width() == expWidth) return;
+        // AstExprStmt is the structural carrier for an SVA sequence match item.  Only its
+        // result expression contributes the sequence truth value; the statement list must
+        // remain attached to the endpoint.  Wrapping the complete node in AstRedOr hides that
+        // structure from assertion lowering and can turn a legal `(expr, item)` into an
+        // unsupported payload composition.
+        if (AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt);
+            exprStmtp && exprStmtp->svaMatchItem()) {
+            fixWidthReduce(exprStmtp->resultp());
+            exprStmtp->dtypeFrom(exprStmtp->resultp());
+            return;
+        }
         UINFO(4, "  widthReduce_old: " << nodep);
         AstConst* const constp = VN_CAST(nodep, Const);
         if (constp) {
@@ -9256,7 +9608,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             const bool bad = widthBad(underp, parentp->findBitDType());
             if (bad) {
-                {  // if (warnOn), but not needed here
+                if (!m_suppressWarnings) {
                     UINFOTREE(5, parentp->backp(), "", "back");
                     parentp->v3widthWarn(1, underp->width(),
                                          "Logical operator "
@@ -10309,11 +10661,13 @@ class WidthVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     WidthVisitor(bool paramsOnly,  // [in] TRUE if we are considering parameters only.
-                 bool doGenerate)  // [in] TRUE if we are inside a generate statement and
+                 bool doGenerate,  // [in] TRUE if we are inside a generate statement and
         //                           // don't wish to trigger errors
+                 bool suppressWarnings = false)
         : m_insideTempNames{"__VInside"}
         , m_paramsOnly{paramsOnly}
-        , m_doGenerate{doGenerate} {}
+        , m_doGenerate{doGenerate}
+        , m_suppressWarnings{suppressWarnings} {}
     AstNode* mainAcceptEdit(AstNode* nodep) {
         return userIterateSubtreeReturnEdits(nodep, WidthVP{SELF, BOTH}.p());
     }
@@ -10407,6 +10761,34 @@ AstNode* V3Width::widthParamsEdit(AstNode* nodep) {
     WidthVisitor visitor{true, false};
     nodep = visitor.mainAcceptEdit(nodep);
     // No WidthRemoveVisitor, as don't want to drop $signed etc inside gen blocks
+    return nodep;
+}
+
+AstNode* V3Width::widthParamsLateEdit(AstNode* nodep, bool suppressWarnings) {
+    // The preserved assertion template may still contain parse-time casts. Their ordinary
+    // width lowering uses transient AstSigned/AstUnsigned nodes that are removed before this
+    // routine returns, so temporarily permit those pre-commit forms.
+    const bool dtypesResolved = v3Global.assertDTypesResolved();
+    v3Global.assertDTypesResolved(false);
+    {
+        WidthVisitor visitor{/*paramsOnly=*/true, /*doGenerate=*/false, suppressWarnings};
+        nodep = visitor.mainAcceptEdit(nodep);
+    }
+    {
+        WidthRemoveVisitor visitor;
+        nodep = visitor.mainAcceptEdit(nodep);
+    }
+    v3Global.assertDTypesResolved(dtypesResolved);
+    v3Global.rootp()->typeTablep()->clearCache();
+    {
+        WidthLateCommitVisitor visitor;
+        nodep = visitor.mainAcceptEdit(nodep);
+        // Late assertion specialization may create transient dtypes which are replaced before
+        // they can be reached from nodep, but they remain owned by the global type table.  Commit
+        // those too, otherwise a detached unsized dtype can violate the post-width invariant.
+        visitor.commitTypeTable(v3Global.rootp()->typeTablep());
+    }
+    v3Global.rootp()->typeTablep()->clearCache();
     return nodep;
 }
 

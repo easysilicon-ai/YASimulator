@@ -1,0 +1,5 @@
+%Error: t/t_sva_ieee_b_local_bad.v:18:27: Can't find definition of variable: 'hidden'
+   18 |   initial $display("%0d", hidden);
+      |                           ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

@@ -1,0 +1,5 @@
+%Error: t/t_sva_ieee_b_clock_unsup.v:15:42: Differently clocked sequences may only be concatenated with ##0 or ##1 (IEEE 1800-2023 16.13.1)
+   15 |   assert property (@(posedge clk2) a ##2 @(posedge clk) b) else $error("BAD");
+      |                                          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

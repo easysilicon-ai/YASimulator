@@ -97,6 +97,22 @@ inputs must be sanitized, that is have no bits set above those
 corresponding to the width of the Verilog construct;
 :vlopt:`--runtime-debug` will assert this is correct.
 
+With the experimental :vlopt:`--fourstate` option, each four-state top-level
+port has two members.  The original port name is the A plane and a second
+member with the ``__Vxz`` suffix is the B plane.  Together they use the
+following encoding: ``0`` is A=0/B=0, ``1`` is A=1/B=0, ``Z`` is A=0/B=1,
+and ``X`` is A=1/B=1.  Application code must update both members when
+driving an input.  In particular, writing a known value requires writing the
+value to A and clearing B; assigning only the original member can retain a
+previous X or Z state.
+
+Four-state top-level inout ports require :vlopt:`--pins-inout-enables` so
+external and internal drivers remain separate.  The original and ``__Vxz``
+members are the external A/B input planes.  Each plane also has the
+``__out`` and ``__en`` outputs described by
+:vlopt:`--pins-inout-enables`; external logic resolves those outputs with
+the external driver before the next evaluation.
+
 Call the model's ``eval()`` method to evaluate the model. When the
 simulation is complete call the model's ``final()`` method to execute any
 SystemVerilog final blocks, and complete any assertions. If using

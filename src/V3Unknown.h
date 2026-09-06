@@ -21,12 +21,18 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstNodeExpr;
+class V3Number;
 
 //============================================================================
 
 class V3Unknown final {
 public:
+    static void fourStatePrepAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static AstNodeExpr* newFourStateUnknownMask(const AstNodeExpr* nodep) VL_MT_DISABLED;
+    static AstNodeExpr* newFourStateZMask(const AstNodeExpr* nodep) VL_MT_DISABLED;
     static void unknownAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static bool isStaticlyGte(const V3Number& msb, const AstNodeExpr* const exprp);
 };
 
 #endif  // Guard

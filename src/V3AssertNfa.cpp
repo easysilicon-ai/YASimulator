@@ -36,6 +36,7 @@
 #include "V3Stats.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
+#include "V3Width.h"
 
 #include <set>
 #include <unordered_set>
@@ -91,8 +92,11 @@ public:
     // end-of-simulation the universal-quantifier window never completed, which is
     // a liveness failure (IEEE 1800-2023 16.12.11 strong semantics).
     bool m_strongPending = false;
-    // Ring introduced for the checked portion of a bounded strong s_always window.
-    bool m_strongAlwaysRing = false;
+    // Ring carrying attempts whose enclosing strong property still requires a future tick.
+    bool m_strongPendingRing = false;
+    // Pending state introduced specifically by s_nexttime, whose end-of-simulation
+    // failure must execute the corresponding assertion action block.
+    bool m_strongNexttimePending = false;
 
     // CONSTRUCTORS
     explicit SvaStateVertex(V3Graph* graphp)
@@ -231,10 +235,19 @@ static AstNodeExpr* sampled(AstNodeExpr* exprp) {
     return new AstSampled{exprp->fileline(), exprp, exprp->dtypep(), true};
 }
 
-static string assertCtlGetCall(const char* query, VAssertType type,
-                               VAssertDirectiveType directiveType) {
-    return "vlSymsp->_vm_contextp__->assertCtlGet(VerilatedAssertCtlQuery::"s + query + ", "s
-           + std::to_string(type) + ", "s + std::to_string(directiveType) + ")"s;
+static AstCExpr* assertCtlGetExpr(FileLine* flp, const char* query, VAssertType type,
+                                  VAssertDirectiveType directiveType, AstVar* statep, int width) {
+    AstCExpr* const exprp = new AstCExpr{flp, AstCExpr::Pure{}};
+    if (statep) {
+        exprp->add(new AstVarRef{flp, statep, VAccess::READ});
+        exprp->add(".assertCtlGet(vlSymsp->_vm_contextp__, VerilatedAssertCtlQuery::"s + query
+                   + ", "s + std::to_string(type) + ", "s + std::to_string(directiveType) + ")"s);
+    } else {
+        exprp->add("vlSymsp->_vm_contextp__->assertCtlGet(VerilatedAssertCtlQuery::"s + query
+                   + ", "s + std::to_string(type) + ", "s + std::to_string(directiveType) + ")"s);
+    }
+    exprp->dtypeSetBitSized(width, VSigning::UNSIGNED);
+    return exprp;
 }
 
 static const char* assertPassOnQuery(bool vacuous) {
@@ -244,49 +257,33 @@ static const char* assertPassOnQuery(bool vacuous) {
 }
 
 static AstNodeExpr* assertOnCond(FileLine* flp, VAssertType type,
-                                 VAssertDirectiveType directiveType) {
+                                 VAssertDirectiveType directiveType, AstVar* statep) {
     if (!v3Global.opt.assertOn()) { return new AstConst{flp, AstConst::BitFalse{}}; }
-    return new AstCExpr{flp, AstCExpr::Pure{},
-                        assertCtlGetCall("ASSERT_CTL_ON", type, directiveType), 1};
+    return assertCtlGetExpr(flp, "ASSERT_CTL_ON", type, directiveType, statep, 1);
 }
 
 static AstNodeExpr* assertKillGet(FileLine* flp, VAssertType type,
-                                  VAssertDirectiveType directiveType) {
-    return new AstCExpr{flp, AstCExpr::Pure{},
-                        assertCtlGetCall("ASSERT_CTL_KILL", type, directiveType), 32};
-}
-
-static string assertActionControlPrefix(VAssertDirectiveType directiveType) {
-    const int controlled = !!(static_cast<int>(directiveType)
-                              & (static_cast<int>(VAssertDirectiveType::ASSERT)
-                                 | static_cast<int>(VAssertDirectiveType::COVER)
-                                 | static_cast<int>(VAssertDirectiveType::ASSUME)));
-    const int checkRuntime = controlled & static_cast<int>(v3Global.opt.assertOn());
-    return "("s + std::to_string(controlled ^ 1) + " || ("s + std::to_string(checkRuntime)
-           + " && "s;
+                                  VAssertDirectiveType directiveType, AstVar* statep) {
+    return assertCtlGetExpr(flp, "ASSERT_CTL_KILL", type, directiveType, statep, 32);
 }
 
 static AstNodeExpr* assertPassOnCond(FileLine* flp, VAssertType type,
-                                     VAssertDirectiveType directiveType, bool vacuous) {
-    return new AstCExpr{flp, AstCExpr::Pure{},
-                        assertActionControlPrefix(directiveType)
-                            + assertCtlGetCall(assertPassOnQuery(vacuous), type, directiveType)
-                            + "))"s,
-                        1};
+                                     VAssertDirectiveType directiveType, bool vacuous,
+                                     AstVar* statep) {
+    if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
+    return assertCtlGetExpr(flp, assertPassOnQuery(vacuous), type, directiveType, statep, 1);
 }
 
 static AstNodeExpr* assertFailOnCond(FileLine* flp, VAssertType type,
-                                     VAssertDirectiveType directiveType) {
-    return new AstCExpr{flp, AstCExpr::Pure{},
-                        assertActionControlPrefix(directiveType)
-                            + assertCtlGetCall("ASSERT_CTL_FAIL_ON", type, directiveType) + "))"s,
-                        1};
+                                     VAssertDirectiveType directiveType, AstVar* statep) {
+    if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
+    return assertCtlGetExpr(flp, "ASSERT_CTL_FAIL_ON", type, directiveType, statep, 1);
 }
 
 static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNode* bodyp, VAssertType type,
-                          VAssertDirectiveType directiveType, bool vacuous) {
+                          VAssertDirectiveType directiveType, bool vacuous, AstVar* statep) {
     AstNodeExpr* const condp
-        = new AstLogAnd{flp, firep, assertPassOnCond(flp, type, directiveType, vacuous)};
+        = new AstLogAnd{flp, firep, assertPassOnCond(flp, type, directiveType, vacuous, statep)};
     AstIf* const ifp = new AstIf{flp, condp, bodyp};
     ifp->isBoundsCheck(true);
     ifp->user1(true);
@@ -294,9 +291,9 @@ static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNode* bodyp, VAs
 }
 
 static AstNodeStmt* newIfAssertFailOn(AstNode* bodyp, VAssertDirectiveType directiveType,
-                                      VAssertType type) {
+                                      VAssertType type, AstVar* statep) {
     FileLine* const flp = bodyp->fileline();
-    AstNodeExpr* const condp = assertFailOnCond(flp, type, directiveType);
+    AstNodeExpr* const condp = assertFailOnCond(flp, type, directiveType, statep);
     AstIf* const ifp = new AstIf{flp, condp, bodyp};
     ifp->isBoundsCheck(true);
     ifp->user1(true);
@@ -307,6 +304,8 @@ static AstNodeStmt* newIfAssertFailOn(AstNode* bodyp, VAssertDirectiveType direc
 // NFA Builder
 
 class SvaNfaBuilder final {
+    static constexpr unsigned kRangeChainLimit = 256;
+
     SvaGraph& m_graph;  // NFA graph being built
     AstNodeModule* const m_modp;  // Module to receive hoisted sampled-prop temps
     V3UniqueNames& m_propTempNames;  // Module-shared temp-var name source
@@ -315,7 +314,9 @@ class SvaNfaBuilder final {
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
-    bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
+    bool m_markStrongPending = false;  // Mark new vertices as strong-property pending
+    bool m_markStrongNexttimePending = false;  // Mark s_nexttime alignment vertices
+    bool m_inFirstMatch = false;  // Suppress later endpoints beneath first_match
     // IEEE 1800-2023 16.14.3 cover sequence: each end-of-match fires the action,
     // not just the first. Builder builds parallel-branch (no first-match-wins)
     // topology when true. Default false preserves cover_property semantics.
@@ -328,6 +329,8 @@ class SvaNfaBuilder final {
         unsigned range = 0;
         int rhsLen = 0;
     };
+
+    bool enumerateAllEndpoints() const { return m_isCoverSeq && !m_inFirstMatch; }
 
     void warnEndpointUnsupported(FileLine* flp, const string& what) const {
         if (m_isSeqEvent) {
@@ -425,6 +428,29 @@ class SvaNfaBuilder final {
         // LCOV_EXCL_STOP
         // Plain boolean expression (no SVA constructs) -- 0 cycles.
         return 0;
+    }
+
+    // True for a fixed-length sequence whose one attempt has at most one endpoint.  Followed-by
+    // starts a separate consequent for every antecedent endpoint; endpoint-multiplying operators
+    // such as sequence 'or', 'within', and repetitions therefore need the dynamic attempt path
+    // even when all of their possible matches happen to have the same length.
+    static bool isSingleEndpointFixedSequence(AstNodeExpr* nodep) {
+        if (nodep->exists([](const AstExprStmt*) { return true; })) return false;
+        if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) return false;
+            if (delayp->isRangeDelay()
+                && getConstUInt(delayp->lhsp()) != getConstUInt(delayp->rhsp())) {
+                return false;
+            }
+            return (!sexprp->preExprp() || isSingleEndpointFixedSequence(sexprp->preExprp()))
+                   && isSingleEndpointFixedSequence(sexprp->exprp());
+        }
+        if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            return !throughoutp->lhsp()->isMultiCycleSva()
+                   && isSingleEndpointFixedSequence(throughoutp->rhsp());
+        }
+        return !nodep->isMultiCycleSva();
     }
 
     // Contiguous match-length range [lo,hi] for an operand whose length varies
@@ -535,6 +561,7 @@ class SvaNfaBuilder final {
         }
         if (m_inUnboundedScope) vtxp->m_isUnbounded = true;
         if (m_markStrongPending) vtxp->m_strongPending = true;
+        if (m_markStrongNexttimePending) vtxp->m_strongNexttimePending = true;
         return vtxp;
     }
 
@@ -606,17 +633,16 @@ class SvaNfaBuilder final {
         // ring buffer (constant-size state) is used instead, so the vertex
         // count is O(1) in range regardless of user input; no adversarial N
         // blowup is possible.
-        constexpr unsigned kChainLimit = 256;
         // IEEE 1800-2023 16.14.3: only a small bounded range before a plain
         // boolean enumerates every end-of-match below. The counter FSM drops
         // overlapping ends and the nested-sequence merge collapses them, so
         // reject those for a cover sequence rather than under-count.
-        if (m_isCoverSeq && (range > kChainLimit || VN_IS(rhsExprp, SExpr))) {
+        if (enumerateAllEndpoints() && (range > kRangeChainLimit || VN_IS(rhsExprp, SExpr))) {
             warnEndpointUnsupported(flp, "this ranged cycle delay");
             outErrorEmitted = true;
             return false;
         }
-        if (range > kChainLimit) {
+        if (range > kRangeChainLimit) {
             currentp = addDelayChain(currentp, range + 1U, flp, false,
                                      rhsExprp->isMultiCycleSva() ? nullptr : rhsExprp);
         } else if (VN_IS(rhsExprp, SExpr)) {
@@ -644,11 +670,11 @@ class SvaNfaBuilder final {
             // unconditional so every (start, end) pair fires independently --
             // dropping NOT(b) turns "first-match-wins" into "every end fires".
             AstVar* const hoistVarp
-                = m_isCoverSeq ? nullptr : tryHoistSampled(rhsExprp, flp, range);
+                = enumerateAllEndpoints() ? nullptr : tryHoistSampled(rhsExprp, flp, range);
             midSources.push_back(currentp);
             for (unsigned i = 0; i < range; ++i) {
                 SvaStateVertex* const nextVtxp = scopedCreateVertex();
-                if (m_isCoverSeq) {
+                if (enumerateAllEndpoints()) {
                     guardedEdge(currentp, nextVtxp, flp);
                 } else {
                     AstNodeExpr* const notExprp
@@ -693,6 +719,106 @@ class SvaNfaBuilder final {
         rejectp->m_condVtxp = expiryMatchp;
     }
 
+    static bool isExactEmptySequence(const AstNodeExpr* nodep) {
+        const AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        return countp && countp->isZero() && !repp->unbounded() && !repp->maxCountp();
+    }
+
+    static bool isZeroMinRep(const AstNodeExpr* nodep) {
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            return countp && countp->isZero();
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            return countp && countp->isZero();
+        }
+        return false;
+    }
+
+    BuildResult buildZeroMinConcat(AstSExpr* sexprp, SvaStateVertex* entryVtxp,
+                                   bool isTopLevelStep) {
+        FileLine* const flp = sexprp->fileline();
+        AstNodeExpr* const repp = sexprp->preExprp();
+        AstNodeExpr* positiveRepp = nullptr;
+        AstNodeExpr* zeroCountTailp = nullptr;
+        AstNodeExpr* maxCountp = nullptr;
+        AstNodeExpr* repeatedExprp = nullptr;
+        if (const AstSGotoRep* const gotop = VN_CAST(repp, SGotoRep)) {
+            maxCountp = gotop->maxCountp();
+            repeatedExprp = gotop->exprp();
+            if (maxCountp && (VN_IS(maxCountp, Unbounded) || getConstUInt(maxCountp) != 0)) {
+                positiveRepp
+                    = new AstSGotoRep{flp, repeatedExprp->cloneTreePure(false),
+                                      new AstConst{flp, 1U}, maxCountp->cloneTreePure(false)};
+            }
+        } else {
+            const AstSNonConsRep* const nonconsp = VN_AS(repp, SNonConsRep);
+            maxCountp = nonconsp->maxCountp();
+            repeatedExprp = nonconsp->exprp();
+            if (maxCountp && (VN_IS(maxCountp, Unbounded) || getConstUInt(maxCountp) != 0)) {
+                positiveRepp
+                    = new AstSNonConsRep{flp, repeatedExprp->cloneTreePure(false),
+                                         new AstConst{flp, 1U}, maxCountp->cloneTreePure(false)};
+            }
+            // The zero-count case of nonconsecutive repetition is not only an empty match. It
+            // may extend through any positive run of !expr before the first occurrence.
+            zeroCountTailp
+                = new AstSConsRep{flp, new AstLogNot{flp, repeatedExprp->cloneTreePure(false)},
+                                  new AstConst{flp, 1U}, nullptr, /*unbounded=*/true};
+            zeroCountTailp->dtypeSetBit();
+        }
+        if (positiveRepp) positiveRepp->dtypeSetBit();
+
+        AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
+        AstNodeExpr* emptyBranchp = nullptr;
+        if (delayp->isRangeDelay()) {
+            const unsigned lo = getConstUInt(delayp->lhsp());
+            if (delayp->isUnbounded() || getConstUInt(delayp->rhsp()) != 0) {
+                const unsigned shiftedLo = lo ? lo - 1 : 0;
+                AstDelay* const shiftedp
+                    = new AstDelay{flp, new AstConst{flp, shiftedLo}, /*isCycle=*/true};
+                shiftedp->rhsp(delayp->isUnbounded()
+                                   ? static_cast<AstNodeExpr*>(new AstUnbounded{flp})
+                                   : static_cast<AstNodeExpr*>(
+                                         new AstConst{flp, getConstUInt(delayp->rhsp()) - 1}));
+                emptyBranchp = new AstSExpr{flp, shiftedp, sexprp->exprp()->cloneTreePure(false)};
+                emptyBranchp->dtypeSetBit();
+            }
+        } else {
+            const unsigned delay = getConstUInt(delayp->lhsp());
+            if (delay == 1) {
+                emptyBranchp = sexprp->exprp()->cloneTreePure(false);
+            } else if (delay > 1) {
+                AstDelay* const shiftedp
+                    = new AstDelay{flp, new AstConst{flp, delay - 1}, /*isCycle=*/true};
+                emptyBranchp = new AstSExpr{flp, shiftedp, sexprp->exprp()->cloneTreePure(false)};
+                emptyBranchp->dtypeSetBit();
+            }
+        }
+        if (!emptyBranchp) emptyBranchp = new AstConst{flp, AstConst::BitFalse{}};
+
+        AstNodeExpr* loweringp = emptyBranchp;
+        if (zeroCountTailp) {
+            AstSExpr* const tailBranchp
+                = new AstSExpr{flp, zeroCountTailp, delayp->cloneTreePure(false),
+                               sexprp->exprp()->cloneTreePure(false)};
+            tailBranchp->dtypeSetBit();
+            loweringp = new AstSOr{flp, loweringp, tailBranchp};
+            loweringp->dtypeSetBit();
+        }
+        if (positiveRepp) {
+            AstSExpr* const positiveBranchp
+                = new AstSExpr{flp, positiveRepp, delayp->cloneTreePure(false),
+                               sexprp->exprp()->cloneTreePure(false)};
+            positiveBranchp->dtypeSetBit();
+            loweringp = new AstSOr{flp, loweringp, positiveBranchp};
+            loweringp->dtypeSetBit();
+        }
+        return buildFromLoweringTree(loweringp, entryVtxp, isTopLevelStep);
+    }
+
     BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp,
                            bool isTopLevelStep = false) {
         AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
@@ -700,6 +826,114 @@ class SvaNfaBuilder final {
 
         FileLine* const flp = sexprp->fileline();
         AstNodeExpr* const exprp = sexprp->exprp();
+
+        // A cover sequence executes its action for every end-of-match.  The ordinary NFA
+        // range path merges a multi-cycle RHS and therefore loses which delay branch reached
+        // the endpoint.  For a bounded range around single-endpoint fixed sequences, retain
+        // that identity by lowering each legal delay to an independent sequence-or branch.
+        // buildOrMerge then exposes every branch endpoint separately to cover lowering.
+        const bool boundedSingleEndpointCoverRange
+            = enumerateAllEndpoints() && delayp->isRangeDelay() && !delayp->isUnbounded()
+              && isSingleEndpointFixedSequence(exprp)
+              && (!sexprp->preExprp() || isSingleEndpointFixedSequence(sexprp->preExprp()));
+        const unsigned coverRangeLo
+            = boundedSingleEndpointCoverRange ? getConstUInt(delayp->lhsp()) : 0U;
+        const unsigned coverRangeHi
+            = boundedSingleEndpointCoverRange ? getConstUInt(delayp->rhsp()) : 0U;
+        if (boundedSingleEndpointCoverRange && coverRangeHi >= coverRangeLo
+            && !exprp->isMultiCycleSva() && coverRangeHi - coverRangeLo > kRangeChainLimit) {
+            // The compact static ring loses endpoint multiplicity.  Leave a wide Boolean range
+            // intact for V3AssertPre's per-attempt runtime endpoint enumerator.
+            return BuildResult::fail();
+        }
+        if (boundedSingleEndpointCoverRange && coverRangeHi >= coverRangeLo
+            && exprp->isMultiCycleSva()) {
+            const unsigned lo = coverRangeLo;
+            const unsigned hi = coverRangeHi;
+            if (hi < lo) return BuildResult::fail();  // Diagnosed during width/type checking.
+            const uint64_t endpointCount = static_cast<uint64_t>(hi) - lo + 1U;
+            const int limit = v3Global.opt.assertUnrollLimit();
+            if (limit >= 0 && endpointCount > static_cast<uint64_t>(limit)) {
+                warnEndpointUnsupported(flp, "this ranged cycle delay");
+                return BuildResult::failWithError();
+            }
+            SvaStateVertex* const mergeVtxp = scopedCreateVertex();
+            std::vector<SvaStateVertex*> endpoints;
+            endpoints.reserve(static_cast<size_t>(endpointCount));
+            for (unsigned delay = lo;; ++delay) {
+                AstDelay* const fixedDelayp
+                    = new AstDelay{flp, new AstConst{flp, delay}, /*isCycle=*/true};
+                AstSExpr* const branchp
+                    = sexprp->preExprp()
+                          ? new AstSExpr{flp, sexprp->preExprp()->cloneTreePure(false),
+                                         fixedDelayp, exprp->cloneTreePure(false)}
+                          : new AstSExpr{flp, fixedDelayp, exprp->cloneTreePure(false)};
+                branchp->dtypeSetBit();
+                const BuildResult branch = buildExpr(branchp, entryVtxp, isTopLevelStep);
+                if (!branch.valid()) {
+                    VL_DO_DANGLING(branchp->deleteTree(), branchp);
+                    return BuildResult::fail(branch.errorEmitted);
+                }
+                UASSERT_OBJ(branch.midSources.empty() && !branch.termIsMidMerge, branchp,
+                            "Single-endpoint range branch produced multiple endpoints");
+                SvaStateVertex* const endpointp = scopedCreateVertex();
+                if (branch.finalCondp) {
+                    guardedLink(branch.termVertexp, endpointp,
+                                sampled(branch.finalCondp->cloneTreePure(false)), flp);
+                } else {
+                    guardedLink(branch.termVertexp, endpointp, flp);
+                }
+                guardedLink(endpointp, mergeVtxp, flp);
+                endpoints.push_back(endpointp);
+                VL_DO_DANGLING(branchp->deleteTree(), branchp);
+                if (delay == hi) break;
+            }
+            BuildResult result{mergeVtxp, nullptr, std::move(endpoints)};
+            result.termIsMidMerge = true;
+            return result;
+        }
+        if (enumerateAllEndpoints() && delayp->isRangeDelay() && !delayp->isUnbounded()
+            && exprp->isMultiCycleSva() && exprp->exists([](const AstDelay* nestedp) {
+                   return nestedp->isCycleDelay() && nestedp->isRangeDelay()
+                          && !nestedp->isUnbounded();
+               })) {
+            // V3AssertPre expands the finite Cartesian endpoint set into independent attempt
+            // branches, retaining simultaneous endpoints instead of merging their state bits.
+            return BuildResult::fail();
+        }
+
+        if (sexprp->preExprp() && isZeroMinRep(sexprp->preExprp())) {
+            return buildZeroMinConcat(sexprp, entryVtxp, isTopLevelStep);
+        }
+
+        // IEEE 1800-2023 16.9.2.1 gives empty matches special concatenation rules; an
+        // empty sequence is not Boolean true. Handle the exact-zero cases before the general
+        // graph builder loses the distinction between an empty match and an endpoint match.
+        const bool preIsEmpty = sexprp->preExprp() && isExactEmptySequence(sexprp->preExprp());
+        const bool rhsIsEmpty = isExactEmptySequence(exprp);
+        if ((preIsEmpty || rhsIsEmpty) && !delayp->isRangeDelay()) {
+            const unsigned delayCycles = getConstUInt(delayp->lhsp());
+            if (delayCycles == 0 || (preIsEmpty && rhsIsEmpty)) {
+                return {entryVtxp, new AstConst{flp, AstConst::BitFalse{}}, {}};
+            }
+            if (preIsEmpty) {
+                SvaStateVertex* const currentp = addDelayChain(entryVtxp, delayCycles - 1, flp);
+                return buildExpr(exprp, currentp, isTopLevelStep);
+            }
+
+            const BuildResult pre = buildExpr(sexprp->preExprp(), entryVtxp, isTopLevelStep);
+            if (!pre.valid()) return pre;
+            SvaStateVertex* currentp = pre.termVertexp;
+            if (pre.finalCondp) {
+                SvaStateVertex* const condVtxp = scopedCreateVertex();
+                guardedLink(currentp, condVtxp, sampled(pre.finalCondp->cloneTreePure(false)),
+                            flp);
+                freeUnlinkedCondp(pre.finalCondp);
+                currentp = condVtxp;
+            }
+            currentp = addDelayChain(currentp, delayCycles - 1, flp);
+            return {currentp, new AstConst{flp, AstConst::BitTrue{}}, {}};
+        }
 
         // Handle LHS (preExpr)
         SvaStateVertex* currentp = entryVtxp;
@@ -787,7 +1021,7 @@ class SvaNfaBuilder final {
             currentp = condVtxp;
         }
         // After minN: currentp is the first valid end-of-match position for [*m:n].
-        if (m_isCoverSeq && (repp->unbounded() || repp->maxCountp())) {
+        if (enumerateAllEndpoints() && (repp->unbounded() || repp->maxCountp())) {
             consMidSources.push_back(currentp);
         }
 
@@ -822,7 +1056,7 @@ class SvaNfaBuilder final {
                 guardedLink(nextVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
                 guardedLink(checkVtxp, mergeVtxp, flp);
                 currentp = checkVtxp;
-                if (m_isCoverSeq) consMidSources.push_back(checkVtxp);
+                if (enumerateAllEndpoints()) consMidSources.push_back(checkVtxp);
             }
             currentp = mergeVtxp;
         }
@@ -833,7 +1067,7 @@ class SvaNfaBuilder final {
         res.midSources = std::move(consMidSources);
         // mergeVtxp is the OR of all the end-positions we already pushed to
         // midSources, so the main termVtxp -> matchVertex Link would duplicate.
-        res.termIsMidMerge = m_isCoverSeq && !res.midSources.empty();
+        res.termIsMidMerge = enumerateAllEndpoints() && !res.midSources.empty();
         return res;
     }
 
@@ -880,9 +1114,67 @@ class SvaNfaBuilder final {
         currentp = checkp;
         m_temporalGuardStack.push_back(propp);
         currentp = addDelayChain(currentp, hi - lo, flp);
-        if (nodep->isStrong() && currentp->m_delayRingSize) currentp->m_strongAlwaysRing = true;
+        if (nodep->isStrong() && currentp->m_delayRingSize) currentp->m_strongPendingRing = true;
         m_temporalGuardStack.pop_back();
         return {currentp, propp, {}};
+    }
+
+    // nexttime[n] / s_nexttime[n] (IEEE 1800-2023 16.12.10). The outer operator
+    // only controls whether the n alignment ticks must exist. Once tick n exists,
+    // the nested property keeps its own weak/strong semantics.
+    BuildResult buildPropNexttime(AstPropNexttime* nodep, SvaStateVertex* entryVtxp,
+                                  bool isTopLevelStep = false) {
+        const unsigned ticks = getConstUInt(nodep->ticksp());
+        if (ticks == 0) return buildExpr(nodep->propp(), entryVtxp, isTopLevelStep);
+        if (exceedsAssertUnrollLimit(nodep, ticks)) return BuildResult::failWithError();
+
+        const bool inheritedStrong = m_markStrongPending;
+        const bool inheritedNexttimeStrong = m_markStrongNexttimePending;
+        VL_RESTORER(m_markStrongPending);
+        VL_RESTORER(m_markStrongNexttimePending);
+        m_markStrongPending = inheritedStrong || nodep->isStrong();
+        m_markStrongNexttimePending = nodep->isStrong();
+        SvaStateVertex* const alignedp = addDelayChain(entryVtxp, ticks, nodep->fileline());
+        if (m_markStrongPending && alignedp->m_delayRingSize) {
+            alignedp->m_strongPendingRing = true;
+        }
+        m_markStrongPending = inheritedStrong;
+        m_markStrongNexttimePending = inheritedNexttimeStrong;
+        return buildExpr(nodep->propp(), alignedp, isTopLevelStep);
+    }
+
+    // A finite eventually window is the existential counterpart of a ranged
+    // sequence delay: the nested property may start at any offset in [lo, hi].
+    // Keep it in the static NFA so it composes with implication and other NFA
+    // operators. Unbounded eventually stays on the process path, which retains
+    // one identity per overlapping live attempt at end of simulation.
+    BuildResult buildEventually(AstSEventually* nodep, SvaStateVertex* entryVtxp,
+                                bool /*isTopLevelStep*/ = false) {
+        if (VN_IS(nodep->hiBoundp(), Unbounded) || nodep->exprp()->isMultiCycleSva()) {
+            return BuildResult::fail();
+        }
+
+        const unsigned lo = getConstUInt(nodep->loBoundp());
+        const unsigned hi = getConstUInt(nodep->hiBoundp());
+        FileLine* const flp = nodep->fileline();
+
+        AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, lo}, true};
+        delayp->rhsp(new AstConst{flp, hi});
+        SvaStateVertex* currentp = entryVtxp;
+        std::vector<SvaStateVertex*> midSources;
+        bool errorEmitted = false;
+        {
+            VL_RESTORER(m_markStrongPending);
+            m_markStrongPending = m_markStrongPending || nodep->isStrong();
+            if (!applyRangeDelay(delayp, nodep->exprp(), currentp, midSources, flp,
+                                 errorEmitted)) {
+                VL_DO_DANGLING(delayp->deleteTree(), delayp);
+                return BuildResult::fail(errorEmitted);
+            }
+        }
+        VL_DO_DANGLING(delayp->deleteTree(), delayp);
+
+        return {currentp, nodep->exprp(), std::move(midSources)};
     }
 
     BuildResult buildGotoRep(AstSGotoRep* repp, SvaStateVertex* entryVtxp) {
@@ -890,16 +1182,24 @@ class SvaNfaBuilder final {
         AstNodeExpr* const exprp = repp->exprp();
         const unsigned minN = getConstUInt(repp->countp());
         if (minN == 0) return BuildResult::fail();
-        const bool hasMax = repp->maxCountp() != nullptr;
+        const bool unboundedMax = VN_IS(repp->maxCountp(), Unbounded);
+        const bool hasMax = repp->maxCountp() && !unboundedMax;
         const unsigned maxN = hasMax ? getConstUInt(repp->maxCountp()) : minN;
         if (exceedsAssertUnrollLimit(repp, maxN)) return BuildResult::failWithError();
 
-        if (m_isCoverSeq) {
+        if (enumerateAllEndpoints() && !m_isSeqEvent) {
             // Several matches may wait across false cycles, but the NFA stores only one bit for
-            // them, so a cover sequence action block could run too few times.
-            warnEndpointUnsupported(flp, "a goto repetition");
-            return BuildResult::failWithError();
+            // them, so a cover sequence action block could run too few times.  V3AssertPre's
+            // per-attempt endpoint process retains exact, finite-ranged, and unbounded-ranged
+            // multiplicity and also owns cancellation of indefinitely live attempts.
+            return BuildResult::fail();
         }
+
+        // A sequence event is level-insensitive within one time slot: firing the synthesized
+        // event more than once before waiters resume has the same observable result as firing it
+        // once.  Unlike a user cover-sequence action, it can therefore use the set-valued NFA;
+        // retain one source per distinct endpoint state so later-cycle matches keep firing.
+        std::vector<SvaStateVertex*> eventEndpoints;
 
         // Wait + match per iter -> 2 sites per iteration; range form needs
         // sites for every iteration in [0..maxN). NOT($sampled(x)) matches
@@ -921,16 +1221,39 @@ class SvaNfaBuilder final {
             guardedLink(waitVtxp, matchVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
             currentp = matchVtxp;
         }
-        if (!hasMax) {
+        if (!repp->maxCountp()) {
             currentp->m_isUnbounded = true;  // [->N] waits unboundedly
             m_inUnboundedScope = true;
             return {currentp, nullptr, {}};
+        }
+        if (unboundedMax) {
+            // Every occurrence at or above the lower bound is an endpoint. Feed each endpoint
+            // into the shared terminal while a parallel wait loop remains live for later
+            // occurrences (IEEE 1800-2023 16.9.2, finite but unbounded maximum).
+            SvaStateVertex* const mergeVtxp = scopedCreateVertex();
+            guardedLink(currentp, mergeVtxp, flp);
+            if (m_isSeqEvent) eventEndpoints.push_back(currentp);
+            SvaStateVertex* const waitVtxp = scopedCreateVertex();
+            guardedEdge(currentp, waitVtxp, flp);
+            guardedEdge(waitVtxp, waitVtxp,
+                        new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)}, flp);
+            SvaStateVertex* const matchVtxp = scopedCreateVertex();
+            guardedLink(waitVtxp, matchVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
+            guardedLink(matchVtxp, mergeVtxp, flp);
+            guardedEdge(matchVtxp, waitVtxp, flp);
+            if (m_isSeqEvent) eventEndpoints.push_back(matchVtxp);
+            mergeVtxp->m_isUnbounded = true;
+            m_inUnboundedScope = true;
+            BuildResult result{mergeVtxp, nullptr, std::move(eventEndpoints)};
+            result.termIsMidMerge = m_isSeqEvent;
+            return result;
         }
         // [->M:N]: every match in [M..N] feeds a shared merge vertex so the
         // property can accept at any count in that range. Mirrors
         // buildConsRep's range fan-out.
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
         guardedLink(currentp, mergeVtxp, flp);  // accept at match_M
+        if (m_isSeqEvent) eventEndpoints.push_back(currentp);
         for (unsigned i = minN; i < maxN; ++i) {
             SvaStateVertex* const waitVtxp = scopedCreateVertex();
             guardedEdge(currentp, waitVtxp, flp);
@@ -940,9 +1263,76 @@ class SvaNfaBuilder final {
             SvaStateVertex* const matchVtxp = scopedCreateVertex();
             guardedLink(waitVtxp, matchVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
             guardedLink(matchVtxp, mergeVtxp, flp);  // accept at match_(i+1)
+            if (m_isSeqEvent) eventEndpoints.push_back(matchVtxp);
             currentp = matchVtxp;
         }
         mergeVtxp->m_isUnbounded = true;  // [->M:N] still has unbounded waits between matches
+        m_inUnboundedScope = true;
+        BuildResult result{mergeVtxp, nullptr, std::move(eventEndpoints)};
+        result.termIsMidMerge = m_isSeqEvent;
+        return result;
+    }
+
+    BuildResult buildNonConsRep(AstSNonConsRep* repp, SvaStateVertex* entryVtxp) {
+        // A nonconsecutive cover sequence has one endpoint at the accepted occurrence and at
+        // every following !expr tick until the next occurrence. The static merge below retains
+        // only set membership, so defer this all-endpoint consumer to the per-attempt process
+        // lowering. Ordinary cover properties still use the first-success NFA path.
+        if (enumerateAllEndpoints()) return BuildResult::fail();
+        // Keep the existing process lowering for the exact-count form. Besides preserving its
+        // action-count behavior, that path retains one coroutine per overlapping attempt; the
+        // static NFA below is currently used only for range endpoint enumeration.
+        if (!repp->maxCountp()) return BuildResult::fail();
+        FileLine* const flp = repp->fileline();
+        AstNodeExpr* const exprp = repp->exprp();
+        const unsigned minN = getConstUInt(repp->countp());
+        if (minN == 0) return BuildResult::fail();
+        const bool unboundedMax = VN_IS(repp->maxCountp(), Unbounded);
+        const unsigned maxN
+            = repp->maxCountp() && !unboundedMax ? getConstUInt(repp->maxCountp()) : minN;
+        if (exceedsAssertUnrollLimit(repp, maxN)) return BuildResult::failWithError();
+
+        AstVar* const hoistVarp = tryHoistSampled(exprp, flp, 4U * maxN + 2U);
+        const auto sampledExpr = [&]() { return sampledRefOrClone(hoistVarp, exprp, flp); };
+        const auto sampledNotExpr
+            = [&]() -> AstNodeExpr* { return new AstLogNot{flp, sampledExpr()}; };
+
+        // Reach the lower-bound-th occurrence, exactly as goto repetition does.
+        SvaStateVertex* currentp = entryVtxp;
+        for (unsigned i = 0; i < minN; ++i) {
+            SvaStateVertex* const waitVtxp = scopedCreateVertex();
+            guardedEdge(currentp, waitVtxp, flp);
+            guardedEdge(waitVtxp, waitVtxp, sampledNotExpr(), flp);
+            SvaStateVertex* const matchVtxp = scopedCreateVertex();
+            guardedLink(waitVtxp, matchVtxp, sampledExpr(), flp);
+            currentp = matchVtxp;
+        }
+
+        // After each accepted occurrence count, every following !expr tick is also an endpoint.
+        // A later expr closes that trailing window and, when permitted by the upper bound, opens
+        // the window for the next occurrence count (IEEE 1800-2023 16.9.2).
+        SvaStateVertex* const mergeVtxp = scopedCreateVertex();
+        const unsigned lastFinite = unboundedMax ? minN : maxN;
+        for (unsigned count = minN;; ++count) {
+            guardedLink(currentp, mergeVtxp, flp);
+            SvaStateVertex* const tailVtxp = scopedCreateVertex();
+            guardedEdge(currentp, tailVtxp, flp);
+            guardedEdge(tailVtxp, tailVtxp, sampledNotExpr(), flp);
+            guardedLink(tailVtxp, mergeVtxp, sampledNotExpr(), flp);
+
+            if (unboundedMax) {
+                SvaStateVertex* const nextMatchp = scopedCreateVertex();
+                guardedLink(tailVtxp, nextMatchp, sampledExpr(), flp);
+                guardedLink(nextMatchp, mergeVtxp, flp);
+                guardedEdge(nextMatchp, tailVtxp, flp);
+                break;
+            }
+            if (count == lastFinite) break;
+            SvaStateVertex* const nextMatchp = scopedCreateVertex();
+            guardedLink(tailVtxp, nextMatchp, sampledExpr(), flp);
+            currentp = nextMatchp;
+        }
+        mergeVtxp->m_isUnbounded = true;
         m_inUnboundedScope = true;
         return {mergeVtxp, nullptr, {}};
     }
@@ -963,17 +1353,6 @@ class SvaNfaBuilder final {
             freeUnlinkedCondp(rhs.finalCondp);
             return BuildResult::fail(lhs.errorEmitted || rhs.errorEmitted);
         }  // LCOV_EXCL_STOP
-        // IEEE 1800-2023 16.14.3: a cover sequence counts every end-of-match. A
-        // sequence operand of 'or' can end more than once, but only its final
-        // end reaches the merge vertex below, so reject sequence operands rather
-        // than under-count. Plain boolean disjunction has one end per cycle and
-        // is handled by the OR-fold.
-        if (m_isCoverSeq && (lhs.termVertexp != entryVtxp || rhs.termVertexp != entryVtxp)) {
-            warnEndpointUnsupported(flp, "a sequence operand of 'or'");
-            freeUnlinkedCondp(lhs.finalCondp);
-            freeUnlinkedCondp(rhs.finalCondp);
-            return BuildResult::failWithError();
-        }
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
         if (lhs.finalCondp) {
             guardedLink(lhs.termVertexp, mergeVtxp, sampled(lhs.finalCondp->cloneTreePure(false)),
@@ -987,9 +1366,39 @@ class SvaNfaBuilder final {
         } else {
             guardedLink(rhs.termVertexp, mergeVtxp, flp);
         }
+        if (!enumerateAllEndpoints()) {
+            freeUnlinkedCondp(lhs.finalCondp);
+            freeUnlinkedCondp(rhs.finalCondp);
+            return {mergeVtxp, nullptr, {}};
+        }
+
+        // A cover sequence executes once for every end-of-match, including two branches of
+        // `or` that end on the same tick. Keep conditioned branch endpoints separate instead
+        // of exposing only the set-valued merge bit. Nested range/repetition builders already
+        // enumerate their end positions in midSources; termIsMidMerge says the terminal is only
+        // their OR-reduction and must not be counted again.
+        std::vector<SvaStateVertex*> endpoints;
+        const auto appendEndpoints = [&](const BuildResult& result) {
+            const auto appendOne = [&](SvaStateVertex* sourcep) {
+                SvaStateVertex* const endpointp = scopedCreateVertex();
+                if (result.finalCondp) {
+                    guardedLink(sourcep, endpointp,
+                                sampled(result.finalCondp->cloneTreePure(false)), flp);
+                } else {
+                    guardedLink(sourcep, endpointp, flp);
+                }
+                endpoints.push_back(endpointp);
+            };
+            for (SvaStateVertex* const sourcep : result.midSources) appendOne(sourcep);
+            if (!result.termIsMidMerge) appendOne(result.termVertexp);
+        };
+        appendEndpoints(lhs);
+        appendEndpoints(rhs);
         freeUnlinkedCondp(lhs.finalCondp);
         freeUnlinkedCondp(rhs.finalCondp);
-        return {mergeVtxp, nullptr, {}};
+        BuildResult result{mergeVtxp, nullptr, std::move(endpoints)};
+        result.termIsMidMerge = true;
+        return result;
     }
 
     // Build done-latch combiner for SAnd/SIntersect (IEEE 1800-2023 16.9.5).
@@ -1503,11 +1912,9 @@ class SvaNfaBuilder final {
         for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
             if (preExisting.count(&vtxr)) continue;
             auto* const sp = static_cast<SvaStateVertex*>(&vtxr);
-            if (sp->m_delayRingSize) {
-                AstNodeExpr* const firep = abortFireExpr(condp, flp);
-                sp->m_abortClearp
-                    = sp->m_abortClearp ? new AstLogOr{flp, sp->m_abortClearp, firep} : firep;
-            }
+            AstNodeExpr* const firep = abortFireExpr(condp, flp);
+            sp->m_abortClearp
+                = sp->m_abortClearp ? new AstLogOr{flp, sp->m_abortClearp, firep} : firep;
             if (sp->m_isRejectSink) continue;
             abortSources.push_back(sp);
         }
@@ -1551,10 +1958,11 @@ class SvaNfaBuilder final {
 
 public:
     SvaNfaBuilder(SvaGraph& graph, AstNodeModule* modp, V3UniqueNames& propTempNames,
-                  bool isCoverSeq = false, bool isSeqEvent = false)
+                  bool isCoverSeq = false, bool isSeqEvent = false, bool strongProperty = false)
         : m_graph{graph}
         , m_modp{modp}
         , m_propTempNames{propTempNames}
+        , m_markStrongPending{strongProperty}
         , m_isCoverSeq{isCoverSeq}
         , m_isSeqEvent{isSeqEvent} {}
 
@@ -1568,6 +1976,13 @@ public:
 
     BuildResult buildExpr(AstNodeExpr* nodep, SvaStateVertex* entryVtxp,
                           bool isTopLevelStep = false) {
+        if (AstSFirstMatch* const firstp = VN_CAST(nodep, SFirstMatch)) {
+            const bool wasInFirstMatch = m_inFirstMatch;
+            m_inFirstMatch = true;
+            const BuildResult result = buildExpr(firstp->lhsp(), entryVtxp, isTopLevelStep);
+            m_inFirstMatch = wasInFirstMatch;
+            return result;
+        }
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
         }
@@ -1577,8 +1992,17 @@ public:
         if (AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways)) {
             return buildPropAlways(alwaysp, entryVtxp, isTopLevelStep);
         }
+        if (AstPropNexttime* const nextp = VN_CAST(nodep, PropNexttime)) {
+            return buildPropNexttime(nextp, entryVtxp, isTopLevelStep);
+        }
+        if (AstSEventually* const eventuallyp = VN_CAST(nodep, SEventually)) {
+            return buildEventually(eventuallyp, entryVtxp, isTopLevelStep);
+        }
         if (AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
             return buildGotoRep(repp, entryVtxp);
+        }
+        if (AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return buildNonConsRep(repp, entryVtxp);
         }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep);
@@ -1622,7 +2046,6 @@ public:
             return buildAbortOn(ap->condp(), ap->propp(), entryVtxp, ap->kind(), ap->fileline(),
                                 isTopLevelStep);
         }
-        if (VN_IS(nodep, SNonConsRep)) return BuildResult::fail();
         if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
             return buildImplicationEdges(implp->lhsp(), implp->rhsp(), entryVtxp,
                                          implp->isOverlapped(), implp->isFollowedBy(),
@@ -1644,20 +2067,20 @@ public:
     BuildResult buildImplicationEdges(AstNodeExpr* antExprp, AstNodeExpr* bodyExprp,
                                       SvaStateVertex* entryVtxp, bool isOverlapped,
                                       bool isFollowedBy, AstNode* errorNodep, FileLine* flp) {
-        const BuildResult antResult = buildExpr(antExprp, entryVtxp);
-        if (!antResult.valid()) return antResult;
-
-        // Followed-by requires pure-boolean antecedent for non-vacuous-fail at
-        // the attempt-start cycle. IEEE 1800-2023 16.12.9 permits a multi-cycle
-        // sequence LHS, so this is an implementation gap rather than illegal SV.
-        if (isFollowedBy && antResult.termVertexp != entryVtxp) {
-            errorNodep->v3warn(E_UNSUPPORTED,
-                               "Unsupported: sequence expression as antecedent of followed-by"
-                               " (#-# / #=#) (IEEE 1800-2023 16.12.9)");
+        // A fixed-length sequence antecedent has one definitive endpoint.  Mark its required
+        // steps as rejecting so followed-by retains its non-vacuous failure semantics when any
+        // antecedent element misses.  Variable-length antecedents need one independent
+        // consequent/failure outcome per endpoint, which the set-valued NFA cannot preserve.
+        if (isFollowedBy && !isSingleEndpointFixedSequence(antExprp)) {
+            errorNodep->v3warn(
+                E_UNSUPPORTED,
+                "Unsupported: variable-length or multi-endpoint sequence expression as "
+                "antecedent of followed-by"
+                " (#-# / #=#) (IEEE 1800-2023 16.12.9)");
             return BuildResult::failWithError();
         }
-        UASSERT_OBJ(!isFollowedBy || antResult.finalCondp, errorNodep,
-                    "followed-by antecedent terminal at entry must carry finalCondp");
+        const BuildResult antResult = buildExpr(antExprp, entryVtxp, isFollowedBy);
+        if (!antResult.valid()) return antResult;
 
         // Use raw createStateVertex() so trigVtxp starts without liveness --
         // reaching the antecedent terminal is a definitive event.
@@ -1687,12 +2110,16 @@ public:
         resetScope();
 
         SvaStateVertex* bodyEntryp = trigVtxp;
-        if (!isOverlapped) {
+        // Non-overlapped implication is equivalent to appending ##1 before the consequent.
+        // For an empty-only antecedent, IEEE 1800-2023 16.9.2.1 reduces that concatenation by
+        // one tick, so the consequent starts at the current assertion clock tick.
+        if (!isOverlapped && !isExactEmptySequence(antExprp)) {
             SvaStateVertex* const delayVtxp = m_graph.createStateVertex();
             m_graph.addClockedEdge(trigVtxp, delayVtxp);
             bodyEntryp = delayVtxp;
         }
-        return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
+        BuildResult bodyResult = buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
+        return bodyResult;
     }
 
     BuildResult build(AstNodeExpr* exprp) {
@@ -1727,6 +2154,7 @@ class SvaNfaLowering final {
         AstVar* snapshotVarp;  // disable snapshot var (may be nullptr)
         VAssertType assertType;  // Assertion type for control tasks
         VAssertDirectiveType directiveType;  // Directive type for control tasks
+        AstVar* assertStateVarp;  // Per-instance assertion control state
         AstVar* killVarp;  // Last observed kill generation
         SvaGraph& graph;  // NFA graph
     };
@@ -1760,7 +2188,7 @@ class SvaNfaLowering final {
     }
     static AstNodeExpr* killActive(LowerCtx& c) {
         return new AstNeq{c.flp, new AstVarRef{c.flp, c.killVarp, VAccess::READ},
-                          assertKillGet(c.flp, c.assertType, c.directiveType)};
+                          assertKillGet(c.flp, c.assertType, c.directiveType, c.assertStateVarp)};
     }
     static AstNodeExpr* notKillActive(LowerCtx& c) { return new AstLogNot{c.flp, killActive(c)}; }
     static AstNodeExpr* gateNotKill(LowerCtx& c, AstNodeExpr* exprp) {
@@ -2028,9 +2456,9 @@ class SvaNfaLowering final {
     }
 
     void emitKillAckNba(LowerCtx& c) {
-        AstAssignDly* const ackp
-            = new AstAssignDly{c.flp, new AstVarRef{c.flp, c.killVarp, VAccess::WRITE},
-                               assertKillGet(c.flp, c.assertType, c.directiveType)};
+        AstAssignDly* const ackp = new AstAssignDly{
+            c.flp, new AstVarRef{c.flp, c.killVarp, VAccess::WRITE},
+            assertKillGet(c.flp, c.assertType, c.directiveType, c.assertStateVarp)};
         m_modp->addStmtsp(
             new AstAlways{c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), ackp});
     }
@@ -2140,7 +2568,8 @@ class SvaNfaLowering final {
         }
     }
 
-    SignalSet computeSignals(LowerCtx& c, const bool needThreadFailCount,
+    SignalSet computeSignals(LowerCtx& c, const bool snapshotGatesNfa,
+                             const bool needThreadFailCount,
                              const bool needThroughoutThreadFailCount,
                              std::vector<AstNodeExpr*>* outPerMidSrcsp = nullptr) {
         SignalSet sigs;
@@ -2154,7 +2583,8 @@ class SvaNfaLowering final {
                                     new AstVarRef{c.flp, c.disableCntVarp, VAccess::READ}};
         }
 
-        computeTerminalMatchAndReject(c, snapshotOkp, sigs, outPerMidSrcsp);
+        computeTerminalMatchAndReject(c, snapshotGatesNfa ? snapshotOkp : nullptr, sigs,
+                                      outPerMidSrcsp);
 
         // Phase 3a: required-step rejection.
         // Builder only sets m_rejectOnFail on non-clocked Links with m_condp
@@ -2194,6 +2624,20 @@ class SvaNfaLowering final {
         if (sigs.threadFailCountp) {
             sigs.threadFailCountp
                 = addThreadFailCountp(c.flp, nullptr, sigs.threadFailCountp, notKillActive(c));
+            // A disabled assertion cancels every pending attempt without executing its action
+            // block. Apply both the current disable level and the captured generation check to
+            // the multiplicity counter, just as the Boolean terminal/reject signals below do.
+            // Without this gate the primary AstAssert is suppressed while the replay Always
+            // still emits fail actions for the canceled attempts.
+            if (c.disableExprp) {
+                sigs.threadFailCountp = addThreadFailCountp(
+                    c.flp, nullptr, sigs.threadFailCountp,
+                    new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)});
+            }
+            if (snapshotOkp) {
+                sigs.threadFailCountp = addThreadFailCountp(c.flp, nullptr, sigs.threadFailCountp,
+                                                            snapshotOkp->cloneTreePure(false));
+            }
         }
         sigs.terminalActivep = gateNotKill(c, sigs.terminalActivep);
         sigs.rejectBasep = gateNotKill(c, sigs.rejectBasep);
@@ -2422,7 +2866,9 @@ public:
     SignalSet lower(AstNodeCoverOrAssert* const assertp, SvaGraph& graph,
                     AstSenTree* const senTreep, AstNodeExpr* const matchCondp,
                     AstNodeExpr* const disableExprp, AstVar* const disableCntVarp,
-                    AstVar* const snapshotVarp, const bool needThreadFailCount,
+                    AstVar* const snapshotVarp, const bool snapshotGatesNfa,
+                    AstNodeExpr* const strongStartCondp, AstNode* const strongFailsp,
+                    const bool negated, const bool needThreadFailCount,
                     const bool needThroughoutThreadFailCount,
                     std::vector<AstNodeExpr*>* const outPerMidSrcsp) {
         FileLine* const flp = assertp->fileline();
@@ -2524,14 +2970,34 @@ public:
         }
 
         // Build lowering context for phase sub-functions.
-        LowerCtx c{flp,          N,          vtx,           edges,      startIdx,
-                   matchIdx,     senTreep,   disableExprp,  matchCondp, disableCntVarp,
-                   snapshotVarp, assertType, directiveType, killVarp,   graph};
+        LowerCtx c{flp,           N,
+                   vtx,           edges,
+                   startIdx,      matchIdx,
+                   senTreep,      disableExprp,
+                   matchCondp,    disableCntVarp,
+                   snapshotVarp,  assertType,
+                   directiveType, isSeqEvent ? nullptr : assertp->assertStateVarp(),
+                   killVarp,      graph};
 
         // Phase 1: Resolve combinational Links via fixed-point propagation.
         AstNodeExpr* const triggerExprp
             = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
-                         : assertOnCond(flp, assertp->userType(), assertp->directive());
+                         : assertOnCond(flp, assertp->userType(), assertp->directive(),
+                                        assertp->assertStateVarp());
+        bool hasStrongAlwaysPending = false;
+        for (int i = 0; i < N; ++i) {
+            if (vtx[i]->m_strongPending && !vtx[i]->m_strongNexttimePending) {
+                hasStrongAlwaysPending = true;
+                break;
+            }
+        }
+        AstAssert* const assertNodep = VN_CAST(assertp, Assert);
+        AstNodeExpr* const startStrongAttemptp
+            = hasStrongAlwaysPending && assertNodep && !negated && strongStartCondp
+                  ? new AstLogAnd{flp, triggerExprp->cloneTreePure(false), strongStartCondp}
+                  : nullptr;
+        if (!startStrongAttemptp && strongStartCondp)
+            VL_DO_DANGLING(strongStartCondp->deleteTree(), strongStartCondp);
         resolveLinks(c, triggerExprp);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -2542,42 +3008,187 @@ public:
         emitKillAckNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs = computeSignals(c, needThreadFailCount,
-                                              needThroughoutThreadFailCount, outPerMidSrcsp);
+        SignalSet sigs = computeSignals(c, snapshotGatesNfa, needThreadFailCount,
+                                        needThroughoutThreadFailCount, outPerMidSrcsp);
+        // A required-step reject and a terminal-condition reject necessarily originate at
+        // different sequence positions, hence from distinct attempts when they coincide on one
+        // clock tick. Preserve both outcomes. Do not add the terminal reject when a throughout
+        // guard is present: that guard is attached to every active sequence position, including
+        // the terminal one, so its thread count can already contain this same attempt. Likewise,
+        // an abort-reject edge resolves the whole attempt and can overlap the terminal edge it
+        // clears. The ordinary AstAssert result handles the first failure; the action handler
+        // below replays count-1 additional evaluations.
+        if (needThreadFailCount && !negated && sigs.requiredStepRejectp && !sigs.throughoutRejectp
+            && sigs.rejectBasep && matchCondp
+            && !assertp->propp()->exists([](const AstAbortOn*) { return true; })) {
+            AstNodeExpr* const terminalRejectp
+                = new AstLogAnd{flp, sigs.rejectBasep->cloneTreePure(false),
+                                new AstLogNot{flp, sampled(matchCondp->cloneTreePure(false))}};
+            sigs.threadFailCountp
+                = addThreadFailCountp(flp, sigs.threadFailCountp,
+                                      new AstExtend{flp, terminalRejectp, m_u32DTypep->width()});
+        }
 
-        // Strong s_always[m:n] end-of-simulation liveness: if any in-window state
-        // is still set at $finish, the universal-quantifier window never completed
-        // (IEEE 1800-2023 16.12.11 strong semantics). Fire the assertion failure
-        // from a final block; V3Assert turns the DT_ERROR display into the standard
-        // "Assertion failed in %m" message.
-        // pending = |{strong state registers, strong delay live counts != 0};
-        AstNodeExpr* pendingp = nullptr;
+        // Bounded s_always end-of-simulation liveness needs assertion-attempt multiplicity,
+        // not an OR of NFA states. Track starts and completed/rejected attempts once at the
+        // property boundary; this also deduplicates parallel NFA branches belonging to the same
+        // attempt. At EOS, execute the user's failure action once for every unfinished attempt.
+        if (startStrongAttemptp) {
+            AstVar* const activeCountp
+                = new AstVar{flp, VVarType::MODULETEMP, baseName + "__strongActive", m_u32DTypep};
+            activeCountp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(activeCountp);
+
+            AstNodeExpr* startp = startStrongAttemptp;
+            if (disableExprp) {
+                startp = new AstLogAnd{flp, startp,
+                                       new AstLogNot{flp, disableExprp->cloneTreePure(false)}};
+            }
+            // One successful terminal and one rejected older attempt can occur on the same
+            // tick.  Preserve that multiplicity when the failure-count machinery is present;
+            // OR-folding the two outcomes would leave a phantom pending attempt at EOS.
+            AstNodeExpr* matchedp = sigs.terminalActivep->cloneTreePure(false);
+            if (matchCondp) {
+                matchedp = new AstLogAnd{flp, matchedp, sampled(matchCondp->cloneTreePure(false))};
+            }
+            AstNodeExpr* resolvedCountp = new AstExtend{flp, matchedp, m_u32DTypep->width()};
+            if (sigs.rejectBasep && matchCondp) {
+                AstNodeExpr* const terminalRejectp
+                    = new AstLogAnd{flp, sigs.rejectBasep->cloneTreePure(false),
+                                    new AstLogNot{flp, sampled(matchCondp->cloneTreePure(false))}};
+                resolvedCountp
+                    = new AstAdd{flp, resolvedCountp,
+                                 new AstExtend{flp, terminalRejectp, m_u32DTypep->width()}};
+            }
+            if (sigs.threadFailCountp) {
+                resolvedCountp
+                    = new AstAdd{flp, resolvedCountp, sigs.threadFailCountp->cloneTreePure(false)};
+            } else {
+                AstNodeExpr* rejectedp = nullptr;
+                if (sigs.requiredStepRejectp) {
+                    rejectedp = sigs.requiredStepRejectp->cloneTreePure(false);
+                }
+                if (sigs.throughoutRejectp) {
+                    rejectedp
+                        = orExprs(flp, rejectedp, sigs.throughoutRejectp->cloneTreePure(false));
+                }
+                if (rejectedp) {
+                    resolvedCountp = new AstAdd{
+                        flp, resolvedCountp, new AstExtend{flp, rejectedp, m_u32DTypep->width()}};
+                }
+            }
+            // A terminal NFA signal is a set-valued indication, not an attempt count.  In
+            // particular, an unbounded-property terminal can remain asserted after the one
+            // attempt it resolved has already been removed.  Saturate the count at zero so
+            // such a persistent signal cannot wrap the unsigned counter and make the EOS
+            // action loop effectively infinite.
+            AstNodeExpr* const sump
+                = new AstAdd{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                             new AstExtend{flp, startp, m_u32DTypep->width()}};
+            AstNodeExpr* const nextCountp = new AstCond{
+                flp,
+                new AstGte{flp, sump->cloneTreePure(false), resolvedCountp->cloneTreePure(false)},
+                new AstSub{flp, sump, resolvedCountp},
+                newTypedConstp(flp, activeCountp->dtypep(), 0)};
+            AstNode* updatep = new AstAssignDly{
+                flp, new AstVarRef{flp, activeCountp, VAccess::WRITE}, nextCountp};
+            AstNodeExpr* clearp = killActive(c);
+            if (disableExprp) clearp = orExprs(flp, clearp, disableExprp->cloneTreePure(false));
+            AstNodeExpr* abortClearp = nullptr;
+            for (int i = 0; i < N; ++i) {
+                if (!vtx[i]->m_strongPending || !vtx[i]->m_abortClearp) continue;
+                abortClearp = orExprs(flp, abortClearp,
+                                      sampled(vtx[i]->m_abortClearp->cloneTreePure(false)));
+            }
+            if (abortClearp) clearp = orExprs(flp, clearp, abortClearp->cloneTreePure(false));
+            updatep
+                = new AstIf{flp, clearp,
+                            new AstAssignDly{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                                             newTypedConstp(flp, activeCountp->dtypep(), 0)},
+                            updatep};
+            m_modp->addStmtsp(
+                new AstAlways{flp, VAlwaysKwd::ALWAYS, senTreep->cloneTree(false), updatep});
+
+            AstNode* firep = nullptr;
+            if (strongFailsp) {
+                firep = strongFailsp;
+            } else {
+                AstDisplay* const dispp
+                    = new AstDisplay{flp, VDisplayType::DT_ERROR, "", nullptr, nullptr};
+                dispp->fmtp()->timeunit(m_modp->timeunit());
+                firep = dispp;
+                if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
+            }
+            AstVar* const finalCountp = new AstVar{flp, VVarType::MODULETEMP,
+                                                   baseName + "__strongFinalCount", m_u32DTypep};
+            finalCountp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(finalCountp);
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(
+                new AstLoopTest{flp, loopp,
+                                new AstNeq{flp, new AstVarRef{flp, finalCountp, VAccess::READ},
+                                           newTypedConstp(flp, finalCountp->dtypep(), 0)}});
+            loopp->addStmtsp(newIfAssertFailOn(firep, assertp->directive(), assertp->userType(),
+                                               assertp->assertStateVarp()));
+            loopp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, finalCountp, VAccess::WRITE},
+                              new AstSub{flp, new AstVarRef{flp, finalCountp, VAccess::READ},
+                                         newTypedConstp(flp, finalCountp->dtypep(), 1)}});
+            AstNodeExpr* finalEnabledp = notKillActive(c);
+            if (disableExprp) {
+                finalEnabledp = new AstLogAnd{
+                    flp, finalEnabledp, new AstLogNot{flp, disableExprp->cloneTreePure(false)}};
+            }
+            if (abortClearp) {
+                finalEnabledp = new AstLogAnd{flp, finalEnabledp, new AstLogNot{flp, abortClearp}};
+            }
+            AstAssign* const snapshotFinalp
+                = new AstAssign{flp, new AstVarRef{flp, finalCountp, VAccess::WRITE},
+                                new AstVarRef{flp, activeCountp, VAccess::READ}};
+            AstNode* const finalBodyp = AstNode::addNext<AstNode, AstNode>(
+                snapshotFinalp, new AstIf{flp, finalEnabledp, loopp});
+            m_modp->addStmtsp(new AstFinal{flp, finalBodyp});
+        } else if (strongFailsp) {
+            VL_DO_DANGLING(strongFailsp->deleteTree(), strongFailsp);
+        }
+
+        // s_nexttime requires a future alignment tick. If simulation ends first,
+        // execute this assertion's failure action (IEEE 1800-2023 16.12.10), rather
+        // than substituting the generic default action. Weak nexttime vertices are
+        // deliberately not marked and therefore succeed weakly at end-of-simulation.
+        AstNodeExpr* nexttimePendingp = nullptr;
         for (int i = 0; i < N; ++i) {
-            if (!vtx[i]->m_strongPending) continue;
+            if (!vtx[i]->m_strongNexttimePending) continue;
             AstNodeExpr* pendingExprp = nullptr;
             if (vtx[i]->datap()->stateVarp) {
                 pendingExprp = new AstVarRef{flp, vtx[i]->datap()->stateVarp, VAccess::READ};
-            } else if (vtx[i]->m_strongAlwaysRing) {
+            } else if (vtx[i]->m_strongPendingRing) {
                 pendingExprp = delayRingHasLiveBitsp(flp, vtx[i]->datap()->delayRingLiveCountVarp);
             } else {
                 continue;
             }
-            if (!pendingp) {
-                pendingp = pendingExprp;
+            if (nexttimePendingp) {
+                nexttimePendingp = new AstLogOr{flp, nexttimePendingp, pendingExprp};
             } else {
-                pendingp = new AstLogOr{flp, pendingp, pendingExprp};
+                nexttimePendingp = pendingExprp;
             }
         }
-        if (pendingp) {
-            AstCExpr* const assertOnp
-                = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
-            AstNodeExpr* const condp = new AstLogAnd{flp, assertOnp, pendingp};
-            AstDisplay* const dispp
-                = new AstDisplay{flp, VDisplayType::DT_ERROR, "", nullptr, nullptr};
-            dispp->fmtp()->timeunit(m_modp->timeunit());
-            AstNodeStmt* const firep = dispp;
-            if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
-            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, condp, firep}});
+        if (nexttimePendingp && assertNodep) {
+            AstNode* firep = nullptr;
+            if (assertNodep->failsp()) {
+                firep = assertNodep->failsp()->cloneTree(true);
+            } else {
+                AstDisplay* const dispp
+                    = new AstDisplay{flp, VDisplayType::DT_ERROR, "", nullptr, nullptr};
+                dispp->fmtp()->timeunit(m_modp->timeunit());
+                firep = dispp;
+                if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
+            }
+            AstNodeStmt* const controlledp = newIfAssertFailOn(
+                firep, assertp->directive(), assertp->userType(), assertp->assertStateVarp());
+            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, nexttimePendingp, controlledp}});
+        } else if (nexttimePendingp) {
+            VL_DO_DANGLING(nexttimePendingp->deleteTree(), nexttimePendingp);
         }
 
         // Clear userp on every vertex before vertexData unique_ptrs are destroyed.
@@ -2594,6 +3205,8 @@ public:
 class AssertNfaVisitor final : public VNVisitor {
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module being processed
+    AstNodeFTask* m_ftaskp = nullptr;  // Current function or task
+    AstNodeProcedure* m_procedurep = nullptr;  // Current initial/always procedure
     AstClocking* m_defaultClockingp = nullptr;  // Default clocking
     AstDefaultDisable* m_defaultDisablep = nullptr;  // Default disable iff
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
@@ -2630,12 +3243,43 @@ class AssertNfaVisitor final : public VNVisitor {
     }
 
     static AstNodeExpr* getSequenceBodyExprp(const AstSequence* seqp) {
+        if (seqp->untypedBodyp()) return VN_AS(seqp->untypedBodyp(), NodeExpr);
         AstNode* bodyp = seqp->stmtsp();
-        while (bodyp && VN_IS(bodyp, Var)) bodyp = bodyp->nextp();
+        while (bodyp
+               && (VN_IS(bodyp, Var) || VN_IS(bodyp, InitialStaticStmt)
+                   || VN_IS(bodyp, InitialAutomaticStmt))) {
+            bodyp = bodyp->nextp();
+        }
         return VN_CAST(bodyp, NodeExpr);
     }
 
+    static bool sequenceNeedsDynamicAttempt(const AstSequence* seqp,
+                                            std::set<const AstSequence*>& visiting) {
+        if (!visiting.emplace(seqp).second) return false;
+        for (AstNode* stmtp = seqp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (!varp->isIO() || varp->svaLocalFormal()) {
+                    visiting.erase(seqp);
+                    return true;
+                }
+            }
+        }
+        const AstNodeExpr* const bodyp = getSequenceBodyExprp(seqp);
+        bool dynamic = bodyp && bodyp->exists([](const AstExprStmt*) { return true; });
+        if (!dynamic && bodyp) {
+            bodyp->foreach([&](const AstFuncRef* funcrefp) {
+                if (dynamic) return;
+                if (const AstSequence* const nestedp = VN_CAST(funcrefp->taskp(), Sequence)) {
+                    dynamic = sequenceNeedsDynamicAttempt(nestedp, visiting);
+                }
+            });
+        }
+        visiting.erase(seqp);
+        return dynamic;
+    }
+
     static AstPropSpec* getPropertySpecp(const AstProperty* propp) {
+        if (propp->untypedBodyp()) return VN_AS(propp->untypedBodyp(), PropSpec);
         AstNode* stmtp = propp->stmtsp();
         // V3LinkParse emits InitialStaticStmt for property-local variable
         // initialisers; the InitialAutomaticStmt variant only appears for
@@ -2648,11 +3292,1523 @@ class AssertNfaVisitor final : public VNVisitor {
         return VN_CAST(stmtp, PropSpec);
     }
 
+    static bool isFixedLinearSequence(const AstNodeExpr* nodep) {
+        // Property operators are outcomes, not Boolean sequence endpoints.  They must be
+        // lowered by their property-specific path before a surrounding fixed sequence is
+        // constructed.
+        if (VN_IS(nodep, SEventually)) return false;
+        if (const AstSGotoRep* const gotop = VN_CAST(nodep, SGotoRep)) {
+            return !gotop->maxCountp() && VN_IS(gotop->countp(), Const)
+                   && !gotop->exprp()->isMultiCycleSva()
+                   && !gotop->exprp()->exists([](const AstExprStmt*) { return true; });
+        }
+        if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            return isFixedLinearSequence(exprStmtp->resultp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || delayp->isRangeDelay()
+                || delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)) {
+                return false;
+            }
+            return (!sexprp->preExprp() || isFixedLinearSequence(sexprp->preExprp()))
+                   && isFixedLinearSequence(sexprp->exprp());
+        }
+        if (nodep->exists([](const AstExprStmt*) { return true; })) return false;
+        return !nodep->isMultiCycleSva();
+    }
+
+    static bool isFixedPropertySequenceOperand(const AstNodeExpr* nodep) {
+        if (!isFixedLinearSequence(nodep) || nodep->exists([](const AstExprStmt*) { return true; })
+            || nodep->exists([](const AstSClocked*) { return true; })
+            || nodep->exists([](const AstImplication*) { return true; })
+            || nodep->exists([](const AstSEventually*) { return true; })
+            || nodep->exists([](const AstUntil*) { return true; })
+            || nodep->exists([](const AstPropAlways*) { return true; })
+            || nodep->exists([](const AstPropNexttime*) { return true; })
+            || nodep->exists([](const AstAbortOn*) { return true; })) {
+            return false;
+        }
+        return true;
+    }
+
+    static bool propertyBinaryParts(const AstNodeExpr* nodep, const AstNodeExpr*& lhsp,
+                                    const AstNodeExpr*& rhsp) {
+        if (const AstLogOr* const orp = VN_CAST(nodep, LogOr)) {
+            const AstLogNot* const notp = VN_CAST(orp->lhsp(), LogNot);
+            if (!orp->fromPropertyImplies() || !notp || !notp->fromProperty()) return false;
+            lhsp = notp->lhsp();
+            rhsp = orp->rhsp();
+            return true;
+        }
+        if (const AstLogEq* const eqp = VN_CAST(nodep, LogEq)) {
+            if (!eqp->fromPropertyIff()) return false;
+            lhsp = eqp->lhsp();
+            rhsp = eqp->rhsp();
+            return true;
+        }
+        return false;
+    }
+
+    static bool isSingleOutcomeLinearImplication(const AstNodeExpr* nodep) {
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            if (!notp->fromProperty()) break;
+            nodep = notp->lhsp();
+        }
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return isFixedPropertySequenceOperand(nodep);
+        return isFixedPropertySequenceOperand(implp->lhsp())
+               && isSingleOutcomeLinearImplication(implp->rhsp());
+    }
+
+    static bool isProcessBoundedAlwaysConsequentSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+            || implp->lhsp()->exists([](const AstSExpr*) { return true; })
+            || implp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        const AstPropAlways* const alwaysp = VN_CAST(implp->rhsp(), PropAlways);
+        return alwaysp && VN_IS(alwaysp->loBoundp(), Const) && VN_IS(alwaysp->hiBoundp(), Const)
+               && isImmediatePropertyOutcomeOperand(alwaysp->propp());
+    }
+
+    static bool isProcessNexttimeConsequentSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+            || implp->lhsp()->exists([](const AstSExpr*) { return true; })
+            || implp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        const AstPropNexttime* const nextp = VN_CAST(implp->rhsp(), PropNexttime);
+        return nextp && VN_IS(nextp->ticksp(), Const)
+               && isImmediatePropertyOutcomeOperand(nextp->propp());
+    }
+
+    static bool isSingleOutcomePropertyOperand(const AstNodeExpr* nodep) {
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            if (!notp->fromProperty()) break;
+            nodep = notp->lhsp();
+        }
+        const AstNodeExpr* lhsp = nullptr;
+        const AstNodeExpr* rhsp = nullptr;
+        if (propertyBinaryParts(nodep, lhsp, rhsp)) {
+            return isSingleOutcomePropertyOperand(lhsp) && isSingleOutcomePropertyOperand(rhsp);
+        }
+        return isSingleOutcomeLinearImplication(nodep);
+    }
+
+    static bool isProcessFixedPropertyBinary(const AstPropSpec* specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        while (const AstLogNot* const notp = VN_CAST(propertyp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            propertyp = notp->lhsp();
+        }
+        const AstNodeExpr* lhsp = nullptr;
+        const AstNodeExpr* rhsp = nullptr;
+        if (!propertyBinaryParts(propertyp, lhsp, rhsp)) return false;
+        const bool temporal = lhsp->isMultiCycleSva() || rhsp->isMultiCycleSva()
+                              || lhsp->exists([](const AstSExpr*) { return true; })
+                              || rhsp->exists([](const AstSExpr*) { return true; })
+                              || lhsp->exists([](const AstSGotoRep*) { return true; })
+                              || rhsp->exists([](const AstSGotoRep*) { return true; })
+                              || lhsp->exists([](const AstImplication*) { return true; })
+                              || rhsp->exists([](const AstImplication*) { return true; });
+        return temporal && isSingleOutcomePropertyOperand(lhsp)
+               && isSingleOutcomePropertyOperand(rhsp);
+    }
+
+    static bool isImmediatePropertyOutcomeOperand(const AstNodeExpr* nodep) {
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            if (!notp->fromProperty()) break;
+            nodep = notp->lhsp();
+        }
+        return isFixedPropertySequenceOperand(nodep) && !nodep->isMultiCycleSva()
+               && !nodep->exists([](const AstSExpr*) { return true; });
+    }
+
+    static bool isLivenessPropertyOperand(const AstNodeExpr* nodep) {
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            if (!notp->fromProperty()) break;
+            nodep = notp->lhsp();
+        }
+        if (const AstSEventually* const eventuallyp = VN_CAST(nodep, SEventually)) {
+            return eventuallyp->exprp()->isPure()
+                   && !eventuallyp->exprp()->exists([](const AstExprStmt*) { return true; })
+                   && !eventuallyp->exprp()->exists([](const AstSEventually*) { return true; })
+                   && !eventuallyp->exprp()->exists([](const AstUntil*) { return true; });
+        }
+        if (const AstUntil* const untilp = VN_CAST(nodep, Until)) {
+            return !untilp->lhsp()->isMultiCycleSva() && !untilp->rhsp()->isMultiCycleSva()
+                   && untilp->lhsp()->isPure() && untilp->rhsp()->isPure()
+                   && !untilp->exists([](const AstExprStmt*) { return true; })
+                   && !untilp->exists([](const AstSEventually*) { return true; });
+        }
+        if (const AstPropNexttime* const nextp = VN_CAST(nodep, PropNexttime)) {
+            return VN_IS(nextp->ticksp(), Const)
+                   && isImmediatePropertyOutcomeOperand(nextp->propp());
+        }
+        return false;
+    }
+
+    static bool livenessPropertyBinaryParts(const AstNodeExpr* nodep, const AstNodeExpr*& lhsp,
+                                            const AstNodeExpr*& rhsp) {
+        if (propertyBinaryParts(nodep, lhsp, rhsp)) return true;
+        if (const AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            if (andp->propertyControl()) return false;
+            lhsp = andp->lhsp();
+            rhsp = andp->rhsp();
+            return true;
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            lhsp = orp->lhsp();
+            rhsp = orp->rhsp();
+            return true;
+        }
+        return false;
+    }
+
+    static bool isLivenessPropertyTreeOperand(const AstNodeExpr* nodep, bool& hasLiveness) {
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            if (!notp->fromProperty()) break;
+            nodep = notp->lhsp();
+        }
+        if (isLivenessPropertyOperand(nodep)) {
+            hasLiveness = true;
+            return true;
+        }
+        if (isImmediatePropertyOutcomeOperand(nodep)) return true;
+        const AstNodeExpr* lhsp = nullptr;
+        const AstNodeExpr* rhsp = nullptr;
+        if (!livenessPropertyBinaryParts(nodep, lhsp, rhsp)) return false;
+        return isLivenessPropertyTreeOperand(lhsp, hasLiveness)
+               && isLivenessPropertyTreeOperand(rhsp, hasLiveness);
+    }
+
+    static bool isProcessLivenessPropertyBinary(const AstPropSpec* specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        while (const AstLogNot* const notp = VN_CAST(propertyp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            propertyp = notp->lhsp();
+        }
+        const AstNodeExpr* lhsp = nullptr;
+        const AstNodeExpr* rhsp = nullptr;
+        if (!livenessPropertyBinaryParts(propertyp, lhsp, rhsp)) return false;
+        bool hasLiveness = false;
+        return isLivenessPropertyTreeOperand(propertyp, hasLiveness) && hasLiveness;
+    }
+
+    static bool isProcessLivenessPropertyBinaryConsequent(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+            || implp->lhsp()->exists([](const AstSExpr*) { return true; })
+            || implp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        const AstNodeExpr* propertyp = implp->rhsp();
+        while (const AstLogNot* const notp = VN_CAST(propertyp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            propertyp = notp->lhsp();
+        }
+        const AstNodeExpr* lhsp = nullptr;
+        const AstNodeExpr* rhsp = nullptr;
+        if (!livenessPropertyBinaryParts(propertyp, lhsp, rhsp)) return false;
+        bool hasLiveness = false;
+        return isLivenessPropertyTreeOperand(propertyp, hasLiveness) && hasLiveness;
+    }
+
+    // Mirror V3AssertPre's bounded endpoint-path count closely enough to decide ownership before
+    // the static NFA mutates the assertion.  A finite top-level sequence with more than one path
+    // needs one process attempt with an existential outcome, not an OR-reduced set of NFA reject
+    // states.  The process pass performs the actual expansion and limit diagnostic.
+    static bool finiteSequenceExpansionCount(const AstNodeExpr* nodep, size_t limit,
+                                             size_t& count) {
+        if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            return finiteSequenceExpansionCount(exprStmtp->resultp(), limit, count);
+        }
+        if (const AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            return !throughoutp->lhsp()->isMultiCycleSva()
+                   && !throughoutp->lhsp()->exists([](const AstSClocked*) { return true; })
+                   && finiteSequenceExpansionCount(throughoutp->rhsp(), limit, count);
+        }
+        if (VN_IS(nodep, SClocked) || VN_IS(nodep, SGotoRep)) return false;
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            if (repp->unbounded() || !VN_IS(repp->countp(), Const)
+                || (repp->maxCountp() && !VN_IS(repp->maxCountp(), Const))) {
+                return false;
+            }
+            const uint64_t minCount = VN_AS(repp->countp(), Const)->toUQuad();
+            const uint64_t maxCount
+                = repp->maxCountp() ? VN_AS(repp->maxCountp(), Const)->toUQuad() : minCount;
+            if (!minCount || maxCount < minCount || maxCount > limit) return false;
+            size_t operandCount = 0;
+            if (!finiteSequenceExpansionCount(repp->exprp(), limit, operandCount)) return false;
+            size_t pathsAtCount = 1;
+            size_t total = 0;
+            size_t expandedSites = 0;
+            for (uint64_t repetition = 1; repetition <= maxCount; ++repetition) {
+                if (pathsAtCount > limit / operandCount) return false;
+                pathsAtCount *= operandCount;
+                if (repetition >= minCount) {
+                    if (total > limit - pathsAtCount) return false;
+                    total += pathsAtCount;
+                    if (pathsAtCount > limit / repetition
+                        || expandedSites
+                               > limit - pathsAtCount * static_cast<size_t>(repetition)) {
+                        return false;
+                    }
+                    expandedSites += pathsAtCount * static_cast<size_t>(repetition);
+                }
+            }
+            count = total;
+            return true;
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()
+                || !VN_IS(delayp->lhsp(), Const)
+                || (delayp->isRangeDelay() && !VN_IS(delayp->rhsp(), Const))) {
+                return false;
+            }
+            size_t preCount = 1;
+            size_t endpointCount = 1;
+            if (sexprp->preExprp()
+                && !finiteSequenceExpansionCount(sexprp->preExprp(), limit, preCount)) {
+                return false;
+            }
+            if (!finiteSequenceExpansionCount(sexprp->exprp(), limit, endpointCount)) {
+                return false;
+            }
+            const uint64_t lo = VN_AS(delayp->lhsp(), Const)->toUQuad();
+            const uint64_t hi
+                = delayp->isRangeDelay() ? VN_AS(delayp->rhsp(), Const)->toUQuad() : lo;
+            if (hi < lo || hi > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+                return false;
+            }
+            const uint64_t width = hi - lo + 1;
+            if (preCount > limit || endpointCount > limit || width > limit
+                || preCount > limit / endpointCount || preCount * endpointCount > limit / width) {
+                return false;
+            }
+            count = preCount * endpointCount * static_cast<size_t>(width);
+            return true;
+        }
+        if (nodep->isMultiCycleSva() || nodep->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        count = 1;
+        return true;
+    }
+
+    // Mirror V3AssertPre's recursive endpoint-plan count so the NFA yields an entire finite
+    // and/intersect tree before it promotes locals or merges endpoint multiplicity.
+    static bool finiteParallelExpansionCount(const AstNodeExpr* nodep, size_t limit,
+                                             size_t& count) {
+        const AstNodeExpr* leftp = nullptr;
+        const AstNodeExpr* rightp = nullptr;
+        if (const AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            if (andp->propertyControl()) return false;
+            leftp = andp->lhsp();
+            rightp = andp->rhsp();
+        } else if (const AstSIntersect* const intersectp = VN_CAST(nodep, SIntersect)) {
+            leftp = intersectp->lhsp();
+            rightp = intersectp->rhsp();
+        } else {
+            return finiteSequenceExpansionCount(nodep, limit, count);
+        }
+        size_t leftCount = 0;
+        size_t rightCount = 0;
+        if (!finiteParallelExpansionCount(leftp, limit, leftCount)
+            || !finiteParallelExpansionCount(rightp, limit, rightCount) || !rightCount
+            || leftCount > limit / rightCount) {
+            return false;
+        }
+        count = leftCount * rightCount;
+        return true;
+    }
+
+    // Mirror the process lowerer's endpoint multiset. Duplicate offsets represent distinct
+    // finite-range/repetition paths and must contribute separately to a within expansion.
+    static bool finiteSequenceEndOffsets(const AstNodeExpr* nodep, size_t limit,
+                                         std::vector<int>& offsets) {
+        if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            return finiteSequenceEndOffsets(exprStmtp->resultp(), limit, offsets);
+        }
+        if (VN_IS(nodep, SClocked) || VN_IS(nodep, SGotoRep)) return false;
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            if (repp->unbounded() || !VN_IS(repp->countp(), Const)
+                || (repp->maxCountp() && !VN_IS(repp->maxCountp(), Const))) {
+                return false;
+            }
+            const uint64_t minCount = VN_AS(repp->countp(), Const)->toUQuad();
+            const uint64_t maxCount
+                = repp->maxCountp() ? VN_AS(repp->maxCountp(), Const)->toUQuad() : minCount;
+            if (!minCount || maxCount < minCount || maxCount > limit) return false;
+            std::vector<int> operandOffsets;
+            if (!finiteSequenceEndOffsets(repp->exprp(), limit, operandOffsets)) return false;
+            std::vector<int> atCount{0};
+            for (uint64_t repetition = 1; repetition <= maxCount; ++repetition) {
+                std::vector<int> next;
+                for (const int prefixOffset : atCount) {
+                    for (const int operandOffset : operandOffsets) {
+                        const int64_t offset = static_cast<int64_t>(prefixOffset)
+                                               + (repetition == 1 ? 0 : 1) + operandOffset;
+                        if (offset > std::numeric_limits<int>::max() || next.size() >= limit) {
+                            return false;
+                        }
+                        next.push_back(static_cast<int>(offset));
+                    }
+                }
+                atCount = std::move(next);
+                if (repetition >= minCount) {
+                    if (offsets.size() > limit - atCount.size()) return false;
+                    offsets.insert(offsets.end(), atCount.begin(), atCount.end());
+                }
+            }
+            return true;
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()
+                || !VN_IS(delayp->lhsp(), Const)
+                || (delayp->isRangeDelay() && !VN_IS(delayp->rhsp(), Const))) {
+                return false;
+            }
+            std::vector<int> prefixOffsets{0};
+            std::vector<int> endpointOffsets;
+            if (sexprp->preExprp()) {
+                prefixOffsets.clear();
+                if (!finiteSequenceEndOffsets(sexprp->preExprp(), limit, prefixOffsets)) {
+                    return false;
+                }
+            }
+            if (!finiteSequenceEndOffsets(sexprp->exprp(), limit, endpointOffsets)) return false;
+            const uint64_t lo = VN_AS(delayp->lhsp(), Const)->toUQuad();
+            const uint64_t hi
+                = delayp->isRangeDelay() ? VN_AS(delayp->rhsp(), Const)->toUQuad() : lo;
+            if (hi < lo || hi > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+                return false;
+            }
+            for (const int prefixOffset : prefixOffsets) {
+                for (const int endpointOffset : endpointOffsets) {
+                    for (uint64_t delay = lo; delay <= hi; ++delay) {
+                        const int64_t offset = static_cast<int64_t>(prefixOffset) + endpointOffset
+                                               + static_cast<int64_t>(delay);
+                        if (offset > std::numeric_limits<int>::max() || offsets.size() >= limit) {
+                            return false;
+                        }
+                        offsets.push_back(static_cast<int>(offset));
+                    }
+                }
+            }
+            return true;
+        }
+        if (nodep->isMultiCycleSva() || nodep->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        if (offsets.size() >= limit) return false;
+        offsets.push_back(0);
+        return true;
+    }
+
+    static void warnProcessNeverMatchIntersects(AstNodeExpr* nodep) {
+        const int configuredLimit = v3Global.opt.assertUnrollLimit();
+        const size_t limit = configuredLimit < 0 ? std::numeric_limits<size_t>::max()
+                                                 : static_cast<size_t>(configuredLimit);
+        nodep->foreach([limit](AstSIntersect* intersectp) {
+            std::vector<int> leftOffsets;
+            std::vector<int> rightOffsets;
+            if (!finiteSequenceEndOffsets(intersectp->lhsp(), limit, leftOffsets)
+                || !finiteSequenceEndOffsets(intersectp->rhsp(), limit, rightOffsets)) {
+                return;
+            }
+            std::set<int> rightSet{rightOffsets.begin(), rightOffsets.end()};
+            for (const int offset : leftOffsets) {
+                if (rightSet.count(offset)) return;
+            }
+            intersectp->v3warn(
+                NEVERMATCH,
+                "Sequence can never match because intersect operands have no common length.");
+        });
+    }
+
+    static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)) return false;
+        size_t count = 0;
+        return finiteSequenceExpansionCount(
+                   sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count > 1;
+    }
+
+    static bool isDirectRangedLinearSequence(const AstNodeExpr* nodep) {
+        if (const AstSClocked* const clockedp = VN_CAST(nodep, SClocked)) {
+            return isDirectRangedLinearSequence(clockedp->exprp());
+        }
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        return delayp && delayp->isCycleDelay() && delayp->isRangeDelay()
+               && VN_IS(delayp->lhsp(), Const) && !delayp->isUnbounded()
+               && VN_IS(delayp->rhsp(), Const)
+               && !nodep->exists([](const AstExprStmt*) { return true; })
+               && !sexprp->exists([](const AstSClocked*) { return true; })
+               && (!sexprp->preExprp() || !sexprp->preExprp()->isMultiCycleSva())
+               && !sexprp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessMatchExpandedRangePropertySpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || !VN_IS(implp->lhsp(), ExprStmt)) return false;
+        const AstNodeExpr* const consequentp = implp->rhsp();
+        if (!consequentp->exists([](const AstDelay* delayp) {
+                return delayp->isCycleDelay() && delayp->isRangeDelay();
+            })
+            || isDirectRangedLinearSequence(consequentp)) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(
+                   consequentp, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count > 1;
+    }
+
+    static bool isProcessMaterializedThroughoutSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())
+            || !implp->rhsp()->exists([](const AstSThroughout*) { return true; })) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(
+                   implp->rhsp(), static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count >= 1;
+    }
+
+    static bool isFiniteMultiCycleRepetition(const AstSConsRep* repp, size_t limit) {
+        if (!repp || repp->unbounded() || !VN_IS(repp->countp(), Const)
+            || (repp->maxCountp() && !VN_IS(repp->maxCountp(), Const))
+            || !repp->exprp()->isMultiCycleSva()) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(repp, limit, count) && count >= 1;
+    }
+
+    static bool isProcessFiniteMultiCycleRepetitionExpr(const AstNodeExpr* propertyp) {
+        if (!propertyp) return false;
+        const size_t limit = static_cast<size_t>(v3Global.opt.assertUnrollLimit());
+        if (const AstSConsRep* const repp = VN_CAST(propertyp, SConsRep)) {
+            return isFiniteMultiCycleRepetition(repp, limit);
+        }
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (!implp) return false;
+        if (const AstSConsRep* const repp = VN_CAST(implp->lhsp(), SConsRep)) {
+            if (isPlainFixedSequence(implp->rhsp()) && isFiniteMultiCycleRepetition(repp, limit)) {
+                return true;
+            }
+        }
+        if (const AstSConsRep* const repp = VN_CAST(implp->rhsp(), SConsRep)) {
+            if (!implp->isFollowedBy() && isPlainFixedSequence(implp->lhsp())
+                && isFiniteMultiCycleRepetition(repp, limit)) {
+                return true;
+            }
+        }
+        // A fixed-linear outer implication may lead to a followed-by whose antecedent repeats a
+        // multi-cycle sequence.  The outer guard does not change ownership: the repeated
+        // antecedent still needs the process endpoint producer, and the set-valued NFA must not
+        // consume it before V3AssertPre sees the complete continuation tree.
+        if (!implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())) {
+            return isProcessFiniteMultiCycleRepetitionExpr(implp->rhsp());
+        }
+        return false;
+    }
+
+    static bool isProcessFiniteMultiCycleRepetitionSpec(const AstPropSpec* specp) {
+        return specp && isProcessFiniteMultiCycleRepetitionExpr(VN_CAST(specp->propp(), NodeExpr));
+    }
+
+    // Mirror V3AssertPre's finite expanded followed-by ownership.  Keep the complete tree out
+    // of the static NFA so consecutive-repetition suffixes and variable-length throughout
+    // antecedents retain endpoint multiplicity and each starts a distinct consequent.
+    static bool isProcessFiniteExpandedFollowedByExpr(const AstNodeExpr* propertyp) {
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (!implp) return false;
+        if (implp->isFollowedBy()) {
+            if (!isFixedLinearSequence(implp->rhsp()) || VN_IS(implp->lhsp(), SConsRep)) {
+                return false;
+            }
+            size_t count = 0;
+            if (!finiteSequenceExpansionCount(implp->lhsp(), std::numeric_limits<size_t>::max(),
+                                              count)) {
+                return false;
+            }
+            return implp->lhsp()->exists([](const AstSConsRep*) {
+                return true;
+            }) || (implp->lhsp()->exists([](const AstSThroughout*) { return true; }) && count > 1);
+        }
+        return isFixedLinearSequence(implp->lhsp())
+               && isProcessFiniteExpandedFollowedByExpr(implp->rhsp());
+    }
+
+    static bool isProcessFiniteExpandedFollowedBySpec(const AstPropSpec* specp) {
+        return specp && isProcessFiniteExpandedFollowedByExpr(VN_CAST(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessAbortSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        while (const AstLogNot* const notp = VN_CAST(propertyp, LogNot)) propertyp = notp->lhsp();
+        const auto processAbortBody = [](const AstNodeExpr* const bodyp) {
+            if (!bodyp) return false;
+            if (isProcessFiniteMultiCycleRepetitionExpr(bodyp)) return true;
+            const AstImplication* const implp = VN_CAST(bodyp, Implication);
+            if (implp) {
+                return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+                       && isFixedLinearSequence(implp->rhsp());
+            }
+            return isFixedLinearSequence(bodyp);
+        };
+        if (const AstAbortOn* const abortp = VN_CAST(propertyp, AbortOn)) {
+            return processAbortBody(abortp->propp());
+        }
+        const AstImplication* const implicationp = VN_CAST(propertyp, Implication);
+        const AstAbortOn* const abortp
+            = implicationp ? VN_CAST(implicationp->rhsp(), AbortOn) : nullptr;
+        return abortp && isFixedLinearSequence(implicationp->lhsp())
+               && processAbortBody(abortp->propp());
+    }
+
+    // Mirror the process ownership test in V3AssertPre.  The static NFA cannot preserve the
+    // identity, payload, or multiplicity of an unbounded stream of multi-cycle endpoints, so
+    // leave these assertions untouched for the runtime endpoint producer.
+    static bool isUnboundedMultiCycleRepetition(const AstSConsRep* repp) {
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        return repp && repp->unbounded() && !repp->maxCountp() && countp && !countp->isZero()
+               && repp->exprp()->isMultiCycleSva() && isFixedLinearSequence(repp->exprp())
+               && !repp->exprp()->exists([](const AstSClocked*) { return true; });
+    }
+
+    static bool isProcessUnboundedMultiCycleRepetitionSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (!propertyp) return false;
+        if (const AstSConsRep* const repp = VN_CAST(propertyp, SConsRep)) {
+            return isUnboundedMultiCycleRepetition(repp);
+        }
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (!implp) return false;
+        if (const AstSConsRep* const repp = VN_CAST(implp->lhsp(), SConsRep)) {
+            if (isFixedLinearSequence(implp->rhsp()) && isUnboundedMultiCycleRepetition(repp)) {
+                return true;
+            }
+        }
+        if (const AstSConsRep* const repp = VN_CAST(implp->rhsp(), SConsRep)) {
+            if (isFixedLinearSequence(implp->lhsp()) && isUnboundedMultiCycleRepetition(repp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Mirror V3AssertPre's queue-backed all-endpoint producer ownership.  A finite
+    // variable-endpoint operand repeated with an unbounded upper count creates duplicate live
+    // tokens that the set-valued NFA must not merge.
+    static bool isUnboundedBranchingMultiCycleRepetition(const AstSConsRep* repp) {
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        if (!repp || !repp->unbounded() || repp->maxCountp() || !countp || countp->isZero()
+            || !repp->exprp()->isMultiCycleSva()
+            || repp->exprp()->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(
+                   repp->exprp(), static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count > 1;
+    }
+
+    static bool isBranchingRepetitionConsequence(const AstNodeExpr* consequencep) {
+        size_t count = 0;
+        return (finiteSequenceExpansionCount(
+                    consequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+                && count >= 1)
+               || isFiniteAndSequenceWithinLimit(VN_CAST(consequencep, SAnd))
+               || isFiniteIntersectSequenceWithinLimit(VN_CAST(consequencep, SIntersect))
+               || isFiniteWithinSequenceWithinLimit(VN_CAST(consequencep, SWithin));
+    }
+
+    static bool isProcessUnboundedBranchingMultiCycleRepetitionSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (!propertyp) return false;
+        if (const AstSConsRep* const repp = VN_CAST(propertyp, SConsRep)) {
+            return isUnboundedBranchingMultiCycleRepetition(repp);
+        }
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (!implp) return false;
+        const AstSConsRep* const repp = VN_CAST(implp->lhsp(), SConsRep);
+        return repp && isBranchingRepetitionConsequence(implp->rhsp())
+               && isUnboundedBranchingMultiCycleRepetition(repp);
+    }
+
+    // Direct properties and ordinary implication consequents consume the earliest endpoint of
+    // [*M:$].  When the repeated multi-cycle operand has a finite endpoint range, V3AssertPre
+    // expands only the exact-M paths and resolves the existential consumer there.  A cover
+    // sequence is excluded by the caller because it must retain all later endpoints.
+    static bool isProcessUnboundedRepeatedRangePropertySpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        const AstSConsRep* const repp = VN_CAST(implp ? implp->rhsp() : propertyp, SConsRep);
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        if (!repp || !repp->unbounded() || repp->maxCountp() || !countp || countp->isZero()
+            || (implp && implp->isFollowedBy()) || (implp && !isFixedLinearSequence(implp->lhsp()))
+            || !repp->exprp()->exists([](const AstDelay* delayp) {
+                   return delayp->isCycleDelay() && delayp->isRangeDelay()
+                          && !delayp->isUnbounded();
+               })) {
+            return false;
+        }
+        const size_t limit = static_cast<size_t>(v3Global.opt.assertUnrollLimit());
+        size_t operandCount = 0;
+        if (!finiteSequenceExpansionCount(repp->exprp(), limit, operandCount)) return false;
+        const uint64_t repetitions = countp->toUQuad();
+        if (repetitions > limit) return false;
+        size_t paths = 1;
+        for (uint64_t repetition = 0; repetition < repetitions; ++repetition) {
+            if (paths > limit / operandCount) return false;
+            paths *= operandCount;
+        }
+        return paths <= limit / static_cast<size_t>(repetitions);
+    }
+
+    static bool finiteMultiCycleRepetitionExceedsLimit(const AstPropSpec* specp) {
+        const AstNodeExpr* const propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        const AstSConsRep* repp = VN_CAST(propertyp, SConsRep);
+        if (!repp && implp) {
+            if (const AstSConsRep* const lhsRepp = VN_CAST(implp->lhsp(), SConsRep)) {
+                if (isPlainFixedSequence(implp->rhsp())) repp = lhsRepp;
+            }
+            if (!repp) {
+                if (const AstSConsRep* const rhsRepp = VN_CAST(implp->rhsp(), SConsRep)) {
+                    if (!implp->isFollowedBy() && isPlainFixedSequence(implp->lhsp())) {
+                        repp = rhsRepp;
+                    }
+                }
+            }
+        }
+        if (!repp || !repp->exprp()->isMultiCycleSva() || repp->unbounded()
+            || !VN_IS(repp->countp(), Const)
+            || (repp->maxCountp() && !VN_IS(repp->maxCountp(), Const))) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(repp, std::numeric_limits<size_t>::max(), count)
+               && !finiteSequenceExpansionCount(
+                   repp, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count);
+    }
+    static bool hasSequenceMatchItems(const AstNodeExpr* nodep) {
+        return VN_IS(nodep, ExprStmt) || nodep->exists([](const AstExprStmt*) { return true; });
+    }
+
+    static bool hasIntersectMatchItems(const AstNode* rootp) {
+        bool found = false;
+        rootp->foreach([&](const AstSIntersect* intersectp) {
+            if (!found && hasSequenceMatchItems(intersectp)) found = true;
+        });
+        return found;
+    }
+
+    static bool hasSequenceAndMatchItems(const AstNode* rootp) {
+        bool found = false;
+        rootp->foreach([&](const AstSAnd* andp) {
+            if (!found && !andp->propertyControl() && hasSequenceMatchItems(andp)
+                && !andp->exists([](const AstImplication*) { return true; })) {
+                found = true;
+            }
+        });
+        return found;
+    }
+
+    static bool isPlainFixedSequence(const AstNodeExpr* nodep) {
+        // An implication is a property operator even when AstNode::isMultiCycleSva() does not
+        // describe the timing in its consequent.  It must not make a surrounding property
+        // `and` look like a fixed sequence conjunction owned by V3AssertPre.
+        if (VN_IS(nodep, Implication)) return false;
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            return delayp && delayp->isCycleDelay() && !delayp->isRangeDelay()
+                   && !delayp->isUnbounded() && VN_IS(delayp->lhsp(), Const)
+                   && (!sexprp->preExprp() || isPlainFixedSequence(sexprp->preExprp()))
+                   && isPlainFixedSequence(sexprp->exprp());
+        }
+        return !nodep->isMultiCycleSva() && !hasSequenceMatchItems(nodep)
+               && !nodep->exists([](const AstSClocked*) { return true; });
+    }
+
+    static bool isPlainFiniteRangedSequence(const AstNodeExpr* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay() || delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const) || !VN_IS(delayp->rhsp(), Const)
+            || hasSequenceMatchItems(nodep)
+            || nodep->exists([](const AstSClocked*) { return true; })
+            || (sexprp->preExprp() && sexprp->preExprp()->isMultiCycleSva())
+            || sexprp->exprp()->isMultiCycleSva()) {
+            return false;
+        }
+        const unsigned lo = VN_AS(delayp->lhsp(), Const)->toUInt();
+        const unsigned hi = VN_AS(delayp->rhsp(), Const)->toUInt();
+        return hi >= lo && hi <= static_cast<unsigned>(std::numeric_limits<int>::max());
+    }
+
+    static bool isPlainFixedSequenceOrConjunction(const AstNodeExpr* nodep) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        return andp && !andp->propertyControl() && isPlainFixedSequence(andp->lhsp())
+                       && isPlainFixedSequence(andp->rhsp())
+                   ? true
+                   : isPlainFixedSequence(nodep);
+    }
+
+    static bool isProcessFixedConjunctionTree(const AstNodeExpr* nodep) {
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return !implp->isFollowedBy() && isPlainFixedSequenceOrConjunction(implp->lhsp())
+                   && isProcessFixedConjunctionTree(implp->rhsp());
+        }
+        return isPlainFixedSequenceOrConjunction(nodep);
+    }
+
+    static bool hasProcessFixedConjunction(const AstNode* rootp) {
+        const AstPropSpec* const specp = VN_CAST(rootp, PropSpec);
+        const AstNodeExpr* const exprp
+            = specp ? VN_CAST(specp->propp(), NodeExpr) : VN_CAST(rootp, NodeExpr);
+        return exprp && isProcessFixedConjunctionTree(exprp)
+               && exprp->exists([](const AstSAnd* andp) {
+                      return !andp->propertyControl() && isPlainFixedSequence(andp->lhsp())
+                             && isPlainFixedSequence(andp->rhsp());
+                  });
+    }
+
+    static bool hasProcessLinearPropertyConjunction(const AstNode* rootp) {
+        const AstPropSpec* const specp = VN_CAST(rootp, PropSpec);
+        const AstNodeExpr* const exprp
+            = specp ? VN_CAST(specp->propp(), NodeExpr) : VN_CAST(rootp, NodeExpr);
+        const auto isOperand = [](const auto& self, const AstNodeExpr* operandp) -> bool {
+            if (const AstSAnd* const andp = VN_CAST(operandp, SAnd)) {
+                return !andp->propertyControl() && self(self, andp->lhsp())
+                       && self(self, andp->rhsp());
+            }
+            const AstImplication* const implp = VN_CAST(operandp, Implication);
+            return implp && !implp->isFollowedBy() && isPlainFixedSequence(implp->lhsp())
+                   && isPlainFixedSequence(implp->rhsp());
+        };
+        const AstSAnd* const andp = VN_CAST(exprp, SAnd);
+        return andp && !andp->propertyControl() && isOperand(isOperand, andp->lhsp())
+               && isOperand(isOperand, andp->rhsp());
+    }
+
+    static bool isProcessFiniteFirstMatchBranch(const AstNodeExpr* branchp) {
+        if (const AstExprStmt* const holderp = VN_CAST(branchp, ExprStmt)) {
+            branchp = holderp->resultp();
+        }
+        const AstSFirstMatch* const firstp = VN_CAST(branchp, SFirstMatch);
+        if (!firstp || hasSequenceMatchItems(firstp->lhsp())
+            || firstp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        return isFixedLinearSequence(firstp->lhsp())
+               || isPlainFiniteRangedSequence(firstp->lhsp());
+    }
+
+    static bool hasProcessLinearPropertyDisjunction(const AstNode* rootp) {
+        const AstPropSpec* const specp = VN_CAST(rootp, PropSpec);
+        const AstNodeExpr* const exprp
+            = specp ? VN_CAST(specp->propp(), NodeExpr) : VN_CAST(rootp, NodeExpr);
+        const AstImplication* const implp = VN_CAST(exprp, Implication);
+        if (implp) {
+            const AstExprStmt* const antecedentItemp = VN_CAST(implp->lhsp(), ExprStmt);
+            const AstNodeExpr* const antecedentCondp
+                = antecedentItemp ? antecedentItemp->resultp() : implp->lhsp();
+            if (implp->isFollowedBy() || !isPlainFixedSequence(antecedentCondp)) return false;
+        }
+        const auto isBranch = [](const auto& self, const AstNodeExpr* branchp) -> bool {
+            if (const AstSOr* const orp = VN_CAST(branchp, SOr)) {
+                return self(self, orp->lhsp()) && self(self, orp->rhsp());
+            }
+            if (isProcessFiniteFirstMatchBranch(branchp)) return true;
+            return isPlainFixedSequence(branchp) || isPlainFiniteRangedSequence(branchp)
+                   || (isFixedLinearSequence(branchp)
+                       && !branchp->exists([](const AstSClocked*) { return true; }));
+        };
+        const AstSOr* const orp = VN_CAST(implp ? implp->rhsp() : exprp, SOr);
+        return orp && isBranch(isBranch, orp->lhsp()) && isBranch(isBranch, orp->rhsp());
+    }
+    // A linear implication with sequence match items needs an executable attempt frame:
+    // assignments are per-attempt payload, while subroutine calls are ordered side effects.
+    // Leave these shapes for the process-based lowering in V3AssertPre. Assertions without
+    // match items remain on the payload-free static NFA fast path.
+    static bool isProcessMatchSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp) return false;
+        if ((hasSequenceMatchItems(implp->lhsp()) || hasSequenceMatchItems(implp->rhsp()))
+            && isFixedLinearSequence(implp->lhsp()) && isFixedLinearSequence(implp->rhsp())) {
+            return true;
+        }
+        if (!VN_IS(implp->lhsp(), ExprStmt)) return false;
+        if (!implp->rhsp()->isMultiCycleSva()) return true;
+        const AstSExpr* const sexprp = VN_CAST(implp->rhsp(), SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const)
+            || (delayp->isRangeDelay() && !VN_IS(delayp->rhsp(), Const))) {
+            return false;
+        }
+        if (sexprp->preExprp() && sexprp->preExprp()->isMultiCycleSva()) return false;
+        return !sexprp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessMatchProperty(const AstProperty* propyp) {
+        return isProcessMatchSpec(getPropertySpecp(propyp));
+    }
+
+    // first_match with sequence match items needs one executable frame per attempt. The
+    // match items execute only at the selected earliest endpoint, which cannot be represented
+    // by a side effect inside the static, set-valued NFA.
+    static bool isProcessFirstMatchSpec(const AstPropSpec* specp) {
+        const AstExprStmt* const exprStmtp = specp ? VN_CAST(specp->propp(), ExprStmt) : nullptr;
+        return exprStmtp && VN_IS(exprStmtp->resultp(), SFirstMatch);
+    }
+
+    static bool isProcessFirstMatchConsequentSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        const AstExprStmt* const consequentp = implp ? VN_CAST(implp->rhsp(), ExprStmt) : nullptr;
+        return consequentp && VN_IS(consequentp->resultp(), SFirstMatch)
+               && isFixedLinearSequence(implp->lhsp());
+    }
+
+    static bool isProcessFirstMatchAntecedentSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        const AstExprStmt* const antecedentp = implp ? VN_CAST(implp->lhsp(), ExprStmt) : nullptr;
+        return implp && !implp->isFollowedBy() && antecedentp
+               && VN_IS(antecedentp->resultp(), SFirstMatch)
+               && isFixedLinearSequence(implp->rhsp());
+    }
+
+    static bool isProcessFirstMatchProperty(const AstProperty* propyp) {
+        return isProcessFirstMatchSpec(getPropertySpecp(propyp));
+    }
+
+    static bool isProcessFirstMatchConsequentProperty(const AstProperty* propyp) {
+        return isProcessFirstMatchConsequentSpec(getPropertySpecp(propyp));
+    }
+
+    static bool isProcessFirstMatchAntecedentProperty(const AstProperty* propyp) {
+        return isProcessFirstMatchAntecedentSpec(getPropertySpecp(propyp));
+    }
+
+    static std::pair<int, int> processWithinLengthRange(const AstNodeExpr* nodep) {
+        if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
+            return processWithinLengthRange(exprStmtp->resultp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || !VN_IS(delayp->lhsp(), Const)
+                || (delayp->isRangeDelay() && !delayp->isUnbounded()
+                    && !VN_IS(delayp->rhsp(), Const))) {
+                return {-1, -1};
+            }
+            const bool unbounded = delayp->isUnbounded();
+            const uint64_t delayLoValue = VN_AS(delayp->lhsp(), Const)->toUQuad();
+            const uint64_t delayHiValue
+                = unbounded ? static_cast<uint64_t>(std::numeric_limits<int>::max())
+                            : (delayp->isRangeDelay() ? VN_AS(delayp->rhsp(), Const)->toUQuad()
+                                                      : delayLoValue);
+            if (delayLoValue > static_cast<uint64_t>(std::numeric_limits<int>::max())
+                || delayHiValue > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+                return {-1, -1};
+            }
+            const int delayLo = static_cast<int>(delayLoValue);
+            const int delayHi = static_cast<int>(delayHiValue);
+            if (delayHi < delayLo) return {-1, -1};
+            std::pair<int, int> preRange{0, 0};
+            if (sexprp->preExprp()) {
+                preRange = processWithinLengthRange(sexprp->preExprp());
+                if (preRange.first < 0) return {-1, -1};
+            }
+            const std::pair<int, int> bodyRange = processWithinLengthRange(sexprp->exprp());
+            if (bodyRange.first < 0) return {-1, -1};
+            const int variableParts = (preRange.first != preRange.second) + (delayLo != delayHi)
+                                      + (bodyRange.first != bodyRange.second);
+            if (variableParts > 1) return {-1, -1};
+            if (unbounded) {
+                if (preRange.first > std::numeric_limits<int>::max() - delayLo
+                    || bodyRange.first
+                           > std::numeric_limits<int>::max() - preRange.first - delayLo) {
+                    return {-1, -1};
+                }
+                return {preRange.first + delayLo + bodyRange.first,
+                        std::numeric_limits<int>::max()};
+            }
+            if (preRange.second > std::numeric_limits<int>::max() - delayHi
+                || bodyRange.second
+                       > std::numeric_limits<int>::max() - preRange.second - delayHi) {
+                return {-1, -1};
+            }
+            return {preRange.first + delayLo + bodyRange.first,
+                    preRange.second + delayHi + bodyRange.second};
+        }
+        if (nodep->isMultiCycleSva() || nodep->exists([](const AstSClocked*) { return true; })) {
+            return {-1, -1};
+        }
+        return {0, 0};
+    }
+
+    static bool isFiniteWithinSequence(const AstSWithin* withinp) {
+        if (!withinp || withinp->exists([](const AstSClocked*) { return true; })) return false;
+        std::vector<int> innerOffsets;
+        std::vector<int> outerOffsets;
+        if (finiteSequenceEndOffsets(withinp->lhsp(), std::numeric_limits<size_t>::max(),
+                                     innerOffsets)
+            && finiteSequenceEndOffsets(withinp->rhsp(), std::numeric_limits<size_t>::max(),
+                                        outerOffsets)) {
+            return true;
+        }
+        const std::pair<int, int> innerRange = processWithinLengthRange(withinp->lhsp());
+        const std::pair<int, int> outerRange = processWithinLengthRange(withinp->rhsp());
+        return innerRange.first >= 0 && outerRange.first >= 0
+               && outerRange.second != std::numeric_limits<int>::max();
+    }
+
+    static bool isFiniteWithinSequenceWithinLimit(const AstSWithin* withinp) {
+        if (!isFiniteWithinSequence(withinp)) return false;
+        const int limit = v3Global.opt.assertUnrollLimit();
+        if (limit < 0) return true;
+        const size_t unsignedLimit = static_cast<size_t>(limit);
+        std::vector<int> innerOffsets;
+        std::vector<int> outerOffsets;
+        if (finiteSequenceEndOffsets(withinp->lhsp(), unsignedLimit, innerOffsets)
+            && finiteSequenceEndOffsets(withinp->rhsp(), unsignedLimit, outerOffsets)) {
+            size_t count = 0;
+            for (const int outerOffset : outerOffsets) {
+                for (const int innerOffset : innerOffsets) {
+                    if (innerOffset > outerOffset) continue;
+                    const size_t placements = static_cast<size_t>(outerOffset - innerOffset + 1);
+                    if (placements > unsignedLimit || count > unsignedLimit - placements) {
+                        return false;
+                    }
+                    count += placements;
+                }
+            }
+            return true;
+        }
+        const std::pair<int, int> innerRange = processWithinLengthRange(withinp->lhsp());
+        const std::pair<int, int> outerRange = processWithinLengthRange(withinp->rhsp());
+        uint64_t count = 0;
+        const int firstOuterLen = std::max(outerRange.first, innerRange.first);
+        if (firstOuterLen > outerRange.second) return true;
+        for (int outerLen = firstOuterLen;; ++outerLen) {
+            const int lastInnerLen = std::min(innerRange.second, outerLen);
+            for (int innerLen = innerRange.first;; ++innerLen) {
+                count += static_cast<uint64_t>(outerLen - innerLen + 1);
+                if (count > static_cast<uint64_t>(limit)) return false;
+                if (innerLen == lastInnerLen) break;
+            }
+            if (outerLen == outerRange.second) break;
+        }
+        return true;
+    }
+
+    // A finite variable-length `within` is lowered by V3AssertPre as one dynamic branch per
+    // outer endpoint. Expanding every inner placement into the static NFA makes its generated
+    // state equations grow exponentially and cannot preserve cover-sequence endpoint policy.
+    static bool isProcessFiniteWithinSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (const AstImplication* const implp = VN_CAST(exprp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return false;
+            }
+            exprp = implp->rhsp();
+        }
+        const AstSWithin* const withinp = VN_CAST(exprp, SWithin);
+        if (!isFiniteWithinSequence(withinp)) return false;
+        std::vector<int> innerOffsets;
+        std::vector<int> outerOffsets;
+        if (finiteSequenceEndOffsets(withinp->lhsp(), std::numeric_limits<size_t>::max(),
+                                     innerOffsets)
+            && finiteSequenceEndOffsets(withinp->rhsp(), std::numeric_limits<size_t>::max(),
+                                        outerOffsets)) {
+            return innerOffsets.size() > 1 || outerOffsets.size() > 1
+                   || hasSequenceMatchItems(withinp);
+        }
+        const std::pair<int, int> innerRange = processWithinLengthRange(withinp->lhsp());
+        const std::pair<int, int> outerRange = processWithinLengthRange(withinp->rhsp());
+        return innerRange.first != innerRange.second || outerRange.first != outerRange.second
+               || hasSequenceMatchItems(withinp);
+    }
+
+    static bool isProcessFiniteWithinAntecedent(const AstImplication* implp) {
+        if (!implp || !isFixedLinearSequence(implp->rhsp())) return false;
+        const AstSWithin* const withinp = VN_CAST(implp->lhsp(), SWithin);
+        if (!withinp || withinp->exists([](const AstSClocked*) { return true; })) { return false; }
+        std::vector<int> innerOffsets;
+        std::vector<int> outerOffsets;
+        if (finiteSequenceEndOffsets(withinp->lhsp(), std::numeric_limits<size_t>::max(),
+                                     innerOffsets)
+            && finiteSequenceEndOffsets(withinp->rhsp(), std::numeric_limits<size_t>::max(),
+                                        outerOffsets)) {
+            return innerOffsets.size() > 1 || outerOffsets.size() > 1
+                   || hasSequenceMatchItems(withinp);
+        }
+        const std::pair<int, int> innerRange = processWithinLengthRange(withinp->lhsp());
+        const std::pair<int, int> outerRange = processWithinLengthRange(withinp->rhsp());
+        return innerRange.first >= 0 && outerRange.first >= 0
+               && outerRange.second != std::numeric_limits<int>::max()
+               && (innerRange.first != innerRange.second || outerRange.first != outerRange.second
+                   || hasSequenceMatchItems(withinp));
+    }
+
+    static bool hasProcessFiniteWithinAntecedent(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (isProcessFiniteWithinAntecedent(implp)) return true;
+        return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+               && hasProcessFiniteWithinAntecedent(implp->rhsp());
+    }
+
+    static bool isProcessFiniteWithinAntecedentSpec(const AstPropSpec* specp) {
+        return specp && hasProcessFiniteWithinAntecedent(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessFiniteWithinProperty(const AstProperty* propyp) {
+        const AstPropSpec* const specp = getPropertySpecp(propyp);
+        return isProcessFiniteWithinSpec(specp) || isProcessFiniteWithinAntecedentSpec(specp);
+    }
+
+    static bool isFiniteAndSequence(const AstSAnd* andp) {
+        if (!andp || andp->propertyControl()
+            || andp->exists([](const AstSClocked*) { return true; })
+            || andp->exists([](const AstImplication*) { return true; })) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteParallelExpansionCount(andp, std::numeric_limits<size_t>::max(), count);
+    }
+
+    static bool isFiniteAndMatchSequence(const AstSAnd* andp) {
+        return isFiniteAndSequence(andp) && hasSequenceMatchItems(andp);
+    }
+
+    static bool isFiniteAndProcessSequence(const AstSAnd* andp) {
+        if (!isFiniteAndSequence(andp)) return false;
+        if (hasSequenceMatchItems(andp)) return true;
+        size_t count = 0;
+        UASSERT_OBJ(finiteParallelExpansionCount(andp, std::numeric_limits<size_t>::max(), count),
+                    andp, "Unexpandable finite sequence conjunction");
+        return count > 1;
+    }
+
+    static bool isFiniteAndSequenceWithinLimit(const AstSAnd* andp) {
+        if (!isFiniteAndSequence(andp)) return false;
+        const int limit = v3Global.opt.assertUnrollLimit();
+        if (limit < 0) return true;
+        const size_t unsignedLimit = static_cast<size_t>(limit);
+        size_t count = 0;
+        return finiteParallelExpansionCount(andp, unsignedLimit, count);
+    }
+
+    static bool isProcessFiniteAndSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (const AstImplication* const implp = VN_CAST(exprp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return false;
+            }
+            exprp = implp->rhsp();
+        }
+        const AstSThroughout* const throughoutp = VN_CAST(exprp, SThroughout);
+        const AstSAnd* const andp = VN_CAST(throughoutp ? throughoutp->rhsp() : exprp, SAnd);
+        return throughoutp ? isFiniteAndSequence(andp) : isFiniteAndProcessSequence(andp);
+    }
+
+    static bool hasProcessFiniteAndAntecedent(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (!implp->isFollowedBy() && isFixedLinearSequence(implp->rhsp())
+            && isFiniteAndProcessSequence(VN_CAST(implp->lhsp(), SAnd))) {
+            return true;
+        }
+        return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+               && hasProcessFiniteAndAntecedent(implp->rhsp());
+    }
+
+    static bool isProcessFiniteAndAntecedentSpec(const AstPropSpec* specp) {
+        return specp && hasProcessFiniteAndAntecedent(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessFiniteAndProperty(const AstProperty* propyp) {
+        const AstPropSpec* const specp = getPropertySpecp(propyp);
+        return isProcessFiniteAndSpec(specp) || isProcessFiniteAndAntecedentSpec(specp);
+    }
+
+    static bool isFiniteIntersectSequence(const AstSIntersect* intersectp) {
+        if (!intersectp || intersectp->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteParallelExpansionCount(intersectp, std::numeric_limits<size_t>::max(), count);
+    }
+
+    static bool isFiniteIntersectProcessSequence(const AstSIntersect* intersectp) {
+        if (!isFiniteIntersectSequence(intersectp)) return false;
+        if (hasSequenceMatchItems(intersectp)) return true;
+        size_t count = 0;
+        UASSERT_OBJ(
+            finiteParallelExpansionCount(intersectp, std::numeric_limits<size_t>::max(), count),
+            intersectp, "Unexpandable finite sequence intersection");
+        return count > 1;
+    }
+
+    static bool isFiniteIntersectSequenceWithinLimit(const AstSIntersect* intersectp) {
+        if (!isFiniteIntersectSequence(intersectp)) return false;
+        const int limit = v3Global.opt.assertUnrollLimit();
+        if (limit < 0) return true;
+        const size_t unsignedLimit = static_cast<size_t>(limit);
+        size_t count = 0;
+        return finiteParallelExpansionCount(intersectp, unsignedLimit, count);
+    }
+
+    static bool isProcessFiniteIntersectSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (const AstImplication* const implp = VN_CAST(exprp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return false;
+            }
+            exprp = implp->rhsp();
+        }
+        const AstSIntersect* const intersectp = VN_CAST(exprp, SIntersect);
+        return isFiniteIntersectProcessSequence(intersectp);
+    }
+
+    static bool hasProcessFiniteIntersectAntecedent(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (!implp->isFollowedBy() && isFixedLinearSequence(implp->rhsp())) {
+            const AstSIntersect* const intersectp = VN_CAST(implp->lhsp(), SIntersect);
+            if (isFiniteIntersectProcessSequence(intersectp)) return true;
+        }
+        return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+               && hasProcessFiniteIntersectAntecedent(implp->rhsp());
+    }
+
+    static bool isProcessFiniteIntersectAntecedentSpec(const AstPropSpec* specp) {
+        return specp && hasProcessFiniteIntersectAntecedent(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessFiniteIntersectProperty(const AstProperty* propyp) {
+        const AstPropSpec* const specp = getPropertySpecp(propyp);
+        return isProcessFiniteIntersectSpec(specp)
+               || isProcessFiniteIntersectAntecedentSpec(specp);
+    }
+
+    // A ranged antecedent may produce several endpoints for one attempt. Each endpoint owns a
+    // separate consequent outcome, so an OR-reduced NFA result cannot preserve mixed pass/fail
+    // multiplicity. The process path claims finite and unbounded linear forms.
+    static bool isProcessMultiEndpointSpec(const AstPropSpec* specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || !isFixedLinearSequence(implp->rhsp())) {
+            return false;
+        }
+        const AstSExpr* const antp = VN_CAST(implp->lhsp(), SExpr);
+        const AstDelay* const delayp = antp ? VN_CAST(antp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || !VN_IS(delayp->lhsp(), Const)
+            || (!delayp->isUnbounded() && !VN_IS(delayp->rhsp(), Const))) {
+            return false;
+        }
+        if (antp->preExprp() && antp->preExprp()->isMultiCycleSva()) return false;
+        return !antp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessMultiEndpointProperty(const AstProperty* propyp) {
+        return isProcessMultiEndpointSpec(getPropertySpecp(propyp));
+    }
+
+    static bool isProcessRangedFollowedBy(const AstImplication* implp) {
+        if (!implp || !implp->isFollowedBy() || !isFixedLinearSequence(implp->rhsp())) {
+            return false;
+        }
+        const AstSExpr* const antp = VN_CAST(implp->lhsp(), SExpr);
+        const AstDelay* const delayp = antp ? VN_CAST(antp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || !VN_IS(delayp->lhsp(), Const)
+            || (!delayp->isUnbounded() && !VN_IS(delayp->rhsp(), Const))) {
+            return false;
+        }
+        if (antp->preExprp() && antp->preExprp()->isMultiCycleSva()) return false;
+        return !antp->exprp()->isMultiCycleSva();
+    }
+
+    static bool hasProcessRangedFollowedBy(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (implp->isFollowedBy()) return isProcessRangedFollowedBy(implp);
+        return isFixedLinearSequence(implp->lhsp()) && hasProcessRangedFollowedBy(implp->rhsp());
+    }
+
+    static bool isProcessRangedFollowedBySpec(const AstPropSpec* specp) {
+        return specp && hasProcessRangedFollowedBy(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessRangedFollowedByProperty(const AstProperty* propyp) {
+        return isProcessRangedFollowedBySpec(getPropertySpecp(propyp));
+    }
+
+    static bool isProcessGotoAntecedent(const AstImplication* implp) {
+        const AstSGotoRep* const gotop = implp ? VN_CAST(implp->lhsp(), SGotoRep) : nullptr;
+        const AstConst* const countp = gotop ? VN_CAST(gotop->countp(), Const) : nullptr;
+        const AstConst* const maxCountp
+            = gotop && gotop->maxCountp() ? VN_CAST(gotop->maxCountp(), Const) : nullptr;
+        const bool unbounded = gotop && VN_IS(gotop->maxCountp(), Unbounded);
+        return implp && isFixedLinearSequence(implp->rhsp()) && gotop && countp
+               && !countp->isZero()
+               && (unbounded || !gotop->maxCountp()
+                   || (maxCountp && maxCountp->toUInt() >= countp->toUInt()))
+               && !gotop->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessGotoAntecedentSpec(const AstPropSpec* specp) {
+        return isProcessGotoAntecedent(specp ? VN_CAST(specp->propp(), Implication) : nullptr);
+    }
+
+    static bool isProcessConsAntecedent(const AstImplication* implp) {
+        const AstSConsRep* const repp = implp ? VN_CAST(implp->lhsp(), SConsRep) : nullptr;
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        const AstConst* const maxCountp
+            = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
+        const bool unbounded = repp && repp->unbounded() && !repp->maxCountp();
+        return implp && isFixedLinearSequence(implp->rhsp()) && repp && countp && !countp->isZero()
+               && (unbounded || !repp->maxCountp()
+                   || (maxCountp && maxCountp->toUInt() >= countp->toUInt()))
+               && !repp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessConsAntecedentSpec(const AstPropSpec* specp) {
+        return isProcessConsAntecedent(specp ? VN_CAST(specp->propp(), Implication) : nullptr);
+    }
+
+    static bool isProcessNonConsAntecedent(const AstImplication* implp) {
+        const AstSNonConsRep* const repp = implp ? VN_CAST(implp->lhsp(), SNonConsRep) : nullptr;
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        const AstConst* const maxCountp
+            = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
+        const bool unbounded = repp && VN_IS(repp->maxCountp(), Unbounded);
+        return implp && isFixedLinearSequence(implp->rhsp()) && repp && countp && !countp->isZero()
+               && (unbounded || !repp->maxCountp()
+                   || (maxCountp && maxCountp->toUInt() >= countp->toUInt()))
+               && !repp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessNonConsAntecedentSpec(const AstPropSpec* specp) {
+        return isProcessNonConsAntecedent(specp ? VN_CAST(specp->propp(), Implication) : nullptr);
+    }
+
+    static bool hasProcessOccurrenceFollowedBy(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (implp->isFollowedBy()) {
+            return isProcessConsAntecedent(implp) || isProcessGotoAntecedent(implp)
+                   || isProcessNonConsAntecedent(implp);
+        }
+        return isFixedLinearSequence(implp->lhsp())
+               && hasProcessOccurrenceFollowedBy(implp->rhsp());
+    }
+
+    static bool isProcessOccurrenceFollowedBySpec(const AstPropSpec* specp) {
+        return specp && hasProcessOccurrenceFollowedBy(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isDirectNonConsRange(const AstNodeExpr* exprp) {
+        const AstSNonConsRep* const repp = VN_CAST(exprp, SNonConsRep);
+        const AstConst* const countp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        const AstConst* const maxCountp
+            = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
+        const bool unbounded = repp && VN_IS(repp->maxCountp(), Unbounded);
+        return repp && countp && !countp->isZero() && repp->maxCountp()
+               && (unbounded || (maxCountp && maxCountp->toUInt() >= countp->toUInt()))
+               && !repp->exprp()->isMultiCycleSva();
+    }
+
+    static bool isProcessDirectNonConsRangeSpec(const AstPropSpec* specp) {
+        if (!specp) return false;
+        if (isDirectNonConsRange(VN_CAST(specp->propp(), NodeExpr))) return true;
+        const AstImplication* const implp = VN_CAST(specp->propp(), Implication);
+        return implp && !implp->isFollowedBy() && !implp->lhsp()->isMultiCycleSva()
+               && isDirectNonConsRange(implp->rhsp());
+    }
+
+    static bool isFiniteNonConsSuffix(const AstNodeExpr* exprp) {
+        if (const AstSOr* const orp = VN_CAST(exprp, SOr)) {
+            return isFiniteNonConsSuffix(orp->lhsp()) && isFiniteNonConsSuffix(orp->rhsp());
+        }
+        return isFixedLinearSequence(exprp)
+               && !exprp->exists([](const AstSGotoRep*) { return true; })
+               && !exprp->exists([](const AstSClocked*) { return true; });
+    }
+
+    static bool isDirectOccurrenceRangeSuffix(const AstNodeExpr* exprp) {
+        const AstSExpr* const sexprp = VN_CAST(exprp, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        const AstNodeExpr* const repp = sexprp ? sexprp->preExprp() : nullptr;
+        const AstSNonConsRep* const nonConsp = VN_CAST(repp, SNonConsRep);
+        const AstSGotoRep* const gotop = VN_CAST(repp, SGotoRep);
+        const AstNodeExpr* const countp
+            = nonConsp ? nonConsp->countp() : (gotop ? gotop->countp() : nullptr);
+        const AstNodeExpr* const maxCountp
+            = nonConsp ? nonConsp->maxCountp() : (gotop ? gotop->maxCountp() : nullptr);
+        const AstNodeExpr* const operandp
+            = nonConsp ? nonConsp->exprp() : (gotop ? gotop->exprp() : nullptr);
+        const AstConst* const countConstp = VN_CAST(countp, Const);
+        const AstConst* const maxConstp = VN_CAST(maxCountp, Const);
+        const bool validRange
+            = countConstp && !countConstp->isZero()
+              && (!maxCountp || VN_IS(maxCountp, Unbounded)
+                  || (maxConstp && maxConstp->toUInt() >= countConstp->toUInt()));
+        return repp && validRange && operandp && !operandp->isMultiCycleSva() && delayp
+               && delayp->isCycleDelay() && !delayp->isUnbounded() && VN_IS(delayp->lhsp(), Const)
+               && (!delayp->isRangeDelay() || VN_IS(delayp->rhsp(), Const))
+               && isFiniteNonConsSuffix(sexprp->exprp());
+    }
+
+    static bool isProcessOccurrenceSuffixFollowedBy(const AstImplication* implp) {
+        if (!implp) return false;
+        if (implp->isFollowedBy()) {
+            return isDirectOccurrenceRangeSuffix(implp->lhsp())
+                   && isFixedLinearSequence(implp->rhsp());
+        }
+        return isFixedLinearSequence(implp->lhsp())
+               && isProcessOccurrenceSuffixFollowedBy(VN_CAST(implp->rhsp(), Implication));
+    }
+
+    static bool isProcessOccurrenceSuffixFollowedBySpec(const AstPropSpec* specp) {
+        return isProcessOccurrenceSuffixFollowedBy(specp ? VN_CAST(specp->propp(), Implication)
+                                                         : nullptr);
+    }
+
+    static bool isProcessDirectOccurrenceRangeSuffixSpec(const AstPropSpec* specp) {
+        if (!specp) return false;
+        if (isDirectOccurrenceRangeSuffix(VN_CAST(specp->propp(), NodeExpr))) return true;
+        const AstImplication* const implp = VN_CAST(specp->propp(), Implication);
+        return implp && !implp->isFollowedBy() && !implp->lhsp()->isMultiCycleSva()
+               && isDirectOccurrenceRangeSuffix(implp->rhsp());
+    }
+
+    static bool isProcessLinearOrImplication(const AstImplication* implp) {
+        const AstSOr* const orp = implp ? VN_CAST(implp->lhsp(), SOr) : nullptr;
+        return orp && isFixedLinearSequence(orp->lhsp()) && isFixedLinearSequence(orp->rhsp())
+               && isFixedLinearSequence(implp->rhsp());
+    }
+
+    static bool hasProcessLinearOrImplication(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        if (!implp) return false;
+        if (isProcessLinearOrImplication(implp)) return true;
+        return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+               && hasProcessLinearOrImplication(implp->rhsp());
+    }
+
+    static bool isProcessLinearOrSpec(const AstPropSpec* specp) {
+        return specp && hasProcessLinearOrImplication(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool isProcessLinearOrProperty(const AstProperty* propyp) {
+        return isProcessLinearOrSpec(getPropertySpecp(propyp));
+    }
+
+    static bool propertyHasLocalMatchPayload(const AstProperty* propp) {
+        bool hasLocal = false;
+        for (AstNode* stmtp = propp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (!varp->isIO()) hasLocal = true;
+            }
+        }
+        const AstPropSpec* const specp = getPropertySpecp(propp);
+        return hasLocal && hasSequenceMatchItems(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static bool propertyHasLocalStorage(const AstProperty* propp) {
+        for (const AstNode* stmtp = propp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && !varp->isIO()) return true;
+        }
+        return false;
+    }
+
+    static bool propertyHasLocalFormal(const AstProperty* propp) {
+        for (const AstNode* stmtp = propp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->svaLocalFormal()) return true;
+        }
+        return false;
+    }
+
+    static bool assertionRefNeedsDynamicAttempt(const AstNode* rootp,
+                                                std::set<const AstProperty*>& visitingProps,
+                                                std::set<const AstSequence*>& visitingSeqs) {
+        bool dynamic = false;
+        rootp->foreach([&](const AstFuncRef* funcrefp) {
+            if (dynamic) return;
+            if (const AstSequence* const seqp = VN_CAST(funcrefp->taskp(), Sequence)) {
+                dynamic = sequenceNeedsDynamicAttempt(seqp, visitingSeqs);
+                return;
+            }
+            const AstProperty* const propp = VN_CAST(funcrefp->taskp(), Property);
+            if (!propp || !visitingProps.emplace(propp).second) return;
+            const AstPropSpec* const specp = getPropertySpecp(propp);
+            dynamic
+                = propertyHasLocalFormal(propp) || propertyHasLocalMatchPayload(propp)
+                  || isProcessMatchSpec(specp) || isProcessFirstMatchSpec(specp)
+                  || isProcessFirstMatchConsequentSpec(specp)
+                  || isProcessFirstMatchAntecedentSpec(specp) || isProcessFiniteWithinSpec(specp)
+                  || isProcessFiniteWithinAntecedentSpec(specp) || isProcessFiniteAndSpec(specp)
+                  || isProcessFiniteAndAntecedentSpec(specp) || isProcessFiniteIntersectSpec(specp)
+                  || isProcessFiniteIntersectAntecedentSpec(specp)
+                  || isProcessRangedFollowedBySpec(specp)
+                  || isProcessOccurrenceFollowedBySpec(specp)
+                  || isProcessOccurrenceSuffixFollowedBySpec(specp)
+                  || isProcessFiniteExpandedFollowedBySpec(specp)
+                  || (propertyHasLocalStorage(propp) && isProcessMaterializedThroughoutSpec(specp))
+                  || (propertyHasLocalStorage(propp)
+                      && isProcessBoundedAlwaysConsequentSpec(specp))
+                  || (propertyHasLocalStorage(propp) && isProcessNexttimeConsequentSpec(specp))
+                  || (propertyHasLocalStorage(propp)
+                      && isProcessLivenessPropertyBinaryConsequent(specp))
+                  || isProcessMultiEndpointSpec(specp) || isProcessConsAntecedentSpec(specp)
+                  || isProcessGotoAntecedentSpec(specp) || isProcessNonConsAntecedentSpec(specp)
+                  || isProcessDirectNonConsRangeSpec(specp)
+                  || isProcessDirectOccurrenceRangeSuffixSpec(specp)
+                  || isProcessLinearOrSpec(specp) || isProcessAbortSpec(specp)
+                  || isProcessFiniteMultiCycleRepetitionSpec(specp)
+                  || isProcessUnboundedMultiCycleRepetitionSpec(specp)
+                  || isProcessUnboundedBranchingMultiCycleRepetitionSpec(specp)
+                  || isProcessUnboundedRepeatedRangePropertySpec(specp)
+                  || finiteMultiCycleRepetitionExceedsLimit(specp)
+                  || hasProcessFixedConjunction(specp)
+                  || hasProcessLinearPropertyDisjunction(specp)
+                  || assertionRefNeedsDynamicAttempt(specp, visitingProps, visitingSeqs);
+            visitingProps.erase(propp);
+        });
+        return dynamic;
+    }
+
+    static bool hasDynamicAssertionRef(const AstNode* rootp) {
+        std::set<const AstProperty*> visitingProps;
+        std::set<const AstSequence*> visitingSeqs;
+        return assertionRefNeedsDynamicAttempt(rootp, visitingProps, visitingSeqs);
+    }
+
     void inlineNamedProperty(AstPropSpec* outerSpecp, AstFuncRef* funcrefp,
                              const AstProperty* propyp) {
-        // Recursion guard: IEEE 1800-2023 16.12.1 forbids recursive properties.
-        // V3Width emits "Recursive property call" for direct recursion before this
-        // pass runs; this catches any nested-inlining cycle that slips past.
+        // Generic inlining guard. Legal recursive properties are expanded by the bounded
+        // recursive-property path before this routine; this catches a cycle that is not owned by
+        // that path.
         if (m_inliningProps.count(propyp)) {
             funcrefp->v3error("Illegal recursive property reference");  // LCOV_EXCL_LINE
             return;  // LCOV_EXCL_LINE
@@ -2699,6 +4855,13 @@ class AssertNfaVisitor final : public VNVisitor {
             if (localIt != localVarMap.end()) refp->varp(localIt->second);
         });  // LCOV_EXCL_LINE -- gcov attributes lambda's implicit return to `})`
 
+        // Resolve width-dependent operators that V3Width deliberately left deferred while they
+        // referenced an untyped formal.  At this point every formal has its call-site actual, so
+        // queries such as `$bits(formal)` have an unambiguous type.
+        propSpecp = VN_AS(
+            V3Width::widthParamsLateEdit(propSpecp, /*suppressWarnings=*/!propyp->untypedBodyp()),
+            PropSpec);
+
         for (const auto& tconnect : tconnects) {
             pushDeletep(tconnect.second->exprp()->unlinkFrBack());
         }
@@ -2728,23 +4891,259 @@ class AssertNfaVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(outerSpecp), outerSpecp);
     }
 
+    static bool canInlineNestedProperty(const AstProperty* propp,
+                                        std::set<const AstProperty*>& visiting) {
+        if (propp->recursive() || !visiting.emplace(propp).second) return false;
+        const AstPropSpec* const specp = getPropertySpecp(propp);
+        bool supported = specp && !specp->sensesp() && !specp->disablep()
+                         && specp->propStrength() == VPropStrength::DEFAULT;
+        for (const AstNode* stmtp = propp->stmtsp(); supported && stmtp; stmtp = stmtp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (!varp->isIO()) supported = false;
+            }
+        }
+        if (supported) {
+            specp->propp()->foreach([&](const AstFuncRef* refp) {
+                if (!supported) return;
+                if (const AstProperty* const nestedp = VN_CAST(refp->taskp(), Property)) {
+                    supported = canInlineNestedProperty(nestedp, visiting);
+                }
+            });
+        }
+        visiting.erase(propp);
+        return supported;
+    }
+
+    static bool canInlineNestedProperty(const AstProperty* propp) {
+        std::set<const AstProperty*> visiting;
+        return canInlineNestedProperty(propp, visiting);
+    }
+
+    void inlineNestedPropertyRef(AstFuncRef* funcrefp, const AstProperty* propp) {
+        const AstPropSpec* const specp = getPropertySpecp(propp);
+        UASSERT_OBJ(specp, funcrefp, "Property has no body PropSpec");
+        AstNodeExpr* clonedp = VN_AS(specp->propp(), NodeExpr)->cloneTree(false);
+        const V3TaskConnects tconnects = V3Task::taskConnects(funcrefp, propp->stmtsp());
+        std::unordered_map<const AstVar*, AstNodeExpr*> portMap;
+        for (const auto& tconnect : tconnects) {
+            portMap[tconnect.first] = tconnect.second->exprp();
+        }
+        if (AstVarRef* const rootRefp = VN_CAST(clonedp, VarRef)) {
+            const auto it = portMap.find(rootRefp->varp());
+            if (it != portMap.end()) {
+                clonedp = it->second->cloneTree(false);
+                VL_DO_DANGLING(pushDeletep(rootRefp), rootRefp);
+            }
+        } else {
+            clonedp->foreach([&](AstVarRef* refp) {
+                const auto it = portMap.find(refp->varp());
+                if (it == portMap.end()) return;
+                refp->replaceWith(it->second->cloneTree(false));
+                VL_DO_DANGLING(pushDeletep(refp), refp);
+            });
+        }
+        for (const auto& tconnect : tconnects) {
+            pushDeletep(tconnect.second->exprp()->unlinkFrBack());
+        }
+        // An untyped formal is self-determined from its actual at each property instance.  The
+        // declaration body intentionally retains its pre-width expression tree, so finish width
+        // resolution only after the outer property's actuals have flowed through this nested
+        // call too.
+        clonedp = VN_AS(
+            V3Width::widthParamsLateEdit(clonedp, /*suppressWarnings=*/!propp->untypedBodyp()),
+            NodeExpr);
+        funcrefp->replaceWith(clonedp);
+        VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
+    }
+
+    void inlineAllNestedPropertyRefs(AstNode* rootp) {
+        while (true) {
+            AstFuncRef* nestedRefp = nullptr;
+            rootp->foreach([&](AstFuncRef* refp) {
+                if (nestedRefp) return;
+                const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+                if (propp && canInlineNestedProperty(propp)) nestedRefp = refp;
+            });
+            if (!nestedRefp) return;
+            inlineNestedPropertyRef(nestedRefp, VN_AS(nestedRefp->taskp(), Property));
+        }
+    }
+
+    static bool hasRecursivePropertyRef(const AstNode* rootp) {
+        return rootp->exists([](const AstFuncRef* refp) {
+            const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+            return propp && propp->recursive();
+        });
+    }
+
+    static bool hasNegatedRecursivePropertyRef(const AstNode* rootp) {
+        return rootp->exists([](const AstLogNot* notp) {
+            return notp->fromProperty() && hasRecursivePropertyRef(notp->lhsp());
+        });
+    }
+
+    static bool recursiveCallAdvancesTime(const AstFuncRef* refp) {
+        const AstNode* childp = refp;
+        for (const AstNode* parentp = childp->backp(); parentp;
+             childp = parentp, parentp = parentp->backp()) {
+            if (const AstImplication* const implp = VN_CAST(parentp, Implication)) {
+                if (implp->rhsp() == childp && !implp->isOverlapped()) return true;
+            }
+            if (const AstSExpr* const sexprp = VN_CAST(parentp, SExpr)) {
+                if (sexprp->exprp() == childp) {
+                    const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+                    const AstConst* const countp
+                        = delayp ? VN_CAST(delayp->lhsp(), Const) : nullptr;
+                    if (countp && !countp->isZero()) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    AstNodeExpr* simplifyRecursiveGuard(AstNodeExpr* exprp) {
+        if (!VN_IS(exprp, SOr) && !VN_IS(exprp, LogOr)) return exprp;
+        AstNodeBiop* const orp = VN_AS(exprp, NodeBiop);
+        V3Const::constifyEdit(orp->lhsp());
+        const AstConst* const guardp = VN_CAST(orp->lhsp(), Const);
+        if (!guardp) return exprp;
+
+        AstNodeExpr* const lhsp = orp->lhsp()->unlinkFrBack();
+        AstNodeExpr* const rhsp = orp->rhsp()->unlinkFrBack();
+        AstNodeExpr* const resultp = guardp->isZero() ? rhsp : lhsp;
+        pushDeletep(guardp->isZero() ? lhsp : rhsp);
+        pushDeletep(orp);
+        return resultp;
+    }
+
+    AstNodeExpr* expandRecursivePropertyExpr(AstNodeExpr* exprp,
+                                             std::vector<const AstProperty*>& activeProps,
+                                             unsigned& expansionCount, bool& errorEmitted) {
+        const auto instantiate = [&](AstFuncRef* refp, const AstProperty* propp) -> AstNodeExpr* {
+            const bool recursiveInstance
+                = std::find(activeProps.begin(), activeProps.end(), propp) != activeProps.end();
+            if (recursiveInstance && !recursiveCallAdvancesTime(refp)) {
+                refp->v3error("Recursive property instance must occur after a positive advance"
+                              " in time (IEEE 1800-2023 16.12.17)");
+                errorEmitted = true;
+                return new AstConst{refp->fileline(), AstConst::BitFalse{}};
+            }
+            const AstPropSpec* const specp = getPropertySpecp(propp);
+            UASSERT_OBJ(specp, refp, "Property has no body PropSpec");
+            if (propp->recursive() && specp->disablep()) {
+                refp->v3error("disable iff is not legal in a recursive property declaration"
+                              " (IEEE 1800-2023 16.12.17)");
+                errorEmitted = true;
+                return new AstConst{refp->fileline(), AstConst::BitFalse{}};
+            }
+            if (propp->recursive() && specp->propStrength() == VPropStrength::STRONG) {
+                refp->v3error("strong is not legal on an expression that instantiates a recursive"
+                              " property (IEEE 1800-2023 16.12.17)");
+                errorEmitted = true;
+                return new AstConst{refp->fileline(), AstConst::BitFalse{}};
+            }
+            if (++expansionCount > 1024) {
+                refp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: recursive property expansion exceeds 1024 instances"
+                             " (IEEE 1800-2023 16.12.17)");
+                errorEmitted = true;
+                return new AstConst{refp->fileline(), AstConst::BitFalse{}};
+            }
+
+            AstNodeExpr* clonedp = VN_AS(specp->propp(), NodeExpr)->cloneTree(false);
+            const V3TaskConnects tconnects = V3Task::taskConnects(refp, propp->stmtsp());
+            std::unordered_map<const AstVar*, AstNodeExpr*> portMap;
+            for (const auto& tconnect : tconnects) {
+                portMap[tconnect.first] = tconnect.second->exprp();
+            }
+            clonedp->foreach([&](AstVarRef* varrefp) {
+                const auto it = portMap.find(varrefp->varp());
+                if (it == portMap.end()) return;
+                varrefp->replaceWith(it->second->cloneTree(false));
+                VL_DO_DANGLING(pushDeletep(varrefp), varrefp);
+            });
+            for (const auto& tconnect : tconnects) {
+                pushDeletep(tconnect.second->exprp()->unlinkFrBack());
+            }
+
+            clonedp = simplifyRecursiveGuard(clonedp);
+            activeProps.push_back(propp);
+            clonedp
+                = expandRecursivePropertyExpr(clonedp, activeProps, expansionCount, errorEmitted);
+            activeProps.pop_back();
+            return clonedp;
+        };
+
+        if (AstFuncRef* const refp = VN_CAST(exprp, FuncRef)) {
+            if (const AstProperty* const propp = VN_CAST(refp->taskp(), Property)) {
+                AstNodeExpr* const replacementp = instantiate(refp, propp);
+                pushDeletep(refp);
+                return replacementp;
+            }
+        }
+
+        while (true) {
+            AstFuncRef* nestedRefp = nullptr;
+            exprp->foreach([&](AstFuncRef* refp) {
+                if (!nestedRefp && VN_IS(refp->taskp(), Property)) nestedRefp = refp;
+            });
+            if (!nestedRefp) break;
+            const AstProperty* const propp = VN_AS(nestedRefp->taskp(), Property);
+            AstNodeExpr* const replacementp = instantiate(nestedRefp, propp);
+            nestedRefp->replaceWith(replacementp);
+            VL_DO_DANGLING(pushDeletep(nestedRefp), nestedRefp);
+        }
+        return exprp;
+    }
+
+    bool expandRecursiveProperties(AstPropSpec* specp) {
+        AstNodeExpr* exprp = VN_AS(specp->propp(), NodeExpr)->unlinkFrBack();
+        std::vector<const AstProperty*> activeProps;
+        unsigned expansionCount = 0;
+        bool errorEmitted = false;
+        if (specp->propStrength() == VPropStrength::STRONG) {
+            exprp->v3error("strong is not legal on an expression that instantiates a recursive"
+                           " property (IEEE 1800-2023 16.12.17)");
+            errorEmitted = true;
+        }
+        if (hasNegatedRecursivePropertyRef(exprp)) {
+            exprp->v3error("not is not legal on an expression that instantiates a recursive"
+                           " property (IEEE 1800-2023 16.12.17)");
+            errorEmitted = true;
+        }
+        exprp = expandRecursivePropertyExpr(exprp, activeProps, expansionCount, errorEmitted);
+        specp->propp(exprp);
+        return errorEmitted;
+    }
+
     void inlineSequenceRef(AstFuncRef* funcrefp, AstSequence* seqp) {
         AstNodeExpr* const bodyExprp = getSequenceBodyExprp(seqp);
         UASSERT_OBJ(bodyExprp, funcrefp, "Sequence has no body expression");
-        AstNodeExpr* const clonedp = bodyExprp->cloneTree(false);
+        AstNodeExpr* clonedp = bodyExprp->cloneTree(false);
 
         const V3TaskConnects tconnects = V3Task::taskConnects(funcrefp, seqp->stmtsp());
         std::unordered_map<const AstVar*, AstNodeExpr*> portMap;
         for (const auto& tconnect : tconnects) {
             portMap[tconnect.first] = tconnect.second->exprp();
         }
-        clonedp->foreach([&](AstVarRef* refp) {
-            const auto it = portMap.find(refp->varp());
+        if (AstVarRef* const rootRefp = VN_CAST(clonedp, VarRef)) {
+            const auto it = portMap.find(rootRefp->varp());
             if (it != portMap.end()) {
-                refp->replaceWith(it->second->cloneTree(false));
-                VL_DO_DANGLING(pushDeletep(refp), refp);
+                clonedp = it->second->cloneTree(false);
+                VL_DO_DANGLING(pushDeletep(rootRefp), rootRefp);
             }
-        });
+        } else {
+            clonedp->foreach([&](AstVarRef* refp) {
+                const auto it = portMap.find(refp->varp());
+                if (it != portMap.end()) {
+                    refp->replaceWith(it->second->cloneTree(false));
+                    VL_DO_DANGLING(pushDeletep(refp), refp);
+                }
+            });
+        }
+        clonedp = VN_AS(
+            V3Width::widthParamsLateEdit(clonedp, /*suppressWarnings=*/!seqp->untypedBodyp()),
+            NodeExpr);
         for (const auto& tconnect : tconnects) {
             pushDeletep(tconnect.second->exprp()->unlinkFrBack());
         }
@@ -2802,12 +5201,73 @@ class AssertNfaVisitor final : public VNVisitor {
         return true;
     }
 
+    // A direct until consequent needs one executable frame per implication start. Multiple
+    // overlapping attempts can all resolve on the same q sample, which a set-valued NFA would
+    // collapse into one action firing. V3AssertPre's AstPExpr lowering preserves that
+    // multiplicity and the per-attempt strong EOS outcome.
+    static bool isProcessUntilConsequent(AstNode* propp) {
+        if (AstPropSpec* const specp = VN_CAST(propp, PropSpec)) propp = specp->propp();
+        const AstImplication* const implp = VN_CAST(propp, Implication);
+        if (!implp) return false;
+        const AstNodeExpr* rhsp = implp->rhsp();
+        while (const AstLogNot* const notp = VN_CAST(rhsp, LogNot)) rhsp = notp->lhsp();
+        return VN_IS(rhsp, Until);
+    }
+
+    // The current process lowering can own a complete property body, or the
+    // consequent of a top-level implication. It cannot be embedded as a value
+    // inside another property operator: AstPExpr represents asynchronous
+    // pass/fail outcomes, not a one-bit expression. Reject those shapes before
+    // V3AssertPre constructs an invalid nested PExpr tree.
+    static bool isTopLevelProcessExpr(const AstNodeExpr* exprp) {
+        const AstNode* childp = exprp;
+        const AstNode* parentp = childp->backp();
+        if (const AstImplication* const implp = VN_CAST(parentp, Implication)) {
+            if (implp->rhsp() != childp) return false;
+            childp = parentp;
+            parentp = childp->backp();
+        }
+        return VN_IS(parentp, PropSpec);
+    }
+
+    // Unlike process-lowered properties, the NFA can compose an until operator after one or
+    // more cycle-delay steps.  Accept only the right-hand sequence body of each AstSExpr, then
+    // an optional top-level implication consequent.  An until in a delay's pre-expression,
+    // antecedent, boolean/property operator, or control branch remains unsupported until that
+    // parent has defined outcome-multiplicity semantics.
+    static bool isTopLevelNfaUntilExpr(const AstUntil* untilp) {
+        const AstNode* childp = untilp;
+        const AstNode* parentp = childp->backp();
+        while (const AstSExpr* const sexprp = VN_CAST(parentp, SExpr)) {
+            if (sexprp->exprp() != childp) return false;
+            childp = parentp;
+            parentp = childp->backp();
+        }
+        if (const AstImplication* const implp = VN_CAST(parentp, Implication)) {
+            if (implp->rhsp() != childp) return false;
+            childp = parentp;
+            parentp = childp->backp();
+        }
+        return VN_IS(parentp, PropSpec);
+    }
+
+    static bool isNestedInTopLevelNfaUntil(const AstUntil* untilp) {
+        for (const AstNode* parentp = untilp->backp(); parentp; parentp = parentp->backp()) {
+            if (const AstUntil* const outerp = VN_CAST(parentp, Until)) {
+                if (isTopLevelNfaUntilExpr(outerp)) return true;
+            }
+            if (VN_IS(parentp, PropSpec)) break;
+        }
+        return false;
+    }
+
     struct PropertyParts final {
         AstNodeExpr* triggerExprp = nullptr;
         AstNodeExpr* seqExprp = nullptr;
         bool isOverlapped = true;
         bool hasImplication = false;
         bool isFollowedBy = false;  // True for #-# / #=# (non-vacuous-fail on antecedent miss)
+        bool isPropertyImplies = false;  // True for a lowered property `implies`
     };
 
     static PropertyParts decomposeProperty(AstNode* propp) {
@@ -2817,6 +5277,7 @@ class AssertNfaVisitor final : public VNVisitor {
             parts.hasImplication = true;
             parts.isOverlapped = implp->isOverlapped();
             parts.isFollowedBy = implp->isFollowedBy();
+            parts.isPropertyImplies = implp->isPropertyImplies();
             parts.triggerExprp = implp->lhsp();
             parts.seqExprp = implp->rhsp();
         } else if (AstNodeExpr* const exprp = VN_CAST(propp, NodeExpr)) {
@@ -2826,33 +5287,69 @@ class AssertNfaVisitor final : public VNVisitor {
         return parts;
     }
 
-    static bool canSplitImplicationPassActions(const PropertyParts& parts) {
-        UASSERT(parts.hasImplication,
-                "Implication pass action split requested without implication");
-        UASSERT(parts.triggerExprp, "Implication pass action split requested without trigger");
-        // Direct vacuous/nonvacuous classification uses the antecedent value in the current
-        // assertion attempt. Leave delayed antecedents on the existing NFA pass path.
-        return !hasMultiCycleExpr(parts.triggerExprp);
+    // Negation and abort operators preserve the underlying property's vacuity classification
+    // (IEEE 1800-2023 Annex F.5.3.3).  Find an implication below those wrappers so its pass
+    // action can still distinguish vacuous from nonvacuous success.
+    static AstImplication* vacuityImplication(AstNodeExpr* nodep) {
+        while (true) {
+            if (AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+                nodep = notp->lhsp();
+            } else if (AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
+                nodep = abortp->propp();
+            } else {
+                break;
+            }
+        }
+        return VN_CAST(nodep, Implication);
     }
 
-    static void splitImplicationPassActions(AstAssert* assertp, const PropertyParts& parts,
-                                            AstNodeExpr* nonvacuousMatchp) {
+    static bool canSplitImplicationPassActions(const AstImplication* implicationp) {
+        UASSERT(implicationp, "Implication pass action split requested without implication");
+        // Direct vacuous/nonvacuous classification uses the antecedent value in the current
+        // assertion attempt. Leave delayed antecedents on the existing NFA pass path.
+        return !hasMultiCycleExpr(implicationp->lhsp());
+    }
+
+    static void splitImplicationPassActions(AstAssert* assertp, const AstImplication* implicationp,
+                                            AstNodeExpr* nonvacuousMatchp,
+                                            AstNodeExpr* overallPassp) {
         FileLine* const flp = assertp->fileline();
 
         AstNode* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNode* splitsp = nullptr;
+        AstNodeExpr* const sampledAntecedentp
+            = sampled(implicationp->lhsp()->cloneTreePure(false));
 
-        if (!parts.isFollowedBy) {
+        if (!implicationp->isFollowedBy() && !implicationp->isPropertyImplies()) {
             AstNodeExpr* const vacuousp
-                = new AstLogNot{flp, sampled(parts.triggerExprp->cloneTreePure(false))};
+                = new AstLogAnd{flp, overallPassp->cloneTreePure(false),
+                                new AstLogNot{flp, sampledAntecedentp->cloneTreePure(false)}};
             AstNode* const vacuousBodyp = passsp->cloneTree(false);
-            splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
-                                  assertp->directive(), /*vacuous=*/true);
+            splitsp
+                = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
+                              assertp->directive(), /*vacuous=*/true, assertp->assertStateVarp());
+        } else if (implicationp->isPropertyImplies()) {
+            // Property `implies` is Boolean implication between property outcomes, not the
+            // sequence implication operator. A false left property therefore produces a
+            // nonvacuous success. Keep this as a separate handler from a right-property match:
+            // an older right attempt may complete on the same tick that the current left
+            // operand is false, and both root attempts must execute the pass action.
+            AstNodeExpr* const falseLeftp
+                = new AstLogAnd{flp, overallPassp->cloneTreePure(false),
+                                new AstLogNot{flp, sampledAntecedentp->cloneTreePure(false)}};
+            AstNode* const falseLeftBodyp = passsp->cloneTree(false);
+            splitsp
+                = newPassOnIf(flp, falseLeftp, falseLeftBodyp, assertp->userType(),
+                              assertp->directive(), /*vacuous=*/false, assertp->assertStateVarp());
         }
 
+        // The match signal already descends from an antecedent endpoint and therefore carries
+        // the root attempt's nonvacuous classification.  Do not gate it with the antecedent's
+        // value on the completion tick: a pulsed antecedent is normally false by the time a
+        // delayed consequent succeeds.
         AstIf* const nonvacuousp
             = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp->userType(), assertp->directive(),
-                          /*vacuous=*/false);
+                          /*vacuous=*/false, assertp->assertStateVarp());
         splitsp = splitsp ? AstNode::addNext<AstNode, AstNode>(splitsp, nonvacuousp)
                           : static_cast<AstNode*>(nonvacuousp);
         assertp->addPasssp(splitsp);
@@ -2867,7 +5364,7 @@ class AssertNfaVisitor final : public VNVisitor {
     };
     DisableVars createDisableCounterMechanism(FileLine* flp, AstNodeExpr* disableExprp,
                                               bool hasImplication, AstPropSpec* propSpecp) {
-        if (!disableExprp || hasImplication || VN_IS(disableExprp, Const)) return {};
+        if (!disableExprp || VN_IS(disableExprp, Const)) return {};
         if (disableExprp->exists([](const AstSampled*) { return true; })) return {};
 
         AstNodeDType* const u32DTypep = m_modp->findBasicDType(VBasicDTypeKwd::UINT32);
@@ -2890,7 +5387,14 @@ class AssertNfaVisitor final : public VNVisitor {
         snapp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(snapp);
 
-        if (propSpecp && propSpecp->disablep()) propSpecp->disablep()->unlinkFrBack();
+        // For a non-implication the NFA consumes the disable expression and uses the generation
+        // snapshot to gate its complete result. An implication keeps the original expression on
+        // AstPropSpec so V3Assert can preserve same-clock primary-result semantics; the counter
+        // is then used only to cancel replay of older overlapping attempts after a between-clock
+        // disable pulse.
+        if (!hasImplication && propSpecp && propSpecp->disablep()) {
+            propSpecp->disablep()->unlinkFrBack();
+        }
         return {cntp, snapp};
     }
 
@@ -2908,37 +5412,24 @@ class AssertNfaVisitor final : public VNVisitor {
     bool hoistClockedSeq(AstPropSpec* specp) {
         while (AstSClocked* const clockedp = VN_CAST(specp->propp(), SClocked)) {
             if (specp->sensesp()) {
-                clockedp->v3warn(E_UNSUPPORTED, "Unsupported: multiclocked sequence or property");
-                replaceBodyOnBuildError(specp->fileline(), specp, true);
-                return true;
-            }
-            for (const AstSenItem* sp = clockedp->sensesp(); sp;
-                 sp = VN_CAST(sp->nextp(), SenItem)) {
-                if (!sp->edgeType().anEdge()) {
-                    clockedp->v3warn(E_UNSUPPORTED,
-                                     "Unsupported: non-edge clocking event on a sequence; "
-                                     "use an edge such as @(posedge clk)");
-                    replaceBodyOnBuildError(specp->fileline(), specp, true);
-                    return true;
-                }
+                // Juxtaposed clocking events override from left to right (IEEE 1800-2023
+                // 16.13.3).  Thus @(c) @(d) s has d as its semantic leading clock.
+                AstSenItem* const oldSensesp = specp->sensesp()->unlinkFrBackWithNext();
+                pushDeletep(oldSensesp);
             }
             specp->sensesp(clockedp->sensesp()->unlinkFrBackWithNext());
             AstNodeExpr* const bodyp = clockedp->exprp()->unlinkFrBack();
             clockedp->replaceWith(bodyp);
             VL_DO_DANGLING(pushDeletep(clockedp), clockedp);
         }
-        // A clocking event anywhere else in the sequence is not supported.
+        // A clocking event elsewhere denotes a clock handoff.  Leave the tree intact for
+        // V3AssertPre's per-attempt multiclock process lowering instead of partially lowering
+        // it through the set-valued NFA.
         const AstSClocked* nestedp = nullptr;
         specp->propp()->foreach([&](const AstSClocked* p) {
             if (!nestedp) nestedp = p;
         });
-        if (nestedp) {
-            nestedp->v3warn(E_UNSUPPORTED,
-                            "Unsupported: clocking event inside sequence expression");
-            replaceBodyOnBuildError(specp->fileline(), specp, true);
-            return true;
-        }
-        return false;
+        return nestedp != nullptr;
     }
 
     // Build the NFA graph for a property body, handling both the antecedent
@@ -2997,7 +5488,8 @@ class AssertNfaVisitor final : public VNVisitor {
                 new AstGt{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
                           newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)}});
             replayLoopp->addStmtsp(newIfAssertFailOn(failsp->cloneTree(true), assertp->directive(),
-                                                     assertp->userType()));
+                                                     assertp->userType(),
+                                                     assertp->assertStateVarp()));
             AstSub* const decrementedFailCountp
                 = new AstSub{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
                              newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)};
@@ -3045,9 +5537,10 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(delayp->isCycleDelay() && VN_IS(delayp->lhsp(), Const), sexprp,
                         "SVA cycle delay must have a constant lhsp");
             if (delayp->isRangeDelay()) {
-                sexprp->v3warn(E_UNSUPPORTED, "Unsupported: property local variable used across "
-                                              "non-constant cycle delay in consequent"
-                                              " (IEEE 1800-2023 16.10)");
+                sexprp->v3warn(E_UNSUPPORTED,
+                               "Unsupported: sequence match-item variable used across "
+                               "non-constant cycle delay in consequent"
+                               " (IEEE 1800-2023 16.10)");
                 errorEmitted = true;
                 return -1;
             }
@@ -3063,7 +5556,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return preLen + delayCycles + bodyLen;
         }
         if (nodep->isMultiCycleSva()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: property local variable used across "
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: sequence match-item variable used across "
                                          "composite sequence operator in consequent"
                                          " (IEEE 1800-2023 16.10)");
             errorEmitted = true;
@@ -3111,44 +5604,276 @@ class AssertNfaVisitor final : public VNVisitor {
         return false;
     }
 
-    // Outcome counts for a property if/case are wrong in an outcome-multiplying
-    // context. Returns that context, or nullptr when the shape is supported.
-    static const char* unsupportedPropertyControl(const AstNodeCoverOrAssert* assertp,
-                                                  const AstNodeExpr* seqBodyp, bool negated) {
+    // Negating a parser-expanded property if/case needs the complement of the selected
+    // branch's outcome, not the complement of the internal implication conjunction. Keep that
+    // shape on a clean unsupported boundary until property-control branches carry explicit
+    // outcome records.
+    static const char* unsupportedPropertyControl(const AstNodeExpr* seqBodyp, bool negated) {
         if (!hasPropertyControlConjunction(seqBodyp)) return nullptr;
         if (negated) return "negation";
-        if (VN_IS(assertp, Cover)) return "cover";
-        if (VN_AS(assertp, Assert)->passsp()) return "a pass action";
         return nullptr;
+    }
+
+    // Property if/case is represented as a property-control SAnd tree.  Once a selected branch
+    // contains an endpoint-producing sequence operator, the set-valued NFA can merge distinct
+    // branch endpoints and lose the final outcome.  Keep those trees intact for V3AssertPre's
+    // per-attempt property-control dispatcher.  Fixed-linear Boolean branches remain eligible
+    // for the static fast path.
+    static bool hasProcessPropertyControlComposite(const AstNodeExpr* nodep) {
+        if (!hasPropertyControlConjunction(nodep)) return false;
+        return nodep->exists([](const AstSOr*) { return true; })
+               || nodep->exists([](const AstSWithin*) { return true; })
+               || nodep->exists([](const AstSIntersect*) { return true; })
+               || nodep->exists([](const AstSConsRep*) { return true; })
+               || nodep->exists([](const AstSAnd* const andp) { return !andp->propertyControl(); })
+               || nodep->exists(
+                   [](const AstDelay* const delayp) { return delayp->isRangeDelay(); });
+    }
+
+    // Canonicalize the common, side-effect-free subset of property `implies` into the NFA's
+    // implication topology. Both operands of property `implies` conceptually start together,
+    // but when the left operand is a pure single-cycle property its false result determines the
+    // whole property immediately and suppressing the pure right operand is unobservable. Keep a
+    // distinct AST flag because this immediate success is nonvacuous, unlike an antecedent miss
+    // for |->. More general temporal left operands need two independent outcome records and stay
+    // on the explicit Unsupported boundary.
+    bool canonicalizeFinitePropertyImplies(AstNodeCoverOrAssert* assertp, AstPropSpec* specp) {
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        if ((coverp && coverp->isCoverSeq()) || v3Global.opt.vpi()
+            || (!specp->sensesp() && !m_defaultClockingp)) {
+            return false;
+        }
+        AstLogOr* const orp = VN_CAST(specp->propp(), LogOr);
+        AstLogNot* const notp = orp ? VN_CAST(orp->lhsp(), LogNot) : nullptr;
+        AstSEventually* const eventuallyp = orp ? VN_CAST(orp->rhsp(), SEventually) : nullptr;
+        const bool finiteEventually
+            = eventuallyp && VN_IS(eventuallyp->loBoundp(), Const)
+              && VN_IS(eventuallyp->hiBoundp(), Const) && !hasMultiCycleExpr(eventuallyp->exprp())
+              && eventuallyp->exprp()->isPure()
+              && !eventuallyp->exprp()->exists([](const AstExprStmt*) { return true; });
+        const bool fixedLinear = orp && isFixedLinearSequence(orp->rhsp()) && orp->rhsp()->isPure()
+                                 && !orp->rhsp()->exists([](const AstExprStmt*) { return true; });
+        if (!orp || !orp->fromPropertyImplies() || !notp || !notp->fromProperty()
+            || (!finiteEventually && !fixedLinear) || hasMultiCycleExpr(notp->lhsp())
+            || !notp->lhsp()->isPure()
+            || notp->lhsp()->exists([](const AstExprStmt*) { return true; })
+            || notp->lhsp()->exists([](const AstSEventually*) { return true; })
+            || notp->lhsp()->exists([](const AstUntil*) { return true; })
+            || orp->exists([](const AstSClocked*) { return true; })) {
+            return false;
+        }
+
+        FileLine* const flp = orp->fileline();
+        AstNodeExpr* const lhsp = notp->lhsp()->unlinkFrBack();
+        AstNodeExpr* const rhsp = orp->rhsp()->unlinkFrBack();
+        AstNodeExpr* const oldLhsp = orp->lhsp()->unlinkFrBack();
+        AstImplication* const implicationp = new AstImplication{flp,
+                                                                lhsp,
+                                                                rhsp,
+                                                                /*isOverlapped=*/true,
+                                                                /*isFollowedBy=*/false,
+                                                                /*isPropertyImplies=*/true};
+        implicationp->dtypeFrom(orp);
+        orp->replaceWith(implicationp);
+        VL_DO_DANGLING(pushDeletep(oldLhsp), oldLhsp);
+        VL_DO_DANGLING(pushDeletep(orp), orp);
+        VIsCached::clearCacheTree();
+        return true;
     }
 
     // Inline property/sequence refs and reject unsupported shapes.
     // Returns the PropSpec to lower, or nullptr when fully handled here.
     AstPropSpec* prepareAssertionProp(AstNodeCoverOrAssert* assertp) {
+        const AstCover* const ownerCoverp = VN_CAST(assertp, Cover);
+        const bool isCoverSequence = ownerCoverp && ownerCoverp->isCoverSeq();
         if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
-            if (AstFuncRef* const funcrefp = VN_CAST(specp->propp(), FuncRef)) {
-                if (const AstProperty* const propyp = VN_CAST(funcrefp->taskp(), Property)) {
-                    inlineNamedProperty(specp, funcrefp, propyp);
+            if (hasRecursivePropertyRef(specp)) {
+                if (expandRecursiveProperties(specp)) {
+                    replaceBodyOnBuildError(specp->fileline(), specp, /*errorEmitted=*/true);
+                }
+                // Recursive expansion can produce nested implication chains. Keep them on the
+                // process path so each positive time advance remains a serial continuation;
+                // the static NFA's set-valued implication merge is not multiplicity-safe here.
+                return nullptr;
+            }
+        }
+        // A property-typed formal can expand to another property call. Keep
+        // expanding the top-level call until the assertion body is visible to
+        // the normal sequence inliner and NFA builder.
+        while (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
+            AstFuncRef* const funcrefp = VN_CAST(specp->propp(), FuncRef);
+            if (!funcrefp) break;
+            const AstProperty* const propyp = VN_CAST(funcrefp->taskp(), Property);
+            if (!propyp) break;
+            if (isProcessMatchProperty(propyp) || isProcessMultiEndpointProperty(propyp)
+                || isProcessFirstMatchProperty(propyp)
+                || isProcessFirstMatchConsequentProperty(propyp)
+                || isProcessFirstMatchAntecedentProperty(propyp)
+                || isProcessFiniteWithinProperty(propyp) || isProcessFiniteAndProperty(propyp)
+                || isProcessFiniteIntersectProperty(propyp) || isProcessLinearOrProperty(propyp)
+                || isProcessRangedFollowedByProperty(propyp) || propertyHasLocalFormal(propyp)
+                || propertyHasLocalMatchPayload(propyp)
+                || (propertyHasLocalStorage(propyp)
+                    && isProcessMaterializedThroughoutSpec(getPropertySpecp(propyp)))
+                || (propertyHasLocalStorage(propyp)
+                    && isProcessBoundedAlwaysConsequentSpec(getPropertySpecp(propyp)))
+                || (propertyHasLocalStorage(propyp)
+                    && isProcessNexttimeConsequentSpec(getPropertySpecp(propyp)))
+                || (propertyHasLocalStorage(propyp)
+                    && isProcessLivenessPropertyBinaryConsequent(getPropertySpecp(propyp)))
+                || hasSequenceAndMatchItems(getPropertySpecp(propyp))
+                || hasIntersectMatchItems(getPropertySpecp(propyp))
+                || hasProcessFixedConjunction(getPropertySpecp(propyp))
+                || hasProcessLinearPropertyConjunction(getPropertySpecp(propyp))
+                || (hasProcessLinearPropertyDisjunction(getPropertySpecp(propyp))
+                    && !isCoverSequence)
+                || hasDynamicAssertionRef(getPropertySpecp(propyp))) {
+                return nullptr;
+            }
+            inlineNamedProperty(specp, funcrefp, propyp);
+        }
+
+        if (hasDynamicAssertionRef(assertp->propp()) || hasSequenceAndMatchItems(assertp->propp())
+            || hasIntersectMatchItems(assertp->propp())) {
+            return nullptr;
+        }
+        // An unclocked, payload-free named property is an expression wherever a property is
+        // legal. Inline nested calls before sequence lowering so ordinary NFA composition keeps
+        // the declaration's temporal body instead of dropping the call. Clocked, disabled,
+        // local-variable, strengthened, and recursive declarations retain the explicit
+        // unsupported/dynamic boundary because they require property clock-flow or attempt
+        // state, not expression substitution.
+        inlineAllNestedPropertyRefs(assertp->propp());
+        inlineAllSequenceRefs(assertp->propp());
+
+        if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
+            canonicalizeFinitePropertyImplies(assertp, specp);
+        }
+
+        // Property `implies` and `iff` consume independent operand outcomes.  A fixed-linear
+        // temporal subset uses V3AssertPre's per-attempt process combiner; feeding the parser's
+        // Boolean-shaped AST to the set-valued NFA would merge their completion times.
+        if (const AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
+            if (isProcessFixedPropertyBinary(specp) || isProcessLivenessPropertyBinary(specp)
+                || isProcessLivenessPropertyBinaryConsequent(specp)) {
+                return nullptr;
+            }
+            // A bounded always whose operand is itself temporal needs one independent operand
+            // attempt at every tick in the requested window. The static NFA implementation of
+            // PropAlways only carries a sampled Boolean guard and cannot retain those overlapping
+            // operand outcomes, so leave this shape intact for V3AssertPre's process backend.
+            if (const AstPropAlways* const alwaysp = VN_CAST(specp->propp(), PropAlways)) {
+                if (alwaysp->propp()->isMultiCycleSva()
+                    || alwaysp->propp()->exists([](const AstImplication*) { return true; })) {
+                    return nullptr;
                 }
             }
         }
 
-        inlineAllSequenceRefs(assertp->propp());
-
         if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
             if (hoistClockedSeq(specp)) return nullptr;
+            if (isProcessMatchSpec(specp) || isProcessMultiEndpointSpec(specp)
+                || isProcessFiniteWithinSpec(specp) || isProcessFiniteWithinAntecedentSpec(specp)
+                || isProcessFiniteAndSpec(specp) || isProcessFiniteAndAntecedentSpec(specp)
+                || isProcessFiniteIntersectSpec(specp)
+                || isProcessFiniteIntersectAntecedentSpec(specp)
+                || isProcessRangedFollowedBySpec(specp) || isProcessOccurrenceFollowedBySpec(specp)
+                || isProcessOccurrenceSuffixFollowedBySpec(specp)
+                || isProcessFiniteExpandedFollowedBySpec(specp)
+                || isProcessConsAntecedentSpec(specp) || isProcessGotoAntecedentSpec(specp)
+                || isProcessNonConsAntecedentSpec(specp) || isProcessDirectNonConsRangeSpec(specp)
+                || isProcessDirectOccurrenceRangeSuffixSpec(specp)
+                || isProcessFirstMatchSpec(specp) || isProcessFirstMatchConsequentSpec(specp)
+                || isProcessFirstMatchAntecedentSpec(specp) || isProcessLinearOrSpec(specp)
+                || isProcessAbortSpec(specp) || isProcessFiniteMultiCycleRepetitionSpec(specp)
+                || isProcessUnboundedMultiCycleRepetitionSpec(specp)
+                || isProcessUnboundedBranchingMultiCycleRepetitionSpec(specp)
+                || (!isCoverSequence && isProcessUnboundedRepeatedRangePropertySpec(specp))
+                || finiteMultiCycleRepetitionExceedsLimit(specp)
+                || isProcessMatchExpandedRangePropertySpec(specp)
+                || (isProcessMaterializedThroughoutSpec(specp)
+                    && hasSequenceMatchItems(VN_AS(specp->propp(), NodeExpr)))
+                || (isProcessBoundedAlwaysConsequentSpec(specp)
+                    && hasSequenceMatchItems(VN_AS(specp->propp(), NodeExpr)))
+                || (isProcessNexttimeConsequentSpec(specp)
+                    && hasSequenceMatchItems(VN_AS(specp->propp(), NodeExpr)))
+                || (isProcessLivenessPropertyBinaryConsequent(specp)
+                    && hasSequenceMatchItems(VN_AS(specp->propp(), NodeExpr)))
+                || (!isCoverSequence && isProcessExpandedSequencePropertySpec(specp))
+                || hasProcessFixedConjunction(specp) || hasProcessLinearPropertyConjunction(specp)
+                || (hasProcessLinearPropertyDisjunction(specp) && !isCoverSequence)) {
+                warnProcessNeverMatchIntersects(VN_AS(specp->propp(), NodeExpr));
+                return nullptr;
+            }
         }
 
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
-        if (!VN_IS(assertp, Cover)
-            && effectiveAssertPropStrength(propp) == VPropStrength::STRONG) {
-            propp->v3warn(E_UNSUPPORTED,
-                          "Unsupported: strong property in " + assertp->verilogKwd() + ".");
-            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+        const AstSEventually* embeddedEventuallyp = nullptr;
+        propp->foreach([&](const AstSEventually* eventuallyp) {
+            if (!embeddedEventuallyp && !isTopLevelProcessExpr(eventuallyp)) {
+                embeddedEventuallyp = eventuallyp;
+            }
+        });
+        if (embeddedEventuallyp) {
+            embeddedEventuallyp->v3warn(
+                E_UNSUPPORTED,
+                "Unsupported: eventually embedded inside a complex property expression");
+            replaceBodyOnBuildError(propp->fileline(), propp, /*errorEmitted=*/true);
             return nullptr;
         }
-
-        if (!hasMultiCycleExpr(propp)) return nullptr;
+        const AstUntil* embeddedUntilp = nullptr;
+        propp->foreach([&](const AstUntil* untilp) {
+            if (!embeddedUntilp && !isTopLevelProcessExpr(untilp)
+                && !isTopLevelNfaUntilExpr(untilp) && !isNestedInTopLevelNfaUntil(untilp)) {
+                embeddedUntilp = untilp;
+            }
+        });
+        if (embeddedUntilp) {
+            embeddedUntilp->v3warn(E_UNSUPPORTED,
+                                   "Unsupported: '"
+                                       << embeddedUntilp->verilogKwd()
+                                       << "' embedded inside a complex property expression");
+            replaceBodyOnBuildError(propp->fileline(), propp, /*errorEmitted=*/true);
+            return nullptr;
+        }
+        // Unbounded eventually is lowered to a process-keyed PExpr so every
+        // overlapping live attempt remains distinguishable at end of simulation.
+        // Finite windows stay in the static NFA and can compose with implication.
+        if (propp->exists([](const AstSEventually* eventuallyp) {
+                return VN_IS(eventuallyp->hiBoundp(), Unbounded)
+                       || eventuallyp->exprp()->isMultiCycleSva();
+            })) {
+            return nullptr;
+        }
+        // A bounded eventually can use the static NFA for fail-only assertions.  With a pass
+        // action, however, every overlapping attempt needs its own completion (including weak
+        // success at EOS).  The set-valued NFA cannot preserve that multiplicity, so retain the
+        // process-backed per-attempt path.  This check must precede the single-cycle implication
+        // pass-action exception below because AstSEventually does not currently serve as the
+        // generic multi-cycle ownership marker.
+        if (const AstAssert* const assertAssertp = VN_CAST(assertp, Assert)) {
+            if (assertAssertp->passsp()
+                && propp->exists([](const AstSEventually*) { return true; })
+                && !(VN_IS(propp->propp(), Implication)
+                     && VN_AS(propp->propp(), Implication)->isPropertyImplies())) {
+                return nullptr;
+            }
+        }
+        const AstImplication* const rootImplicationp = VN_CAST(propp->propp(), Implication);
+        if (!hasMultiCycleExpr(propp)
+            && !(rootImplicationp && rootImplicationp->isPropertyImplies())) {
+            // A single-cycle implication normally uses V3AssertPre's Boolean fast path.  That
+            // path is sufficient for truth/failure, but it deliberately erases whether a true
+            // result was vacuous.  Keep implication assertions with a pass action in the NFA so
+            // splitImplicationPassActions can apply $assertvacuousoff and
+            // $assertnonvacuouson to the right outcome.  This also matters when ordinary Boolean
+            // simplification would make the implication a constant true expression.
+            const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+            if (!assertAssertp || !assertAssertp->passsp()
+                || !VN_IS(propp->propp(), Implication)) {
+                return nullptr;
+            }
+        }
         // A nested property instance keeps its body behind the call; lowering would drop it.
         if (propp->exists([](const AstFuncRef* refp) { return VN_IS(refp->taskp(), Property); })) {
             assertp->v3warn(E_UNSUPPORTED,
@@ -3158,17 +5883,59 @@ class AssertNfaVisitor final : public VNVisitor {
             return nullptr;
         }
         if (isBareTopLevelUntil(propp)) return nullptr;
+        if (isProcessUntilConsequent(propp)) return nullptr;
         return propp;
     }
 
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
+        // An expect statement is a single procedural, blocking attempt.  The static NFA emits
+        // module-level state evaluated on every assertion clock and therefore cannot preserve
+        // the caller's suspension point.  Leave it for V3AssertPre's coroutine lowering.
+        if (assertp->userType() == VAssertType::EXPECT) return;
+        // A procedural concurrent assertion in a function or task creates one dynamic
+        // activation each time execution reaches it (IEEE 1800-2023 16.14.6.1).  The static
+        // NFA shares module state between starts and assumes evaluation on every clock, so it
+        // cannot represent a task call's captured automatic payload.  Leave these assertions
+        // for V3AssertPre's per-attempt AstPExpr lowering.
+        if (m_ftaskp) return;
+        if (m_procedurep) {
+            const AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec);
+            // An inferred-clock assertion executes directly in the enclosing procedure and the
+            // NFA's clocked state is therefore still valid.  An explicit/default independent
+            // property clock instead creates one dynamic activation each time the statement is
+            // reached, so module-shared NFA state would begin too early and merge activations.
+            if ((specp && (specp->sensesp() || specp->propp()->exists([](const AstSClocked*) {
+                     return true;
+                 })))
+                || m_defaultClockingp) {
+                return;
+            }
+        }
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp) return;
+        V3AssertCommon::normalizeFourStateTruth(propp);
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
+        AstImplication* const vacuityImplicationp
+            = vacuityImplication(VN_AS(propp->propp(), NodeExpr));
+
+        // Assertion VPI lifecycle callbacks require one durable token for every root attempt.
+        // The static NFA deliberately stores sets of active states, so same-state attempts can
+        // merge and lose both multiplicity and their original start time.  Route the fixed
+        // linear subset to V3AssertPre's identity-preserving process backend after shared
+        // property-call and leading-clock normalization.  More complex NFA-only topologies
+        // retain an explicit negative capability until their endpoint producer is tokenized.
+        const bool fixedLinearVpiAttempt = !parts.hasImplication
+                                               ? isFixedLinearSequence(parts.seqExprp)
+                                               : (!hasMultiCycleExpr(parts.triggerExprp)
+                                                  && isFixedLinearSequence(parts.seqExprp));
+        if (v3Global.opt.vpi() && assertp->directive() != VAssertDirectiveType::INTERNAL
+            && fixedLinearVpiAttempt) {
+            return;
+        }
 
         // Unwrap `not` (IEEE 1800-2023 16.12.1); odd count -> negated semantics.
         AstNodeExpr* seqBodyp = parts.seqExprp;
@@ -3178,8 +5945,9 @@ class AssertNfaVisitor final : public VNVisitor {
             seqBodyp = notp->lhsp();
         }
 
-        const char* const propertyControlp
-            = unsupportedPropertyControl(assertp, seqBodyp, negated);
+        if (hasProcessPropertyControlComposite(seqBodyp)) return;
+
+        const char* const propertyControlp = unsupportedPropertyControl(seqBodyp, negated);
 
         // Substitute property-local match-item refs in consequent with
         // $past(rhs, K) before NFA build (IEEE 1800-2023 16.10).
@@ -3191,6 +5959,16 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         AstCover* const coverp = VN_CAST(assertp, Cover);
+        // A pass action, cover, or negation must observe the selected property-control branch's
+        // exact outcome. The static AND combiner is sufficient for fail-only assertions, but
+        // its set-valued terminal cannot distinguish a selected nonvacuous pass from the other
+        // branches' vacuous implications, nor complement those outcomes. Leave these shapes
+        // intact for V3AssertPre's dynamic branch lowering.
+        if (hasPropertyControlConjunction(seqBodyp)
+            && (negated || coverp
+                || (VN_IS(assertp, Assert) && VN_AS(assertp, Assert)->passsp()))) {
+            return;
+        }
         const bool isCoverSeq = coverp && coverp->isCoverSeq();
         // A sequence event control is not an assertion directive; no default
         // disable iff, no assertion control
@@ -3219,7 +5997,10 @@ class AssertNfaVisitor final : public VNVisitor {
         FileLine* const flp = assertp->fileline();
 
         SvaGraph graph;
-        SvaNfaBuilder builder{graph, m_modp, m_propTempNames, isCoverSeq, isSeqEvent};
+        const bool strongProperty
+            = !isCoverSeq && effectiveAssertPropStrength(propp) == VPropStrength::STRONG;
+        SvaNfaBuilder builder{graph,      m_modp,     m_propTempNames,
+                              isCoverSeq, isSeqEvent, strongProperty};
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
         if (result.valid()) wireMatchAndMidSources(graph, result, flp);
@@ -3232,14 +6013,15 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             return;
         }
-        // After the build, so a construct the builder rejects reports itself.
-        if (propertyControlp) {
-            seqBodyp->v3warn(E_UNSUPPORTED,
-                             "Unsupported: temporal property if/case with " << propertyControlp);
-            replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
-            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
-            return;
-        }
+        UASSERT_OBJ(!propertyControlp, seqBodyp,
+                    "Unsupported property control should have used process lowering");
+        // The static NFA stores active-state sets rather than root-attempt tokens. Aggregate
+        // coverage remains valid for its supported shapes, but Assertion VPI outcome callbacks
+        // cannot report an exact attempt start time until the NFA propagates token queues.
+        UASSERT_OBJ(assertp->assertCtlStatep(), assertp,
+                    "Controlled assertion has no assertion-state metadata");
+        assertp->assertCtlStatep()->exactAttemptEvents(false);
+        assertp->assertCtlStatep()->exactStepEvents(false);
 
         // Build succeeded. Now create snapshot mechanism for disable iff if needed.
         // Done here (not before build) so failed builds don't pollute the AST.
@@ -3247,17 +6029,39 @@ class AssertNfaVisitor final : public VNVisitor {
             = createDisableCounterMechanism(flp, disableExprp, parts.hasImplication, propp);
         AstVar* const disableCntVarp = disableVars.cntp;
         AstVar* const snapshotVarp = disableVars.snapp;
-        const bool disableExprUnlinked = disableCntVarp && disableExprp;
+        const bool disableExprUnlinked = disableCntVarp && disableExprp && !parts.hasImplication;
 
         AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         const bool splitImplicationPasssp = assertAssertp && assertAssertp->passsp()
-                                            && parts.hasImplication
-                                            && canSplitImplicationPassActions(parts);
+                                            && vacuityImplicationp
+                                            && canSplitImplicationPassActions(vacuityImplicationp);
         const bool needMatch = assertAssertp && assertAssertp->passsp()
                                && (!parts.hasImplication || splitImplicationPasssp);
 
-        const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
+        // Distinct implication attempts can reject different required consequent steps on the
+        // same clock tick.  The Boolean assertion result is necessarily OR-reduced, so retain
+        // the per-edge count for implications as well and replay every additional failure
+        // action below (IEEE 1800-2023 16.12).
+        const bool needsThreadFailReplay = assertAssertp && assertAssertp->failsp();
+        AstNode* strongFailsp = assertAssertp && assertAssertp->failsp()
+                                    ? assertAssertp->failsp()->cloneTree(true)
+                                    : nullptr;
+        if (strongFailsp) {
+            AstBegin* const holderp = new AstBegin{flp, "", strongFailsp, true};
+            VL_RESTORER(m_sampledValueClockp);
+            m_sampledValueClockp = senTreep;
+            iterateAndNextNull(holderp->stmtsp());
+            strongFailsp = holderp->stmtsp()->unlinkFrBackWithNext();
+            VL_DO_DANGLING(holderp->deleteTree(), holderp);
+        }
+        AstNodeExpr* strongStartCondp = nullptr;
+        if (assertAssertp) {
+            if (!parts.hasImplication) {
+                strongStartCondp = new AstConst{flp, AstConst::BitTrue{}};
+            } else if (!hasMultiCycleExpr(parts.triggerExprp)) {
+                strongStartCondp = sampled(parts.triggerExprp->cloneTreePure(false));
+            }
+        }
         // For `cover sequence` (IEEE 1800-2023 16.14.3) collect per-edge match
         // signals so each end-of-match fires the action independently, rather
         // than getting OR-folded into a single per-cycle terminalActive.
@@ -3266,11 +6070,17 @@ class AssertNfaVisitor final : public VNVisitor {
 
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, disableCntVarp,
-            snapshotVarp, needsThreadFailReplay, needsThreadFailReplay && !negated,
+            snapshotVarp, !parts.hasImplication, strongStartCondp, strongFailsp, negated,
+            needsThreadFailReplay, needsThreadFailReplay && !negated,
             isCoverSeq ? &perMidSrcs : nullptr);
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
+        AstNodeExpr* const propertyImpliesFalsep
+            = coverp && parts.isPropertyImplies
+                  ? static_cast<AstNodeExpr*>(
+                        new AstLogNot{flp, sampled(parts.triggerExprp->cloneTreePure(false))})
+                  : nullptr;
 
         AstSenTree* const threadFailReplaySenTreep
             = signals.threadFailCountp ? senTreep->cloneTree(false) : nullptr;
@@ -3280,7 +6090,8 @@ class AssertNfaVisitor final : public VNVisitor {
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
 
         if (splitImplicationPasssp) {
-            splitImplicationPassActions(assertAssertp, parts, matchExprp);
+            splitImplicationPassActions(assertAssertp, vacuityImplicationp, matchExprp,
+                                        outputExprp);
         } else {
             attachActionHandlers(assertAssertp, matchExprp, threadFailReplaySenTreep,
                                  signals.threadFailCountp);
@@ -3311,6 +6122,23 @@ class AssertNfaVisitor final : public VNVisitor {
             // Discard the OR-collapsed fallback signal -- cover_sequence path
             // does not use it.
             VL_DO_DANGLING(outputExprp->deleteTree(), outputExprp);
+        } else if (propertyImpliesFalsep) {
+            // A cover of property `implies` observes two independent success sources: a false
+            // left property for the current root attempt and a matching right property from an
+            // earlier root attempt. They may coincide, so OR-reducing them into one Boolean
+            // would lose one cover action. Use two cover nodes sharing the same cover bucket,
+            // exactly as the multi-endpoint cover-sequence path above does.
+            AstCover* const falseLeftCoverp = coverp->cloneTree(false);
+            coverp->addNextHere(falseLeftCoverp);
+            AstPropSpec* const falseLeftSpecp = VN_AS(falseLeftCoverp->propp(), PropSpec);
+            AstNode* const falseLeftOldp = falseLeftSpecp->propp();
+            falseLeftOldp->replaceWith(propertyImpliesFalsep);
+            VL_DO_DANGLING(pushDeletep(falseLeftOldp), falseLeftOldp);
+
+            AstNode* const innerPropp = propp->propp();
+            innerPropp->replaceWith(outputExprp);
+            VL_DO_DANGLING(pushDeletep(innerPropp), innerPropp);
+            for (AstNodeExpr* const sp : perMidSrcs) pushDeletep(sp);
         } else {
             AstNode* const innerPropp = propp->propp();
             innerPropp->replaceWith(outputExprp);
@@ -3344,6 +6172,16 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstGenBlock* nodep) override {
         VL_RESTORER(m_defaultDisablep);
         m_defaultDisablep = nodep->defaultDisablep();
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_procedurep);
+        m_procedurep = nodep;
         iterateChildren(nodep);
     }
     void visit(AstDefaultDisable* nodep) override {}

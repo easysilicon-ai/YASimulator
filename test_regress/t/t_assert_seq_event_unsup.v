@@ -7,7 +7,7 @@
 module t (
   input clk
 );
-  bit a, b;
+  bit a, b, c;
   logic g = 0;
 
   default clocking @(posedge clk);
@@ -18,25 +18,14 @@ module t (
     @(g) a ##1 b;
   endsequence
 
-  sequence s_ref;
-    @(posedge clk) a;
+  sequence s_range;
+    @(posedge clk) a ##[1:2] (b ##1 c);
   endsequence
 
-  // Legal but its endpoint topology is not buildable, so the wait could never
-  // resume; rejected rather than silently ignored.
-  sequence s_or;
-    @(posedge clk) (a ##1 b) or (a ##2 b);
-  endsequence
   // verilog_format: on
-
-  // Legal: p is never asserted, so s_ref stays referenced outside any
-  // assertion property, which is not yet supported.
-  property p;
-    s_ref;
-  endproperty
 
   initial begin
     @s_nonedge;
-    @s_or;
+    @s_range;
   end
 endmodule

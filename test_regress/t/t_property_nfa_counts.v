@@ -156,12 +156,16 @@ module t (
       `checkd(imp_fail, 1);
       `checkd(chain_pass, 2);
       `checkd(chain_fail, 11);
-      `checkd(range_pass, 1);
+      // The starts at cycles 0 and 1 both resolve at cycle 2, through the
+      // delay-2 and delay-1 endpoints respectively.  They are two assertion
+      // attempts even though their endpoints share one time slot.
+      `checkd(range_pass, 2);
       `checkd(range_fail, 10);
-      `checkd(range_cover, 1);
-      `checkd(large_pass, 1);
+      `checkd(range_cover, 2);
+      // The two adjacent large-range starts likewise remain independent.
+      `checkd(large_pass, 2);
       `checkd(large_fail, 10);
-      `checkd(large_cover, 1);
+      `checkd(large_cover, 2);
       `checkd(large_imp_at_b, 2);
       `checkd(neg_fail_at_b, 1);
       `checkd(neg_large_fail_at_b, 1);

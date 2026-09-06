@@ -11,6 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.lint(expect_filename=test.golden_filename, verilator_flags2=['--assert'], fails=True)
+test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing'])
+test.execute()
 
 test.passes()

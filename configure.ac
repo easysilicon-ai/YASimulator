@@ -297,6 +297,40 @@ AC_LINK_IFELSE(
      [AC_LANG_PROGRAM([#include <new>], [[int* a=new int; delete a; ]])],
      [], [AC_MSG_ERROR([$CXX does not seem to successfully compile a simple C++ program])])
 
+# FST tracing uses LZ4 directly.  Keep its discovery separate from the compiler's own flags so
+# generated models do not depend on the environment that happened to run configure.  pkg-config
+# is preferred; Homebrew is a fallback for macOS installations outside the system search path.
+CFG_LZ4_CFLAGS=""
+CFG_LZ4_LIBS=""
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists liblz4; then
+  CFG_LZ4_CFLAGS=`pkg-config --cflags liblz4`
+  CFG_LZ4_LIBS=`pkg-config --libs liblz4`
+elif command -v brew >/dev/null 2>&1; then
+  CFG_LZ4_PREFIX=`brew --prefix lz4 2>/dev/null`
+  if test -n "$CFG_LZ4_PREFIX"; then
+    CFG_LZ4_CFLAGS="-I$CFG_LZ4_PREFIX/include"
+    CFG_LZ4_LIBS="-L$CFG_LZ4_PREFIX/lib -llz4"
+  fi
+fi
+ACO_SAVE_CPPFLAGS="$CPPFLAGS"
+ACO_SAVE_LIBS="$LIBS"
+CPPFLAGS="$CPPFLAGS $CFG_LZ4_CFLAGS"
+LIBS="$LIBS $CFG_LZ4_LIBS"
+if test -z "$CFG_LZ4_LIBS"; then LIBS="$LIBS -llz4"; fi
+AC_MSG_CHECKING([for usable LZ4 headers and library])
+AC_LINK_IFELSE(
+     [AC_LANG_PROGRAM([[#include <lz4.h>]], [[return LZ4_versionNumber() == 0;]])],
+     [AC_MSG_RESULT([yes])
+      if test -z "$CFG_LZ4_LIBS"; then CFG_LZ4_LIBS="-llz4"; fi],
+     [AC_MSG_RESULT([no])
+      AC_MSG_WARN([LZ4 was not found; generated FST tracing models will require user-supplied compiler and linker search paths])
+      CFG_LZ4_CFLAGS=""
+      CFG_LZ4_LIBS="-llz4"])
+CPPFLAGS="$ACO_SAVE_CPPFLAGS"
+LIBS="$ACO_SAVE_LIBS"
+AC_SUBST(CFG_LZ4_CFLAGS)
+AC_SUBST(CFG_LZ4_LIBS)
+
 AC_DEFUN([_MY_CXX_CHECK_FLAG],
    [# _MY_CXX_CHECK_FLAG(flag) -- Check if compiler supports specific options
     # Set $_my_result appropriately

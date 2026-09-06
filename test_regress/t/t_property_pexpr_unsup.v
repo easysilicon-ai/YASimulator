@@ -44,42 +44,6 @@ module t (
     a #=# b;
   endproperty
 
-  property p_nexttime;
-    nexttime a;
-  endproperty
-
-  property p_nexttime2;
-    nexttime [2] a;
-  endproperty
-
-  property p_snexttime;
-    s_nexttime a;
-  endproperty
-
-  property p_snexttime2;
-    s_nexttime [2] a;
-  endproperty
-
-  property p_nexttime_always;
-    nexttime always a;
-  endproperty
-
-  property p_nexttime_always2;
-    nexttime [2] always a;
-  endproperty
-
-  property p_nexttime_eventually2;
-    nexttime [2] always a;
-  endproperty
-
-  property p_nexttime_seventually;
-    nexttime s_eventually a;
-  endproperty
-
-  property p_nexttime_seventually2;
-    nexttime s_eventually [2:$] always a;
-  endproperty
-
   property p_accepton;
     accept_on (a) b;
   endproperty
@@ -96,17 +60,13 @@ module t (
     sync_reject_on (a) b;
   endproperty
 
-  property p_arg_propery(property inprop);
-    inprop;
-  endproperty
-  property p_arg_seqence(sequence inseq);
-    inseq;
-  endproperty
 `endif
 
-  assert property ((s_eventually a) implies (s_eventually a));
-
-  assert property ((s_eventually a) iff (s_eventually a));
+  // Keep this nested declaration form in the parser-coverage test. Runtime truth and EOS
+  // behavior for the same recursive outcome tree are covered by t_property_binary_liveness.v.
+  assert property (@(posedge clk)
+                   (s_eventually a) iff
+                   ((s_eventually b) iff (s_eventually c)));
 
   always @(posedge clk) begin
     if (cyc == 10) begin

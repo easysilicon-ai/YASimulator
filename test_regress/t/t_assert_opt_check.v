@@ -34,7 +34,8 @@ module t;
     cntB <= cntB + 1;
   end
 
-  // Should combine the 2 assertOn checks after hoisting
+  // The two assertOn checks hoist through the user conditions, but remain distinct because
+  // their assertion handles can be enabled independently.
   always @(posedge clk) begin
     if (rst) begin
       // Blank
@@ -45,7 +46,7 @@ module t;
     end
   end
 
-  // Should combine the 2 assertOn checks after hoisting
+  // These checks likewise retain their per-assertion runtime state after hoisting.
   always @(posedge clk) begin
     if (assertEnable) begin
       labelled_B : assert (cntA + 100 == cntB);
@@ -58,7 +59,7 @@ module t;
     end
   end
 
-  // Should combine the 2 nested assertOn checks after hoisting
+  // Nested assertion checks also retain independent runtime state.
   always @(posedge clk) begin
     if (assertEnable) begin
       // This is an 'assert' with another 'assert' in the fail branch

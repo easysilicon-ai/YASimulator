@@ -9,6 +9,7 @@ internalsDump:
 -V{t#,#}+    Vt_verilated_debug___024root___eval_debug_assertions
 -V{t#,#}+ Initial
 -V{t#,#}+    Vt_verilated_debug___024root___eval_static
+-V{t#,#}+    Vt_verilated_debug___024root___eval_initial_arm
 -V{t#,#}+    Vt_verilated_debug___024root___eval_initial
 -V{t#,#}+    Vt_verilated_debug___024root___eval_initial__TOP
   Data: w96: 000000aa 000000bb 000000cc 

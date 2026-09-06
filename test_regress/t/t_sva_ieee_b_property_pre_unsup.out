@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_sva_ieee_b_property_pre_unsup.v:20:31: Unsupported: followed-by (#-# / #=#) nested inside property operator (iff/implies/or) (IEEE 1800-2023 16.12.9)
+                                                             : ... note: In instance 't'
+   20 |         a |-> (((b ##[1:2] c) #-# d) or a));
+      |                               ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sva_ieee_b_property_pre_unsup.v:24:47: Unsupported: non-linear property if/case with pass action or cover
+                                                             : ... note: In instance 't'
+   24 |     a_property_if_nonlinear: assert property (@(posedge clk)
+      |                                               ^
+%Error-UNSUPPORTED: t/t_sva_ieee_b_property_pre_unsup.v:29:40: Unsupported: sequence endpoint expansion exceeds --assert-unroll-limit
+                                                             : ... note: In instance 't'
+   29 |     a_sequence_limit: assert property (@(posedge clk)
+      |                                        ^
+%Error: Exiting due to

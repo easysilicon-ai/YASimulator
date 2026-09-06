@@ -1,0 +1,4 @@
+*-* All Finished *-*
+- t/t_property_nexttime_binary.v:112: Verilog $finish
+EOS_STRONG_NEXTTIME_OR_FAIL
+EOS_WEAK_NEXTTIME_OR_PASS

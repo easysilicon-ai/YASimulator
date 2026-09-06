@@ -75,6 +75,8 @@ class DeadVisitor final : public VNVisitor {
     std::vector<AstTypedef*> m_typedefsp;
     std::queue<AstNodeFTask*> m_tasksp;  // All the tasks that could be removed if not called
     AssignMap m_assignMap;  // List of all simple assignments for each variable
+    std::unordered_map<const AstVar*, AstVar*>
+        m_fourstateValueps;  // Four-state complement variable -> value variable
     bool m_sideEffect = false;  // Side effects discovered in assign RHS
 
     // STATE - for current visit position (use VL_RESTORER)
@@ -291,6 +293,9 @@ class DeadVisitor final : public VNVisitor {
         if (mightElimVar(nodep->varp())) m_vscsp.push_back(nodep);
     }
     void visit(AstVar* nodep) override {
+        if (AstVar* const complementp = nodep->fourstateComplementp()) {
+            m_fourstateValueps.emplace(complementp, nodep);
+        }
         iterateChildren(nodep);
         checkAll(nodep);
         if (m_foreachHeaderp) nodep->user1Inc();
@@ -471,6 +476,18 @@ class DeadVisitor final : public VNVisitor {
         // Delete any unused varscopes
         for (AstVarScope* vscp : m_vscsp) {
             if (vscp->user1() == 0) {
+                AstVar* const varp = vscp->varp();
+                AstVar* pairp = varp->fourstateComplementp();
+                if (!pairp && varp->isFourstateComplement()) {
+                    const auto it = m_fourstateValueps.find(varp);
+                    UASSERT_OBJ(it != m_fourstateValueps.end(), varp,
+                                "Four-state complement has no value variable");
+                    pairp = it->second;
+                }
+                // A four-state variable is represented by a value/complement pair. Until both
+                // planes are unused, preserve both VarScopes so later passes never see a partial
+                // variable. If neither plane is used, both VarScopes are removed normally.
+                if (pairp && pairp->user1() != 0) continue;
                 UINFO(4, "  Dead " << vscp);
                 const std::pair<AssignMap::iterator, AssignMap::iterator> eqrange
                     = m_assignMap.equal_range(vscp);
@@ -489,8 +506,12 @@ class DeadVisitor final : public VNVisitor {
             retry = false;
             for (std::vector<AstVar*>::iterator it = m_varsp.begin(); it != m_varsp.end(); ++it) {
                 AstVar* const varp = *it;
-                if (!varp) continue;
+                if (!varp || varp->isFourstateComplement()) continue;
                 if (varp->user1() == 0) {
+                    if (AstVar* const varComplementp = varp->fourstateComplementp()) {
+                        if (varComplementp->user1() != 0) continue;
+                        deleting(varComplementp);
+                    }
                     UINFO(4, "  Dead " << varp);
                     if (varp->dtypep()) varp->dtypep()->user1Inc(-1);
                     deleting(varp);
@@ -575,6 +596,12 @@ public:
         if (AstVarScope* const vscp = nodep->dpiExportTriggerp()) {
             vscp->user1Inc();
             vscp->varp()->user1Inc();
+        }
+        for (const AstNetlist::AssertionVpiData& data : nodep->assertionVpiData()) {
+            // Assertion VPI metadata is emitted from the symbol-table constructor, so it has no
+            // ordinary AST VarRef to keep its state and retained user scope alive.
+            data.stateVarp->user1Inc();
+            data.scopep->user1Inc();
         }
 
         // If data type has a reference in another package, then keep defining package around

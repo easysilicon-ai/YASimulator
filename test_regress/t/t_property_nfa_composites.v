@@ -15,7 +15,8 @@ module t (
     input clk
 );
 
-  // Common-end sequence OR
+  // Common-end sequence OR. If neither alternative reaches its endpoint, the
+  // implication consequent has one definitive failure outcome.
   bit or_fail_start = 0, or_both_start = 0;
   int or_fail_pass = 0, or_fail_count = 0;
   int or_both_pass = 0, or_both_fail = 0;
@@ -123,7 +124,7 @@ module t (
     repeat (3) @(negedge clk);
 
     `checkd(or_fail_pass, 0);
-    `checkd(or_fail_count, 0);
+    `checkd(or_fail_count, 1);
     `checkd(or_both_pass, 1);
     `checkd(or_both_fail, 0);
     `checkd(cross_hits, 0);

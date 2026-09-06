@@ -37,6 +37,15 @@ endforeach()
 
 project("${TEST_NAME}")
 
+# GNU Make regression builds inherit these dependency paths through
+# verilated.mk. Honor the same outer-build environment in the CMake path.
+if(DEFINED ENV{USER_CPPFLAGS})
+    string(APPEND CMAKE_CXX_FLAGS " $ENV{USER_CPPFLAGS}")
+endif()
+if(DEFINED ENV{USER_LDFLAGS})
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " $ENV{USER_LDFLAGS}")
+endif()
+
 if(TEST_VERBOSE)
     add_definitions(-DTEST_VERBOSE=1)
 endif()

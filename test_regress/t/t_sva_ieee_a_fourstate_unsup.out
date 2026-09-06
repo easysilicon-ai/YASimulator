@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_sva_ieee_a_fourstate_unsup.v:26:18: Unsupported tristate construct: IF
+                                                          : ... note: In instance 't'
+   26 |     a_sva_006_z: assert (1'bz)
+      |                  ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

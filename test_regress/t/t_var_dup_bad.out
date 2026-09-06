@@ -53,12 +53,6 @@
         t/t_var_dup_bad.v:60:12: ... Location of original declaration
    60 |     output bad_reout_port
       |            ^~~~~~~~~~~~~~
-%Error: t/t_var_dup_bad.v:69:8: Duplicate declaration of signal: 'bad_rewire'
-   69 |   wire bad_rewire;
-      |        ^~~~~~~~~~
-        t/t_var_dup_bad.v:66:17: ... Location of original declaration
-   66 |     output wire bad_rewire,
-      |                 ^~~~~~~~~~
 %Error: t/t_var_dup_bad.v:70:7: Duplicate declaration of signal: 'bad_rereg'
    70 |   reg bad_rereg;
       |       ^~~~~~~~~

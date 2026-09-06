@@ -82,6 +82,7 @@ module t (
 
   int count_fail1 = 0;
   int count_fail2 = 0;
+  int count_fail2_ref = 0;
   int count_fail3 = 0;
   int count_fail4 = 0;
 
@@ -90,6 +91,10 @@ module t (
     else count_fail1 <= count_fail1 + 1;
   assert property (a |-> b throughout (c ##1 d))
     else count_fail2 <= count_fail2 + 1;
+  // Fixed-length expansion of throughout: b must hold at both sequence
+  // positions. Keep this separate shape as a failure-multiplicity oracle.
+  assert property (a |-> ((b && c) ##1 (b && d)))
+    else count_fail2_ref <= count_fail2_ref + 1;
   assert property (a |=> c ##1 d)
     else count_fail3 <= count_fail3 + 1;
   assert property (a |=> b throughout (c throughout (c ##1 d)))
@@ -122,6 +127,7 @@ module t (
       `checkh(crc, 64'hc77bb9b3784ea091);
       `checkd(count_fail1, 35);
       `checkd(count_fail2, 36);
+      `checkd(count_fail2_ref, 36);
       `checkd(count_fail3, 29);
       `checkd(count_fail4, 35);
       `checkd(u_wsn.fail,                  39);

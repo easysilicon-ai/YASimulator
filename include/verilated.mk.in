@@ -89,6 +89,7 @@ VK_CPPFLAGS_ALWAYS += \
   -I$(VERILATOR_ROOT)/include \
   -I$(VERILATOR_ROOT)/include/vltstd \
   -DVERILATOR=1 \
+  -DVM_ASSERT=$(VM_ASSERT) \
   -DVM_COVERAGE=$(VM_COVERAGE) \
   -DVM_SC=$(VM_SC) \
   -DVM_TIMING=$(VM_TIMING) \
@@ -211,7 +212,8 @@ VK_USER_OBJS = $(addsuffix .o, $(VM_USER_CLASSES))
 
 ifneq ($(VM_TRACE_FST),0)
 ifneq ($(VM_TRACE_FST),)
-    LDLIBS += -llz4 -lz
+    CPPFLAGS += @CFG_LZ4_CFLAGS@
+    LDLIBS += @CFG_LZ4_LIBS@ -lz
 endif
 endif
 

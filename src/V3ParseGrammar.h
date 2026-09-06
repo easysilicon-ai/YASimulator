@@ -46,9 +46,8 @@ public:
     bool m_pinAnsi = false;  // In ANSI parameter or port list
     bool m_tracingParse = true;  // Tracing disable for parser
     bool m_inImplements = false;  // Is inside class implements list
-    bool m_insideProperty = false;  // Is inside property declaration
+    bool m_insideProperty = false;  // Is inside property or sequence declaration
     bool m_specifyignWarned = false;  // Issued a SPECIFYIGN warning
-    bool m_typedPropertyPort = false;  // Typed property port occurred on port lists
     bool m_modportImpExpActive
         = false;  // Standalone ID is a tf_identifier instead of port_identifier
     bool m_modportImpExpLastIsExport

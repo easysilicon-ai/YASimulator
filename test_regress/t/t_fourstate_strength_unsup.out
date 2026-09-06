@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_fourstate_strength_unsup.v:11:35: Unsupported: Four-state multi-driver nets with unequal strengths
+                                                        : ... note: In instance 't'
+   11 |   assign (strong1, strong0) value = select ? 1'b1 : 1'bz;
+      |                                   ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

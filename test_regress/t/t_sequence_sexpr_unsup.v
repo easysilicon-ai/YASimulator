@@ -15,6 +15,9 @@ module t (
 
   localparam DELAY = 1;
 
+  default clocking @(posedge clk);
+  endclocking
+
   always @(posedge clk) begin
     cyc <= cyc + 1;
   end

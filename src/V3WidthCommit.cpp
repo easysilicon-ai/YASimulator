@@ -50,6 +50,7 @@ class WidthCommitVisitor final : public VNVisitor {
     const char* m_contNbap = nullptr;  // In continuous- or non-blocking assignment
     bool m_contReads = false;  // Check read continuous automatic variables
     bool m_dynsizedelem = false;  // Writing dynamically-sized array element, not the array itself
+    bool m_nonblocking = false;  // In a non-blocking assignment
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     bool m_taskRefWarn = true;  // Allow task reference warnings
     bool m_underSel = false;  // Under AstMemberSel or AstSel
@@ -155,10 +156,10 @@ private:
         if (!m_underSel && m_contNbap) {
             std::string varType;
             const AstNodeDType* const varDtp = varp->dtypep()->skipRefp();
-            if (varp->lifetime().isAutomatic() && !VN_IS(varDtp, IfaceRefDType)
-                && !(varp->isFuncLocal() && varp->isIO()))
+            if (varp->lifetime().isAutomatic() && !varp->isClassMember()
+                && !VN_IS(varDtp, IfaceRefDType) && !(varp->isFuncLocal() && varp->isIO()))
                 varType = "Automatic lifetime";
-            else if (varp->isClassMember() && !varp->lifetime().isStatic()
+            else if (!m_nonblocking && varp->isClassMember() && !varp->lifetime().isStatic()
                      && !VN_IS(varDtp, IfaceRefDType))
                 varType = "Class non-static";
             else if (varDtp->isDynamicallySized() && m_dynsizedelem)
@@ -282,9 +283,11 @@ private:
     void visit(AstCastWrap* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);
-        UINFO(6, " Replace " << nodep << " w/ " << nodep->lhsp());
-        nodep->replaceWith(nodep->lhsp()->unlinkFrBack());
-        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        if (!v3Global.opt.fourstate()) {
+            UINFO(6, " Replace " << nodep << " w/ " << nodep->lhsp());
+            nodep->replaceWith(nodep->lhsp()->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        }
     }
     void visit(AstConstraint* nodep) override {
         iterateChildren(nodep);
@@ -438,8 +441,10 @@ private:
         {
             VL_RESTORER(m_contNbap);
             VL_RESTORER(m_contReads);
+            VL_RESTORER(m_nonblocking);
             m_contNbap = "nonblocking";
             m_contReads = false;
+            m_nonblocking = true;
             iterateAndNextNull(nodep->lhsp());
         }
         editDType(nodep);
@@ -459,6 +464,13 @@ private:
     void visit(AstNodeFTaskRef* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);
+        if (const AstMethodCall* const methodp = VN_CAST(nodep, MethodCall)) {
+            const AstFuncRef* const funcrefp = VN_CAST(methodp->fromp(), FuncRef);
+            if (funcrefp && VN_IS(funcrefp->taskp(), Sequence)
+                && (methodp->name() == "triggered" || methodp->name() == "matched")) {
+                return;
+            }
+        }
         classEncapCheck(nodep, nodep->taskp(), VN_CAST(nodep->classOrPackagep(), Class));
         if (nodep->taskp() && nodep->taskp()->verilogTask() && m_ftaskp
             && m_ftaskp->verilogFunction() && m_taskRefWarn) {
@@ -560,4 +572,21 @@ void V3WidthCommit::widthCommit(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { WidthCommitVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("widthcommit", 0, dumpTreeEitherLevel() >= 6);
+}
+
+void V3WidthCommit::widthCommitClean(AstNetlist* nodep) {
+    if (!v3Global.opt.fourstate()) return;  // Early return since everything has been done earlier
+    UINFO(2, __FUNCTION__ << ":");
+    {
+        std::vector<AstCastWrap*> castWrapsToDelete;
+        v3Global.rootp()->foreach([&castWrapsToDelete](AstCastWrap* nodep) {
+            UINFO(6, " Replace " << nodep << " w/ " << nodep->lhsp());
+            castWrapsToDelete.push_back(nodep);
+        });
+        for (AstCastWrap* const nodep : castWrapsToDelete) {
+            nodep->replaceWith(nodep->lhsp()->unlinkFrBack());
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        }
+    }
+    V3Global::dumpCheckGlobalTree("widthcommit_clean", 0, dumpTreeEitherLevel() >= 6);
 }

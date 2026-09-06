@@ -1,0 +1,15 @@
+%Warning: vpi_register_assertion_cb: Assertion backend cannot preserve exact attempt identity for 'cbAssertionStart'
+%Warning: vpi_register_assertion_cb: Assertion callback requires an assertion handle
+%Warning: vpi_register_assertion_cb: Callback function pointer is null
+%Warning: vpi_register_assertion_cb: Unsupported assertion callback type 'cbAssertionSysInitialized'
+%Warning: vpi_control: Assertion control requires an assertion handle
+%Warning: vpi_control: Assertion control requires an assertion handle
+%Warning: vpi_control: Assertion coverage reset requires an assertion coverage handle
+%Warning: vpi_control: Assertion step control requires an assertion handle
+%Warning: vpi_control: Assertion kill requires a vpiSimTime attempt start time
+%Warning: vpi_control: Assertion step control requires a vpiSimTime attempt start time
+%Warning: vpi_control: Unsupported assertion step mode '0'
+%Warning: vpi_control: Assertion backend cannot preserve exact step identity
+%Warning: vpi_control: Assertion backend cannot select an exact attempt for kill
+%Warning: vpi_control: Assertion step mode cannot be modified after the attempt starts
+*-* All Finished *-*

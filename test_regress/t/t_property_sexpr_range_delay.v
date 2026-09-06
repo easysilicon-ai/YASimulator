@@ -33,6 +33,7 @@ module t (
   int count_fail3 = 0;
   int count_fail4 = 0;
   int count_fail5 = 0;
+  bit check_pending = 0;
 
   always_ff @(posedge clk) begin
 `ifdef TEST_VERBOSE
@@ -52,9 +53,17 @@ module t (
     else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
       `checkh(sum, 64'h38c614665c6b71ad);
-      `checkd(count_fail1, 24);
+      check_pending <= 1'b1;
+    end
+  end
+
+  // Concurrent assertion action blocks execute in Reactive, after this clock's Active region.
+  // Check on the following negedge so the final sampled outcome is included.
+  always @(negedge clk) begin
+    if (check_pending) begin
+      `checkd(count_fail1, 25);
       `checkd(count_fail2, 50);
-      `checkd(count_fail3, 24);
+      `checkd(count_fail3, 25);
       `checkd(count_fail4, 1);
       `checkd(count_fail5, 1);
       $write("*-* All Finished *-*\n");

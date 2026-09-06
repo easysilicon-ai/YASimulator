@@ -4,14 +4,17 @@
 // SPDX-FileCopyrightText: 2019 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
-// Illegal with ANSI Verilog 2001 style ports
+// A matching net redeclaration of an ANSI net port is legal.  The variable and
+// duplicate internal declarations below are not.
 module t (
-    output bad_o_w,
-    output bad_o_r
+    output good_o_w,
+    output bad_o_r,
+    output logic bad_o_logic
 );
 
-  wire bad_o_w;
+  wire good_o_w;
   reg bad_o_r;
+  wire bad_o_logic;
 
   wire bad_w_r;
   reg bad_w_r;

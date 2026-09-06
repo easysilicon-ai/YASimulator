@@ -541,6 +541,8 @@ public:
         of.putSet("VM_C11", "1");
         of.puts("# Timing enabled?  0/1\n");
         of.putSet("VM_TIMING", v3Global.usesTiming() ? "1" : "0");
+        of.puts("# Assertion state runtime needed?  0/1\n");
+        of.putSet("VM_ASSERT", v3Global.usesAssertionState() ? "1" : "0");
         of.puts("# Coverage output mode?  0/1 (from --coverage)\n");
         of.putSet("VM_COVERAGE", v3Global.opt.coverage() ? "1" : "0");
         of.puts("# Parallel builds?  0/1 (from --output-split)\n");
