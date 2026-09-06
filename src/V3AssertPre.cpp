@@ -2303,6 +2303,45 @@ private:
                && count >= 1;
     }
 
+    // A sequence disjunction used as a property has one existential outcome. Count every
+    // finite realization across all branches so the process scheduler can preserve branch
+    // payload and range endpoints without admitting unbounded or multiclocked operands.
+    static bool finiteSequenceDisjunctionExpansionCount(const AstNodeExpr* const sequencep,
+                                                        size_t limit, size_t& count) {
+        if (const AstSOr* const orp = VN_CAST(sequencep, SOr)) {
+            size_t leftCount = 0;
+            size_t rightCount = 0;
+            if (!finiteSequenceDisjunctionExpansionCount(orp->lhsp(), limit, leftCount)
+                || !finiteSequenceDisjunctionExpansionCount(orp->rhsp(), limit, rightCount)
+                || leftCount > limit || rightCount > limit - leftCount) {
+                return false;
+            }
+            count = leftCount + rightCount;
+            return true;
+        }
+        return finiteRangeExpansionCount(sequencep, limit, count);
+    }
+
+    static bool isFiniteSequenceDisjunctionOutcomeOperand(const AstNodeExpr* const sequencep) {
+        const AstNodeExpr* disjunctionp = sequencep;
+        if (const AstImplication* const implp = VN_CAST(sequencep, Implication)) {
+            const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
+            const AstNodeExpr* const antecedentp
+                = holderp ? holderp->resultp() : implp->lhsp();
+            if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
+                || antecedentp->exists([](const AstExprStmt*) { return true; })
+                || antecedentp->exists([](const AstSClocked*) { return true; })) {
+                return false;
+            }
+            disjunctionp = implp->rhsp();
+        }
+        if (!VN_IS(disjunctionp, SOr)) return false;
+        size_t count = 0;
+        return finiteSequenceDisjunctionExpansionCount(
+                   disjunctionp, std::numeric_limits<size_t>::max(), count)
+               && count >= 2;
+    }
+
     static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
         const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
         return isFiniteExpandedSequenceOutcomeOperand(sequencep);
@@ -2564,6 +2603,38 @@ private:
             disjunctionp = new AstSOr{disjunctionp->fileline(), disjunctionp, paths[index]};
         }
         return lowerLinearPropertyDisjunction(disjunctionp, attemptLocals);
+    }
+
+    AstNode* lowerMaterializedSequenceDisjunction(
+        AstNodeExpr* sequencep, const std::vector<AstVar*>& attemptLocals,
+        AstSenItem* currentClockp) {
+        AstImplication* const implicationp = VN_CAST(sequencep, Implication);
+        AstNodeExpr* const branchesp
+            = implicationp ? implicationp->rhsp()->unlinkFrBack() : sequencep;
+        std::vector<AstNodeExpr*> paths;
+        const auto expandBranches = [&](const auto& self, AstNodeExpr* branchp) -> void {
+            if (AstSOr* const orp = VN_CAST(branchp, SOr)) {
+                AstNodeExpr* const leftp = orp->lhsp()->unlinkFrBack();
+                AstNodeExpr* const rightp = orp->rhsp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(orp), orp);
+                self(self, leftp);
+                self(self, rightp);
+                return;
+            }
+            expandFiniteRangePaths(branchp, paths);
+            VL_DO_DANGLING(pushDeletep(branchp), branchp);
+        };
+        expandBranches(expandBranches, branchesp);
+        UASSERT_OBJ(paths.size() >= 2, paths.front(),
+                    "Materialized sequence disjunction has fewer than two paths");
+        AstNodeExpr* disjunctionp = paths.front();
+        for (size_t index = 1; index < paths.size(); ++index) {
+            disjunctionp = new AstSOr{disjunctionp->fileline(), disjunctionp, paths[index]};
+        }
+        if (implicationp) implicationp->rhsp(disjunctionp);
+        return lowerLinearPropertyDisjunction(
+            implicationp ? static_cast<AstNodeExpr*>(implicationp) : disjunctionp, attemptLocals,
+            nullptr, currentClockp);
     }
 
     AstNode* lowerFiniteMultiCycleRepetitionProperty(AstNodeExpr* propertyp,
@@ -4370,6 +4441,10 @@ private:
                               || operandp->exists([](const AstImplication*) { return true; })
                               || isLivenessPropertyOperand(operandp);
         if (!temporal) return false;
+        if (isFiniteSequenceDisjunctionOutcomeOperand(operandp)
+            || isLinearPropertyDisjunction(operandp)) {
+            return true;
+        }
         if (isSingleOutcomeLinearImplication(operandp)) return true;
         if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) return true;
         // A weak outer always can publish one EOS result only when every still-pending operand
@@ -4722,6 +4797,23 @@ private:
         AstNodeExpr* const operandTemplatep = alwaysp->propp()->unlinkFrBack();
         VL_DO_DANGLING(pushDeletep(alwaysp), alwaysp);
 
+        if (isFiniteSequenceDisjunctionOutcomeOperand(operandTemplatep)) {
+            const AstImplication* const implicationp = VN_CAST(operandTemplatep, Implication);
+            const AstNodeExpr* const disjunctionp
+                = implicationp ? implicationp->rhsp() : operandTemplatep;
+            size_t pathCount = 0;
+            if (!finiteSequenceDisjunctionExpansionCount(
+                    disjunctionp,
+                    static_cast<size_t>(v3Global.opt.assertUnrollLimit()), pathCount)) {
+                operandTemplatep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: bounded always sequence 'or' endpoint expansion exceeds "
+                    "--assert-unroll-limit");
+                VL_DO_DANGLING(pushDeletep(operandTemplatep), operandTemplatep);
+                return new AstPExprClause{flp, false};
+            }
+        }
+
         AstBegin* const resultp = new AstBegin{flp, "", nullptr, true};
         AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
         racep->immediateStart(true);
@@ -4764,6 +4856,12 @@ private:
                     bool ignoredEosPass = false;
                     loweredp
                         = lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp);
+                } else if (isFiniteSequenceDisjunctionOutcomeOperand(operandp)) {
+                    loweredp = lowerMaterializedSequenceDisjunction(
+                        operandp, attemptLocals, semanticClockp);
+                } else if (isLinearPropertyDisjunction(operandp)) {
+                    loweredp = lowerLinearPropertyDisjunction(
+                        operandp, attemptLocals, nullptr, semanticClockp);
                 } else if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) {
                     loweredp = lowerMaterializedSequenceProperty(operandp, attemptLocals);
                 } else if (VN_IS(operandp, Implication)) {

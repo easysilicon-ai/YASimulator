@@ -21,6 +21,8 @@ module t (
   int disabled_fail = 0;
   int initialized_pass = 0;
   int initialized_fail = 0;
+  int sequence_or_pass = 0;
+  int sequence_or_fail = 0;
   bit disable_now = 0;
 
   // Adjacent starts retain independent automatic captures while the bounded-always branches
@@ -80,6 +82,20 @@ module t (
   a_initialized: assert property (p_initialized) initialized_pass++;
   else initialized_fail++;
 
+  // A single-cycle antecedent can feed a bounded always whose children are finite sequence-or
+  // searches. Offset 0 takes the left branch and offset 1 takes the right branch; both retain
+  // their own endpoint capture while sharing the antecedent's root-attempt capture.
+  property p_sequence_or_consequent;
+    int saved;
+    int endpoint;
+    @(posedge clk) ((cyc == 16), saved = cyc) |->
+        s_always [0:1]
+            (((cyc == saved, endpoint = cyc) ##1 cyc == endpoint + 1) or
+             ((cyc == saved + 1, endpoint = cyc) ##2 cyc == endpoint + 2));
+  endproperty
+  a_sequence_or: assert property (p_sequence_or_consequent) sequence_or_pass++;
+  else sequence_or_fail++;
+
   // End the simulation before the first requested window tick.  Only the matched antecedent is
   // pending: strong bounded always fails, while weak bounded always succeeds.
   property p_nested_strong_eos;
@@ -100,6 +116,19 @@ module t (
     $display("NESTED_WEAK_EOS_PASS");
   else $display("NESTED_WEAK_EOS_FAIL_BAD");
 
+  // Multiple pending disjunction branches and window offsets still belong to one strong root
+  // attempt at end of simulation, so exactly one user failure action is delivered.
+  property p_nested_or_strong_eos;
+    int saved;
+    @(posedge clk) ((cyc == 20), saved = cyc) |->
+        s_always [0:1]
+            (((cyc >= saved) ##2 cyc >= saved + 2) or
+             ((cyc >= saved) ##3 cyc >= saved + 3));
+  endproperty
+  assert property (p_nested_or_strong_eos)
+    $display("NESTED_OR_STRONG_EOS_PASS_BAD");
+  else $display("NESTED_OR_STRONG_EOS_FAIL");
+
   initial $assertvacuousoff;
 
   always @(posedge clk) cyc <= cyc + 1;
@@ -112,11 +141,12 @@ module t (
           || external_pass != 1 || external_fail != 0 || ordinary_pass != 0
           || ordinary_fail != 1 || nonoverlap_pass != 1 || nonoverlap_fail != 0
           || disabled_pass != 0 || disabled_fail != 0 || initialized_pass != 1
-          || initialized_fail != 0) begin
-        $write("%%Error: overlap=%0d/%0d external=%0d/%0d/%0d ordinary=%0d/%0d nonoverlap=%0d/%0d disabled=%0d/%0d initialized=%0d/%0d\n",
+          || initialized_fail != 0 || sequence_or_pass != 1 || sequence_or_fail != 0) begin
+        $write("%%Error: overlap=%0d/%0d external=%0d/%0d/%0d ordinary=%0d/%0d nonoverlap=%0d/%0d disabled=%0d/%0d initialized=%0d/%0d sequence_or=%0d/%0d\n",
                overlap_pass, overlap_fail, external_saved, external_pass, external_fail,
                ordinary_pass, ordinary_fail, nonoverlap_pass, nonoverlap_fail, disabled_pass,
-               disabled_fail, initialized_pass, initialized_fail);
+               disabled_fail, initialized_pass, initialized_fail, sequence_or_pass,
+               sequence_or_fail);
         $stop;
       end
     end

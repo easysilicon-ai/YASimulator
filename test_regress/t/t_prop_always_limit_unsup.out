@@ -2,4 +2,7 @@
    11 |   assert property (@(posedge clk) always [0:1024] (a |-> ##1 b));
       |                                   ^~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:14:31: Unsupported: bounded always sequence 'or' endpoint expansion exceeds --assert-unroll-limit
+   14 |       always [0:1] ((a ##1 b) or (a ##[1:1025] b)));
+      |                               ^~
 %Error: Exiting due to
