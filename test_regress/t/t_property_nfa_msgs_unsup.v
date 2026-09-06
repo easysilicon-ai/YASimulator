@@ -76,12 +76,12 @@ module t (
   endproperty
   assert property (p_cumulative_delay_limit);
 
-  // A sequence-or antecedent below an independently disabled nested property needs the general
-  // nonlinear endpoint producer. Keep the remaining nested-property diagnostic reachable
-  // without rejecting the separately supported finite and unbounded direct ranged forms.
-  property p_disabled_sequence_or_antecedent;
-    disable iff (a) ((b ##1 c) or (d ##2 e)) |-> a;
+  // An unbounded within branch below an independently disabled nested property needs the
+  // general nonlinear endpoint producer. Keep the remaining nested-property diagnostic
+  // reachable without rejecting supported direct unbounded sequence-or branches.
+  property p_disabled_unbounded_within_antecedent;
+    disable iff (a) (((b ##[1:$] c) within (d ##[1:$] e)) or (d ##2 e)) |-> a;
   endproperty
-  assert property (@(posedge clk) e |-> p_disabled_sequence_or_antecedent);
+  assert property (@(posedge clk) e |-> p_disabled_unbounded_within_antecedent);
 
 endmodule

@@ -345,9 +345,28 @@ private:
         return !nodep->isMultiCycleSva();
     }
 
+    static bool isUnboundedLinearRange(const AstNodeExpr* const nodep) {
+        if (!isMultiEndpointLinearAntecedent(nodep)) return false;
+        return VN_AS(VN_AS(nodep, SExpr)->delayp(), Delay)->isUnbounded();
+    }
+
+    // A sequence-or antecedent publishes every branch endpoint. Finite ranges and bounded
+    // repetitions first expand into fixed-linear paths, while a direct unbounded range remains
+    // an open endpoint producer. Both forms preserve branch-private attempt payload.
+    static bool isSupportedSequenceOrTree(const AstNodeExpr* const nodep) {
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return isSupportedSequenceOrTree(orp->lhsp())
+                   && isSupportedSequenceOrTree(orp->rhsp());
+        }
+        size_t count = 0;
+        return finiteRangeExpansionCount(
+                   nodep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               || isUnboundedLinearRange(nodep);
+    }
+
     static bool isNestedPropertyImplicationTree(const AstNodeExpr* const nodep) {
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
-            const bool supportedAntecedent = isFixedLinearSequence(implp->lhsp())
+            const bool supportedAntecedent = isSupportedSequenceOrTree(implp->lhsp())
                                              || isMultiEndpointLinearAntecedent(implp->lhsp());
             return !implp->isFollowedBy() && supportedAntecedent
                    && isNestedPropertyImplicationTree(implp->rhsp());
@@ -364,9 +383,14 @@ private:
     static bool hasUnboundedRangedAntecedent(const AstNodeExpr* const nodep) {
         bool found = false;
         nodep->foreach([&](const AstImplication* const implp) {
-            if (found || !isMultiEndpointLinearAntecedent(implp->lhsp())) return;
-            const AstSExpr* const sexprp = VN_AS(implp->lhsp(), SExpr);
-            found = VN_AS(sexprp->delayp(), Delay)->isUnbounded();
+            if (found) return;
+            if (isUnboundedLinearRange(implp->lhsp())) {
+                found = true;
+                return;
+            }
+            implp->lhsp()->foreach([&](const AstNodeExpr* const antecedentp) {
+                if (!found) found = isUnboundedLinearRange(antecedentp);
+            });
         });
         return found;
     }
@@ -5251,7 +5275,8 @@ private:
 
     static bool isProcessDynamicLinearImplicationSpec(const AstPropSpec* specp) {
         const AstNodeExpr* const exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
-        return VN_IS(exprp, Implication) && isLinearImplicationTree(exprp);
+        return VN_IS(exprp, Implication)
+               && (isLinearImplicationTree(exprp) || isNestedPropertyImplicationTree(exprp));
     }
 
     static bool isProcessFixedConjunctionSpec(const AstPropSpec* specp) {
@@ -7382,7 +7407,25 @@ private:
                     self(self, leftp);
                     self(self, rightp);
                 } else {
-                    branches.push_back(branchp);
+                    if (isFixedLinearSequence(branchp)) {
+                        branches.push_back(branchp);
+                    } else if (isUnboundedLinearRange(branchp)) {
+                        branches.push_back(branchp);
+                    } else {
+                        // Materialize every finite endpoint realization before creating the
+                        // sequence-or branch frames. This gives each ranged endpoint its own
+                        // payload copy and consequence, exactly like a source-level OR leaf.
+                        size_t count = 0;
+                        UASSERT_OBJ(
+                            finiteRangeExpansionCount(
+                                branchp,
+                                static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count),
+                            branchp, "Sequence-or branch is not finitely expandable");
+                        std::vector<AstNodeExpr*> paths;
+                        expandFiniteRangePaths(branchp, paths);
+                        VL_DO_DANGLING(pushDeletep(branchp), branchp);
+                        branches.insert(branches.end(), paths.begin(), paths.end());
+                    }
                 }
             };
             collectBranches(collectBranches, orp);
@@ -7410,7 +7453,8 @@ private:
                                       last ? onMatchp : onMatchp->cloneTree(true),
                                       fixedLinearEndpointClock(branchp, currentClockp));
                 branchForkp->addForksp(
-                    newLinearOrBranch(flp, branchp, continuationp, matchedp, attemptLocals));
+                    newLinearOrBranch(flp, branchp, continuationp, matchedp, attemptLocals,
+                                      currentClockp));
             }
             bodyp->addStmtsp(branchForkp);
             if (AstNode* const rejectp = newLinearReject(flp, antReject)) {
@@ -7477,7 +7521,8 @@ private:
 
     AstBegin* newLinearOrBranch(FileLine* flp, AstNodeExpr* branchp, AstNode* continuationp,
                                 AstVar* branchMatchedp,
-                                const std::vector<AstVar*>& attemptLocals) {
+                                const std::vector<AstVar*>& attemptLocals,
+                                AstSenItem* currentClockp = nullptr) {
         AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
         std::unordered_map<const AstVar*, AstVar*> localMap;
         for (AstVar* const localp : attemptLocals) {
@@ -7497,15 +7542,24 @@ private:
         rebindAttemptLocals(branchp, localMap);
         rebindAttemptLocals(continuationp, localMap);
 
+        std::vector<AstVar*> branchLocals;
+        branchLocals.reserve(attemptLocals.size());
+        for (AstVar* const localp : attemptLocals) branchLocals.push_back(localMap.at(localp));
+
         AstBegin* const matchedp = new AstBegin{flp, "", nullptr, true};
         matchedp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, branchMatchedp, VAccess::WRITE},
                                           new AstConst{flp, AstConst::BitTrue{}}});
         // The outer fork already gives each sequence-or branch an independent process and
-        // automatic payload frame. A fixed-linear branch has one endpoint, so its consequence
-        // can continue inline. An additional join_none child would create a needless lifetime
-        // boundary when the last producer branch and its consequence handoff coincide.
+        // automatic payload frame. A fixed-linear branch continues at its one endpoint; an
+        // unbounded range clones the same continuation for every endpoint it publishes.
         matchedp->addStmtsp(continuationp);
-        bodyp->addStmtsp(lowerFixedLinearSequence(branchp, matchedp, LinearRejectKind::NONE));
+        if (isUnboundedLinearRange(branchp)) {
+            bodyp->addStmtsp(lowerRangedAntecedentSequence(
+                branchp, matchedp, LinearRejectKind::NONE, currentClockp, branchLocals));
+        } else {
+            bodyp->addStmtsp(
+                lowerFixedLinearSequence(branchp, matchedp, LinearRejectKind::NONE));
+        }
         return bodyp;
     }
 
@@ -10900,6 +10954,7 @@ private:
                    && !isProcessLinearPropertyConjunctionSpec(nodep)
                    && !isProcessLinearPropertyDisjunctionSpec(nodep)
                    && !isFinitePropertyControlTree(VN_AS(nodep->propp(), NodeExpr))
+                   && !nestedDisabledPropertyConsequent(nodep)
                    && !isProcessMultiEndpointSpec(nodep) && !isProcessConsAntecedentSpec(nodep)
                    && !isProcessGotoAntecedentSpec(nodep) && !isProcessNonConsAntecedentSpec(nodep)
                    && !isProcessDirectNonConsRangeSpec(nodep)
