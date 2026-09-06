@@ -76,12 +76,12 @@ module t (
   endproperty
   assert property (p_cumulative_delay_limit);
 
-  // A ranged antecedent can start multiple child consequences. The nested disabled-property
-  // path intentionally accepts only one fixed antecedent endpoint until it owns that
-  // multiplicity explicitly.
-  property p_disabled_ranged_implication;
-    disable iff (a) (b ##[1:2] c) |-> d;
+  // A disabled nested property with an unbounded ranged antecedent can spawn an open-ended
+  // stream of child consequences. The finite activation counter cannot yet close that stream
+  // at EOS, so retain the general nested-property diagnostic for this distinct boundary.
+  property p_disabled_unbounded_antecedent;
+    disable iff (a) (b ##[1:$] c) |-> d;
   endproperty
-  assert property (@(posedge clk) e |-> p_disabled_ranged_implication);
+  assert property (@(posedge clk) e |-> p_disabled_unbounded_antecedent);
 
 endmodule
