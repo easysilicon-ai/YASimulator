@@ -8,8 +8,7 @@ module t (input clk);
   logic a;
   logic b;
 
-  // Non-linear and excessively large temporal operands retain clean diagnostics.
-  assert property (@(posedge clk) always [0:3] (a until b));
+  // A nonlinear implication operand remains outside the process lowering subset.
   assert property (@(posedge clk) always [0:3] ((a ##[1:2] b) |-> b));
 
 endmodule

@@ -89,7 +89,7 @@ semantics.
 | Complex `and`, `or`, `intersect`, `within`, `first_match` | In progress | Direct finite/unbounded `first_match`, implication-consequent `first_match`, implication-antecedent `first_match`, finite fixed-linear sequence-`or`, and finite parallel sequence-`and`/`intersect`/`within` execute ordered match items with per-attempt locals. `first_match` discards later endpoint times but retains every independently evaluated match tied at the earliest time; each retained endpoint carries its own payload into an overlapped or nonoverlapped fixed-linear consequent. Finite `and`, variable-length `within`, and common-window `intersect` share a process scheduler backed by independently evaluated operand threads and explicit endpoint tokens. Finite `and` and `intersect` may be recursively nested: `and` forms the Cartesian endpoint product and completes at the later endpoint, while `intersect` retains every equal-window pair. Finite `throughout` operands add the guard to every sampled tick of each expanded path, including endpoint checks inside parallel `intersect` plans. Multiple finite range sites per leaf retain duplicate same-tick paths. Successful branches execute ordered match items in branch-private local frames, including direct property/consequent first-success use and all-endpoint cover/antecedent use. Illegal cross-operand reads and blocked flow-out after both operands assign are diagnosed recursively per IEEE 1800-2023 16.10. Direct assertion/cover, implication consequents, implication/followed-by antecedents, cover-sequence all-endpoint publication, disjoint exhaustion, disable cancellation, and same-tick overlapping multiplicity have exact tests. An arbitrarily nested property conjunction of direct implications with single-cycle antecedents and fixed-linear consequents uses one per-attempt merged schedule. Fixed-linear property disjunctions work both as direct implication consequents and as bare top-level properties. Finite ranged paths publish candidate endpoints into the same schedule: the first success completes once and failure occurs only after all branches exhaust. Unbounded match-item parallel operands, unbounded outer `within`, nested `within`, multiclock operands, and general mixed unbounded composition remain clean Unsupported boundaries |
 | Complete repetition forms, including zero and ranged nonconsecutive cases | In progress | Exact empty-match concatenation, `[->m:$]`, `[=m:n]`, `[=m:$]`, exact/ranged/unbounded zero-count goto/nonconsecutive concatenations, bounded consecutive repetition of finite variable-endpoint payload paths, and finite/unbounded repetition of fixed-linear or finite variable-endpoint multi-cycle sequences have executable endpoint tests. A direct finite `[*m:n]` sequence property expands into branch-private endpoint paths but delivers one existential result; an independent sampled-history oracle checks 31 passes and 65 exhausted attempts even though nine starts have two matching endpoints. The unbounded multi-cycle tests distinguish direct/consequent first-success from all-endpoint antecedent/cover streams, preserve same-tick duplicates and queued payload snapshots, stop on operand rejection, and cancel suspended producers with `disable iff`. Bare cover sequences publish every endpoint for exact/ranged/unbounded goto and nonconsecutive repetition; direct finite/unbounded consecutive, goto, and nonconsecutive ranges publish independent `|->`/`|=>` outcomes and preserve match-item payload through fixed-linear consequents. General nonlinear repetition operands remain open |
 | Temporal `if`/`case` in pass, cover, and negated contexts | In progress | Linear and supported finite nonlinear selected branches use independent process-backed continuations with exact pass/fail/vacuous/cover outcomes. Explicit items, default, no-match vacuity, unequal completion times, same-tick attempt multiplicity, negation of pass/fail/vacuous outcomes, nested/delayed implication continuations, destination-clock selection, and use of a selected property-control result as the prefix of a later fixed-delay sequence suffix are executable. Unbounded and arbitrarily nested multiclock branch composition remains open |
-| `strong` / `weak` around general property expressions | In progress | `s_always`, `s_nexttime`, `eventually`, and process-backed `strong(sequence)` EOS actions are covered. EOS accounting groups every registered fork child under its root assertion attempt, so nested process branches do not duplicate actions; overlapping root attempts remain distinct and `$assertkill` removes killed attempts. A bounded `always[m:n]` or `s_always[m:n]` may contain a fixed-linear sequence or single-outcome implication, with one independent inner evaluation per window tick and exact aggregate pass/fail/vacuity. Unsupported nonlinear compositions remain open |
+| `strong` / `weak` around general property expressions | In progress | `s_always`, `s_nexttime`, `eventually`, and process-backed `strong(sequence)` EOS actions are covered. EOS accounting groups every registered fork child under its root assertion attempt, so nested process branches do not duplicate actions; overlapping root attempts remain distinct and `$assertkill` removes killed attempts. A bounded `always[m:n]` or `s_always[m:n]` may contain a fixed-linear sequence, a single-outcome implication, or a direct supported `until`/`eventually`/`nexttime` property operand. Every window tick starts an independent inner attempt, with exact aggregate pass/fail/vacuity, asynchronous cancellation, and weak/strong EOS outcomes. Unsupported nonlinear and multi-endpoint compositions remain open |
 | `expect` statement | In progress | A single linear, finite-ranged, finite-repetition, sequence-`or`/`and`, finite-window `within`, or common-window `intersect` attempt starts on the next property clock, blocks its caller, resumes after Observed, executes exactly one pass/fail action after endpoint success/exhaustion, and captures automatic task arguments independently. Linear cross-clock concatenation and nonoverlapped implication return from the destination Observed region. A destination-clock property `if`/`case` may select the supported finite nonlinear branches and returns only after their exact destination-clock endpoint. Unbounded nonlinear expressions and arbitrary nested clock handoffs remain open |
 | Checker-contained assertions | Done | Checker instances use the same NFA/PExpr paths as modules. Two independent checker instances pass executable tests with default clocking/default disable, property and named-sequence locals, ranged endpoints, overlapping payload attempts, and exact assert/cover actions. Remaining checker-declaration restrictions are outside SVA lowering |
 
@@ -102,8 +102,10 @@ multiplicity are executable. Direct `nexttime[n]`/`s_nexttime[n]` consequences n
 same root-attempt ownership, with a constant-size automatic counter rather than an AST expanded
 once per tick. Adjacent captures, zero and positive counts, `|->`/`|=>`, exact failure, cover,
 asynchronous cancellation, declaration initialization, and two simultaneous strong/weak EOS
-outcomes are executable. A temporal property/sequence operand inside the bounded window, and
-`nexttime` nested below a more general property-outcome composition, still require the general
+outcomes are executable. A direct supported `until`, `eventually`, or `nexttime` property may now
+also be the bounded-window operand; every offset owns an independent coroutine and the outer root
+publishes one aggregate ordinary or EOS outcome. General nonlinear/multi-endpoint window operands,
+and `nexttime` nested below a more general property-outcome composition, still require the general
 nested outcome/payload producer and remain explicit Unsupported boundaries.
 
 ## Stage 3: clocks, four-state behavior, and external APIs
@@ -174,16 +176,16 @@ This list is intentionally narrower than every legal IEEE composition.  It ranks
 the remaining gaps by expected use in RTL and verification environments; general
 nonlinear multi-clock composition and uncommon sequence-method contexts remain last.
 
-1. **Nested named-property reuse with local control:** a named property used as an
-   operand of another temporal property is supported when it has no local clock,
-   `disable iff`, strength, or local storage.  Reusing the common
-   `disable iff (reset)` property idiom inside an implication or property operator
-   still reaches a clean Unsupported boundary.  Add cancellation, ordinary
-   pass/fail, and overlapping-attempt tests before extending inlining.
-2. **Temporal operands of bounded `always`/`s_always`:** fixed forms are supported,
-   but general sequence/property operands such as nested `until`, implications,
-   and multi-endpoint ranges are not.  These are more common in formal-oriented
-   checkers than in UVM simulation and follow named-property reuse.
+1. **Nested named-property reuse with local control:** a named property with an
+   inner `disable iff` is supported as the direct consequence of a fixed-linear
+   `|->`/`|=>`, including formal substitution, asynchronous cancellation, ordinary
+   pass/fail/cover outcomes, and overlap. Local clocks, strength, local storage,
+   nested calls, and placement inside general property operators remain open.
+2. **Temporal operands of bounded `always`/`s_always`:** fixed-linear and
+   single-outcome implication forms are supported, as are direct supported
+   `until`, `eventually`, and `nexttime` operands with independent per-offset
+   attempts and aggregate ordinary/EOS outcomes. General nonlinear property trees
+   and multi-endpoint ranges remain open.
 3. **Nonlinear `first_match` with match items:** finite linear and several ranged
    forms work.  Match-item payload on an unbounded or arbitrarily nested operand is
    still unsupported.  This matters for dynamic-delay/repeat SVA idioms that capture
@@ -236,6 +238,18 @@ a stage complete:
 
 ## Current work log
 
+- 2026-09-06: Added process-owned bounded `always[m:n]`/`s_always[m:n]` operands
+  for direct supported `until`, `eventually`, and `nexttime` properties. Every
+  window offset launches an independent coroutine under one root attempt; the
+  first rejecting operand rejects the root, all successful operands publish one
+  aggregate pass/cover outcome, and an unfinished weak or strong outer window
+  publishes exactly one corresponding EOS result. The executable regression
+  distinguishes direct and implication-consequent paths, same-tick and staggered
+  operand completion, ordinary rejection, asynchronous `disable iff` cancellation,
+  and exact weak/strong EOS actions. The width and NFA ownership classifiers now
+  preserve these temporal nodes for AssertPre rather than embedding an `AstPExpr`
+  below `AstPropAlways`. General nonlinear/multi-endpoint window operands remain
+  the explicit Unsupported boundary.
 - 2026-09-05: Added a process-owned lowering for match-item/property-local payload
   flowing from a single-cycle implication antecedent into a direct
   `nexttime[n]`/`s_nexttime[n]` consequence. A 64-bit automatic wait counter keeps

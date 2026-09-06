@@ -4174,6 +4174,35 @@ private:
         return false;
     }
 
+    static bool livenessPropertyOperandEosPass(const AstNodeExpr* nodep) {
+        bool negated = false;
+        nodep = stripPropertyNots(nodep, negated);
+        bool pass = false;
+        if (const AstSEventually* const eventuallyp = VN_CAST(nodep, SEventually)) {
+            pass = !eventuallyp->isStrong();
+        } else if (const AstUntil* const untilp = VN_CAST(nodep, Until)) {
+            pass = !untilp->isStrong();
+        } else {
+            const AstPropNexttime* const nextp = VN_AS(nodep, PropNexttime);
+            pass = !nextp->isStrong();
+        }
+        return negated ? !pass : pass;
+    }
+
+    static bool isSupportedBoundedAlwaysTemporalOperand(const AstPropAlways* alwaysp) {
+        const AstNodeExpr* const operandp = alwaysp->propp();
+        const bool temporal = operandp->isMultiCycleSva()
+                              || operandp->exists([](const AstImplication*) { return true; })
+                              || isLivenessPropertyOperand(operandp);
+        if (!temporal) return false;
+        if (isSingleOutcomeLinearImplication(operandp)) return true;
+        // A weak outer always can publish one EOS result only when every still-pending operand
+        // also succeeds weakly.  A strong outer always rejects an incomplete window regardless
+        // of the operand's strength, so either liveness polarity is safe there.
+        return isLivenessPropertyOperand(operandp)
+               && (alwaysp->isStrong() || livenessPropertyOperandEosPass(operandp));
+    }
+
     static bool isLivenessPropertyTreeOperand(const AstNodeExpr* nodep, bool& hasLiveness) {
         bool negated = false;
         nodep = stripPropertyNots(nodep, negated);
@@ -4228,10 +4257,7 @@ private:
         if (!alwaysp || !VN_IS(alwaysp->loBoundp(), Const) || !VN_IS(alwaysp->hiBoundp(), Const)) {
             return false;
         }
-        const AstNodeExpr* const operandp = alwaysp->propp();
-        const bool temporal = operandp->isMultiCycleSva()
-                              || operandp->exists([](const AstImplication*) { return true; });
-        return temporal && isSingleOutcomeLinearImplication(operandp);
+        return isSupportedBoundedAlwaysTemporalOperand(alwaysp);
     }
 
     // A single-cycle implication antecedent may start a bounded always property.  Keep this
@@ -4249,7 +4275,10 @@ private:
         if (!alwaysp || !VN_IS(alwaysp->loBoundp(), Const) || !VN_IS(alwaysp->hiBoundp(), Const)) {
             return nullptr;
         }
-        return isImmediatePropertyOutcomeOperand(alwaysp->propp()) ? alwaysp : nullptr;
+        return (isImmediatePropertyOutcomeOperand(alwaysp->propp())
+                || isSupportedBoundedAlwaysTemporalOperand(alwaysp))
+                   ? alwaysp
+                   : nullptr;
     }
 
     static bool isProcessBoundedAlwaysConsequentSpec(const AstPropSpec* specp) {
@@ -4521,7 +4550,11 @@ private:
             {
                 VL_RESTORER(m_underCover);
                 m_underCover = false;
-                if (VN_IS(operandp, Implication)) {
+                if (isLivenessPropertyOperand(operandp)) {
+                    bool ignoredEosPass = false;
+                    loweredp
+                        = lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp);
+                } else if (VN_IS(operandp, Implication)) {
                     loweredp = lowerLinearImplicationTree(operandp, new AstPExprClause{flp},
                                                           semanticClockp);
                 } else {
@@ -4636,7 +4669,10 @@ private:
         FileLine* const flp = implp->fileline();
         AstNodeExpr* const antecedentp = implp->lhsp()->unlinkFrBack();
         AstPropAlways* const alwaysp = VN_AS(implp->rhsp()->unlinkFrBack(), PropAlways);
-        AstNode* continuationp = lowerBooleanBoundedAlways(alwaysp, semanticClockp);
+        AstNode* continuationp
+            = isImmediatePropertyOutcomeOperand(alwaysp->propp())
+                  ? lowerBooleanBoundedAlways(alwaysp, semanticClockp)
+                  : lowerBoundedAlways(alwaysp, semanticClockp);
         if (!implp->isOverlapped()) {
             UASSERT_OBJ(semanticClockp, implp, "Bounded always implication has no semantic clock");
             continuationp = makeMulticlockWait(flp, semanticClockp,
