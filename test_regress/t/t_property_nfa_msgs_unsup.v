@@ -76,12 +76,12 @@ module t (
   endproperty
   assert property (p_cumulative_delay_limit);
 
-  // A disabled nested property with an unbounded ranged antecedent can spawn an open-ended
-  // stream of child consequences. The finite activation counter cannot yet close that stream
-  // at EOS, so retain the general nested-property diagnostic for this distinct boundary.
-  property p_disabled_unbounded_antecedent;
-    disable iff (a) (b ##[1:$] c) |-> d;
+  // A sequence-or antecedent below an independently disabled nested property needs the general
+  // nonlinear endpoint producer. Keep the remaining nested-property diagnostic reachable
+  // without rejecting the separately supported finite and unbounded direct ranged forms.
+  property p_disabled_sequence_or_antecedent;
+    disable iff (a) ((b ##1 c) or (d ##2 e)) |-> a;
   endproperty
-  assert property (@(posedge clk) e |-> p_disabled_unbounded_antecedent);
+  assert property (@(posedge clk) e |-> p_disabled_sequence_or_antecedent);
 
 endmodule

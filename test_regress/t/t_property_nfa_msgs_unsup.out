@@ -31,6 +31,6 @@
       |     ^
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:85:41: Unsupported: property instance inside a multi-cycle property expression
                                                        : ... note: In instance 't'
-   85 |   assert property (@(posedge clk) e |-> p_disabled_unbounded_antecedent);
-      |                                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   85 |   assert property (@(posedge clk) e |-> p_disabled_sequence_or_antecedent);
+      |                                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %Error: Exiting due to
