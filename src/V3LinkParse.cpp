@@ -260,8 +260,10 @@ class LinkParseVisitor final : public VNVisitor {
             if (nodep->classMethod()) {
                 // Class methods are automatic by default
                 m_lifetime = VLifetime::AUTOMATIC_IMPLICIT;
-            } else if (nodep->dpiImport() || VN_IS(nodep, Property)) {
-                // DPI-imported functions and properties don't have lifetime specifiers
+            } else if (nodep->dpiImport() || VN_IS(nodep, Property) || VN_IS(nodep, Sequence)) {
+                // DPI-imported functions, properties, and sequences don't have lifetime
+                // specifiers. Property/sequence locals are instantiated per evaluation attempt
+                // by assertion lowering rather than using ordinary static task lifetime.
                 m_lifetime = VLifetime::NONE;
             }
             nodep->lifetime(m_lifetime);

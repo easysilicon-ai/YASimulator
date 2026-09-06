@@ -4,6 +4,15 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv, expv) do if ((gotv) !== (expv)) begin \
+  $write("%%Error: %s:%0d: got=%0d exp=%0d\n", \
+         `__FILE__, `__LINE__, (gotv), (expv)); \
+  `stop; \
+end while (0)
+// verilog_format: on
+
 module t;
   timeunit 1ns;
   timeprecision 1ps;
@@ -20,6 +29,28 @@ module t;
   int init_calls = 0;
   bit forward_trigger = 0;
   int forward_value = 0;
+  bit stateful_cancel = 1;
+  bit stateful_trigger = 0;
+  int stateful_value = 0;
+  int stateful_wrapper_init_calls = 0;
+  int stateful_mid_init_calls = 0;
+  int stateful_init_calls = 0;
+  int stateful_passes = 0;
+  int stateful_fails = 0;
+  bit sequence_cancel = 1;
+  bit sequence_trigger = 0;
+  int sequence_value = 0;
+  int sequence_wrapper_init_calls = 0;
+  int sequence_init_calls = 0;
+  int sequence_passes = 0;
+  int sequence_fails = 0;
+  bit implication_cancel = 1;
+  bit implication_trigger = 0;
+  bit implication_vacuous = 0;
+  int implication_value = 0;
+  int implication_init_calls = 0;
+  int implication_passes = 0;
+  int implication_fails = 0;
   bit strength_trigger = 0;
   bit strength_done = 0;
 
@@ -50,6 +81,78 @@ module t;
 
   property p_forward(bit reset, local input int captured);
     disable iff (reset) p_leaf(captured);
+  endproperty
+
+  function automatic int capture_stateful_initializer();
+    stateful_init_calls++;
+    return stateful_value;
+  endfunction
+
+  function automatic int capture_stateful_wrapper_initializer();
+    stateful_wrapper_init_calls++;
+    return stateful_value;
+  endfunction
+
+  function automatic int capture_stateful_mid_initializer();
+    stateful_mid_init_calls++;
+    return stateful_value;
+  endfunction
+
+  property p_stateful_leaf(local input int captured);
+    int saved = capture_stateful_initializer();
+    int matched;
+    (1'b1, matched = captured) ##2
+        stateful_value == saved + 2 && matched == saved;
+  endproperty
+
+  property p_stateful_mid;
+    int forwarded = capture_stateful_mid_initializer();
+    p_stateful_leaf(forwarded);
+  endproperty
+
+  property p_stateful_wrapper(bit reset);
+    int forwarded = capture_stateful_wrapper_initializer();
+    disable iff (reset) p_stateful_mid;
+  endproperty
+
+  function automatic int capture_sequence_initializer();
+    sequence_init_calls++;
+    return sequence_value;
+  endfunction
+
+  function automatic int capture_sequence_wrapper_initializer();
+    sequence_wrapper_init_calls++;
+    return sequence_value;
+  endfunction
+
+  sequence s_stateful(local input int captured);
+    int saved = capture_sequence_initializer();
+    int matched;
+    (1'b1, matched = captured) ##2
+        sequence_value == saved + 2 && matched == saved;
+  endsequence
+
+  property p_sequence_wrapper(bit reset);
+    int forwarded = capture_sequence_wrapper_initializer();
+    disable iff (reset) s_stateful(forwarded);
+  endproperty
+
+  function automatic int capture_implication_initializer();
+    implication_init_calls++;
+    return implication_value + implication_vacuous;
+  endfunction
+
+  property p_implication_leaf(local input int captured);
+    int saved;
+    (1'b1, saved = captured) ##2 implication_value == saved + 2;
+  endproperty
+
+  property p_implication_wrapper(bit reset);
+    int initial_value = capture_implication_initializer();
+    int forwarded;
+    disable iff (reset)
+        (initial_value == implication_value, forwarded = initial_value) |->
+            p_implication_leaf(forwarded);
   endproperty
 
   property p_strong(bit reset);
@@ -89,6 +192,36 @@ module t;
                    forward_trigger |-> p_forward(cancel, forward_value))
     $display("FORWARD_PASS");
   else $display("FORWARD_BAD");
+
+  nested_stateful_assert:
+  assert property (@(posedge clk)
+                   stateful_trigger |-> p_stateful_wrapper(stateful_cancel)) begin
+    stateful_passes++;
+    $display("STATEFUL_PASS");
+  end else begin
+    stateful_fails++;
+    $display("STATEFUL_BAD");
+  end
+
+  nested_sequence_assert:
+  assert property (@(posedge clk)
+                   sequence_trigger |-> p_sequence_wrapper(sequence_cancel)) begin
+    sequence_passes++;
+    $display("SEQUENCE_PASS");
+  end else begin
+    sequence_fails++;
+    $display("SEQUENCE_BAD");
+  end
+
+  nested_implication_assert:
+  assert property (@(posedge clk)
+                   implication_trigger |-> p_implication_wrapper(implication_cancel)) begin
+    implication_passes++;
+    $display("IMPLICATION_PASS");
+  end else begin
+    implication_fails++;
+    $display("IMPLICATION_FAIL");
+  end
 
   nested_strong_assert:
   assert property (@(posedge clk) strength_trigger |-> p_strong(cancel))
@@ -181,6 +314,110 @@ module t;
     @(negedge clk);
     forward_value = 102;
 
+    // The disabled wrapper, middle wrapper, and stateful leaf each own automatic storage. Two
+    // adjacent starts preserve different values through all three call sites and execute every
+    // declaration initializer once per activation. A later active attempt is canceled between
+    // clocks; an attempt presented while already disabled must execute no initializer.
+    @(negedge clk);
+    stateful_cancel = 0;
+    stateful_trigger = 1;
+    stateful_value = 110;
+    @(negedge clk);
+    stateful_value = 120;
+    @(negedge clk);
+    stateful_trigger = 0;
+    stateful_value = 112;
+    @(negedge clk);
+    stateful_value = 122;
+    @(negedge clk);
+    stateful_trigger = 1;
+    stateful_value = 130;
+    @(negedge clk);
+    stateful_trigger = 0;
+    stateful_cancel = 1;
+    #0.2;
+    stateful_value = 132;
+    @(negedge clk);
+    stateful_trigger = 1;
+    stateful_value = 140;
+    @(negedge clk);
+    stateful_trigger = 0;
+    stateful_cancel = 0;
+
+    // A named sequence under the disabled wrapper uses the same activation-owned storage
+    // contract. The wrapper local, sequence local input, declaration initializer, and match item
+    // must all belong to one call and survive until its endpoint.
+    @(negedge clk);
+    sequence_cancel = 0;
+    sequence_trigger = 1;
+    sequence_value = 150;
+    @(negedge clk);
+    sequence_value = 160;
+    @(negedge clk);
+    sequence_trigger = 0;
+    sequence_value = 152;
+    @(negedge clk);
+    sequence_value = 162;
+    @(negedge clk);
+    sequence_trigger = 1;
+    sequence_value = 170;
+    @(negedge clk);
+    sequence_trigger = 0;
+    sequence_cancel = 1;
+    #0.2;
+    sequence_value = 172;
+    @(negedge clk);
+    sequence_trigger = 1;
+    sequence_value = 180;
+    @(negedge clk);
+    sequence_trigger = 0;
+    sequence_cancel = 0;
+
+    // A nested property's fixed implication starts its child at the matched antecedent endpoint.
+    // Adjacent activations retain separate initializer, match-item, and leaf-local values. Also
+    // check one ordinary rejection, one vacuous inner antecedent, one asynchronous cancellation,
+    // and one initially-disabled activation that must suppress its initializer.
+    @(negedge clk);
+    implication_cancel = 0;
+    implication_trigger = 1;
+    implication_value = 210;
+    @(negedge clk);
+    implication_value = 220;
+    @(negedge clk);
+    implication_trigger = 0;
+    implication_value = 212;
+    @(negedge clk);
+    implication_value = 222;
+    @(negedge clk);
+    implication_trigger = 1;
+    implication_value = 230;
+    @(negedge clk);
+    implication_trigger = 0;
+    implication_value = 231;
+    @(negedge clk);
+    implication_value = 231;
+    @(negedge clk);
+    implication_trigger = 1;
+    implication_vacuous = 1;
+    implication_value = 235;
+    @(negedge clk);
+    implication_trigger = 0;
+    implication_vacuous = 0;
+    @(negedge clk);
+    implication_trigger = 1;
+    implication_value = 240;
+    @(negedge clk);
+    implication_trigger = 0;
+    implication_cancel = 1;
+    #0.2;
+    implication_value = 242;
+    @(negedge clk);
+    implication_trigger = 1;
+    implication_value = 250;
+    @(negedge clk);
+    implication_trigger = 0;
+    implication_cancel = 0;
+
     // Leave one explicit strong and weak nested sequence pending at EOS.
     @(negedge clk);
     strength_trigger = 1;
@@ -189,6 +426,18 @@ module t;
 
     repeat (2) @(negedge clk);
     if (init_calls != 1) $fatal(1, "initializer count=%0d expected=1", init_calls);
+    `checkd(stateful_wrapper_init_calls, 3);
+    `checkd(stateful_mid_init_calls, 3);
+    `checkd(stateful_init_calls, 3);
+    `checkd(stateful_passes, 2);
+    `checkd(stateful_fails, 0);
+    `checkd(sequence_wrapper_init_calls, 3);
+    `checkd(sequence_init_calls, 3);
+    `checkd(sequence_passes, 2);
+    `checkd(sequence_fails, 0);
+    `checkd(implication_init_calls, 5);
+    `checkd(implication_passes, 2);
+    `checkd(implication_fails, 1);
     $display("*-* All Finished *-*");
     $finish;
   end
