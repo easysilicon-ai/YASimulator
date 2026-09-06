@@ -215,7 +215,7 @@ private:
         }
         return newp;
     }
-    AstNodeExpr* getSequenceBodyExprp(const AstSequence* const seqp) const {
+    static AstNodeExpr* getSequenceBodyExprp(const AstSequence* const seqp) {
         if (seqp->untypedBodyp()) return VN_AS(seqp->untypedBodyp(), NodeExpr);
         // The statements in AstSequence are optional AstVar declarations and their initializer
         // wrappers followed by the body expression.
@@ -254,28 +254,21 @@ private:
         return VN_CAST(propExprp, PropSpec);
     }
 
-    static bool propertyTreeHasSequenceRef(const AstProperty* const propp,
-                                           std::set<const AstProperty*>& visiting) {
-        if (!visiting.emplace(propp).second) return false;
-        const AstPropSpec* const specp = getPropertyExprp(propp);
-        bool found = false;
-        if (specp) {
-            specp->propp()->foreach([&](const AstFuncRef* const refp) {
-                if (found) return;
-                if (VN_IS(refp->taskp(), Sequence)) {
-                    found = true;
-                } else if (const AstProperty* const nestedp = VN_CAST(refp->taskp(), Property)) {
-                    found = propertyTreeHasSequenceRef(nestedp, visiting);
-                }
-            });
-        }
-        visiting.erase(propp);
-        return found;
+    static void clearDiscardedSequenceReferences(AstNode* const rootp,
+                                                  std::set<AstNodeFTask*>& visiting) {
+        rootp->foreach([&](AstFuncRef* const refp) {
+            AstNodeFTask* const taskp = refp->taskp();
+            if (!VN_IS(taskp, Property) && !VN_IS(taskp, Sequence)) return;
+            if (!visiting.emplace(taskp).second) return;
+            if (AstSequence* const seqp = VN_CAST(taskp, Sequence)) seqp->isReferenced(false);
+            clearDiscardedSequenceReferences(taskp->stmtsp(), visiting);
+            visiting.erase(taskp);
+        });
     }
 
-    static bool propertyTreeHasSequenceRef(const AstProperty* const propp) {
-        std::set<const AstProperty*> visiting;
-        return propertyTreeHasSequenceRef(propp, visiting);
+    static void clearDiscardedSequenceReferences(AstNode* const rootp) {
+        std::set<AstNodeFTask*> visiting;
+        clearDiscardedSequenceReferences(rootp, visiting);
     }
 
     static bool canLowerNestedDisabledProperty(const AstProperty* const propp) {
@@ -290,15 +283,14 @@ private:
         bool nestedSupported = true;
         specp->propp()->foreach([&](const AstFuncRef* const refp) {
             if (!nestedSupported) return;
-            if (VN_IS(refp->taskp(), Sequence)) {
-                nestedSupported = false;
+            if (const AstSequence* const seqp = VN_CAST(refp->taskp(), Sequence)) {
+                nestedSupported = canInstantiateNestedSequenceExpr(seqp);
             } else if (const AstProperty* const nestedp = VN_CAST(refp->taskp(), Property)) {
-                nestedSupported = canInlineNestedPropertyExpr(nestedp)
-                                  && !propertyTreeHasSequenceRef(nestedp);
+                nestedSupported = canInstantiateNestedPropertyExpr(nestedp);
             }
         });
         if (!nestedSupported) return false;
-        return isFixedLinearSequence(VN_AS(specp->propp(), NodeExpr));
+        return isNestedPropertyImplicationTree(VN_AS(specp->propp(), NodeExpr));
     }
 
     static const AstProperty*
@@ -341,6 +333,14 @@ private:
         }
         if (nodep->exists([](const AstExprStmt*) { return true; })) return false;
         return !nodep->isMultiCycleSva();
+    }
+
+    static bool isNestedPropertyImplicationTree(const AstNodeExpr* const nodep) {
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return !implp->isFollowedBy() && isFixedLinearSequence(implp->lhsp())
+                   && isNestedPropertyImplicationTree(implp->rhsp());
+        }
+        return isFixedLinearSequence(nodep);
     }
 
     // Return true only when lowerFixedLinearSequence can emit one exact Assertion VPI step
@@ -2628,9 +2628,8 @@ private:
         VL_DO_DANGLING(pushDeletep(specp), specp);
         VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
 
-        AstNode* const loweredBodyp = lowerFixedLinearSequence(
-            bodyExprp, onMatchp, m_underCover ? LinearRejectKind::NONE : LinearRejectKind::FAIL,
-            semanticClockp);
+        AstNode* const loweredBodyp
+            = lowerLinearImplicationTree(bodyExprp, onMatchp, semanticClockp);
 
         // The disable condition belongs to this nested property activation, not to the whole
         // outer property.  Suppress an endpoint that coincides with disable becoming true, and
@@ -7513,7 +7512,8 @@ private:
         return lowerFixedLinearSequence(prefixp, searchp, rejectKind, currentClockp);
     }
 
-    void substituteSequenceCall(AstFuncRef* funcrefp, AstSequence* seqp) {
+    void substituteSequenceCall(AstFuncRef* funcrefp, AstSequence* seqp,
+                                AstBegin* const framep = nullptr) {
         // IEEE 1800-2023 16.7 (sequence declarations), 16.8 (sequence instances)
         // Inline the sequence body at the call site, replacing the FuncRef
         AstNodeExpr* bodyExprp = getSequenceBodyExprp(seqp);
@@ -7535,7 +7535,11 @@ private:
                 copyOriginalName(capturedp, formalp);
                 capturedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
                 localFormalMap[formalp] = capturedp;
-                m_dynamicPropLocals.push_back(capturedp);
+                if (framep) {
+                    framep->addDeclsp(capturedp);
+                } else {
+                    m_dynamicPropLocals.push_back(capturedp);
+                }
                 callInitsp = AstNode::addNextNull(
                     callInitsp,
                     new AstAssign{funcrefp->fileline(),
@@ -7557,7 +7561,11 @@ private:
                     copyOriginalName(newVarp, varp);
                     newVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
                     localVarMap[varp] = newVarp;
-                    m_dynamicPropLocals.push_back(newVarp);
+                    if (framep) {
+                        framep->addDeclsp(newVarp);
+                    } else {
+                        m_dynamicPropLocals.push_back(newVarp);
+                    }
                 }
             }
         }
@@ -7616,7 +7624,7 @@ private:
                 initp = automaticp->stmtsp()->unlinkFrBackWithNext();
             }
             pushDeletep(initWrapperp);
-            if (explicitInitializer) {
+            if (explicitInitializer || framep) {
                 callInitsp = AstNode::addNextNull(callInitsp, initp);
             } else if (initp) {
                 m_dynamicPropInits.push_back(initp);
@@ -7654,14 +7662,14 @@ private:
         seqp->isReferenced(false);
     }
 
-    void substituteAllSequenceCalls(AstNode* rootp) {
+    void substituteAllSequenceCalls(AstNode* rootp, AstBegin* const framep = nullptr) {
         bool changed = true;
         while (changed) {
             changed = false;
             rootp->foreach([&](AstFuncRef* funcrefp) {
                 if (changed) return;
                 if (AstSequence* const seqp = VN_CAST(funcrefp->taskp(), Sequence)) {
-                    substituteSequenceCall(funcrefp, seqp);
+                    substituteSequenceCall(funcrefp, seqp, framep);
                     changed = true;
                 }
             });
@@ -7694,6 +7702,62 @@ private:
     static bool canInlineNestedPropertyExpr(const AstProperty* propp) {
         std::set<const AstProperty*> visiting;
         return canInlineNestedPropertyExpr(propp, visiting);
+    }
+
+    static bool canInstantiateNestedSequenceExpr(const AstSequence* const seqp,
+                                                 std::set<const AstSequence*>& visiting) {
+        if (!visiting.emplace(seqp).second) return false;
+        const AstNodeExpr* const bodyp = getSequenceBodyExprp(seqp);
+        bool supported = bodyp && isFixedLinearSequence(bodyp)
+                         && !bodyp->exists([](const AstSClocked*) { return true; });
+        if (supported) {
+            bodyp->foreach([&](const AstFuncRef* const refp) {
+                if (!supported) return;
+                if (const AstSequence* const nestedp = VN_CAST(refp->taskp(), Sequence)) {
+                    supported = canInstantiateNestedSequenceExpr(nestedp, visiting);
+                } else if (VN_IS(refp->taskp(), Property)) {
+                    supported = false;
+                }
+            });
+        }
+        visiting.erase(seqp);
+        return supported;
+    }
+
+    static bool canInstantiateNestedSequenceExpr(const AstSequence* const seqp) {
+        std::set<const AstSequence*> visiting;
+        return canInstantiateNestedSequenceExpr(seqp, visiting);
+    }
+
+    static bool canInstantiateNestedPropertyExpr(const AstProperty* const propp,
+                                                 std::set<const AstProperty*>& visiting) {
+        if (propp->recursive() || !visiting.emplace(propp).second) return false;
+        const AstPropSpec* const specp = getPropertyExprp(propp);
+        bool supported = specp && !specp->sensesp() && !specp->disablep()
+                         && specp->propStrength() == VPropStrength::DEFAULT
+                         && isFixedLinearSequence(VN_AS(specp->propp(), NodeExpr));
+        const AstFuncRef* const rootRefp = specp ? VN_CAST(specp->propp(), FuncRef) : nullptr;
+        if (supported) {
+            specp->propp()->foreach([&](const AstFuncRef* const refp) {
+                if (!supported) return;
+                if (const AstSequence* const seqp = VN_CAST(refp->taskp(), Sequence)) {
+                    supported = canInstantiateNestedSequenceExpr(seqp);
+                } else if (const AstProperty* const nestedp = VN_CAST(refp->taskp(), Property)) {
+                    // A direct wrapper call has one activation point and therefore one precise
+                    // place for local-input capture and declaration initialization. Property
+                    // calls below operators require the general property-outcome scheduler.
+                    supported = refp == rootRefp
+                                && canInstantiateNestedPropertyExpr(nestedp, visiting);
+                }
+            });
+        }
+        visiting.erase(propp);
+        return supported;
+    }
+
+    static bool canInstantiateNestedPropertyExpr(const AstProperty* const propp) {
+        std::set<const AstProperty*> visiting;
+        return canInstantiateNestedPropertyExpr(propp, visiting);
     }
 
     AstPropSpec* cloneNestedPropertySpec(AstFuncRef* const funcrefp,
@@ -7760,10 +7824,16 @@ private:
             });
         };
         substituteRefs(clonedp);
-        // Inline payload-free wrapper properties only after this call site's formal values have
-        // been substituted. This preserves forwarding of a captured local input through one or
-        // more named-property layers without mutating any declaration AST.
-        substituteAllNestedPropertyExprs(clonedp);
+        // Instantiate nested properties only after this call site's formal values have been
+        // substituted. A process-owned activation frame can then give every nested local and
+        // local input its own storage; the static expression path remains restricted to
+        // payload-free textual substitution.
+        if (framep) {
+            substituteAllNestedPropertyActivations(clonedp, framep);
+            substituteAllSequenceCalls(clonedp, framep);
+        } else {
+            substituteAllNestedPropertyExprs(clonedp);
+        }
         if (framep) {
             for (AstNode* stmtp = propp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
                 if (!VN_IS(stmtp, InitialStaticStmt) && !VN_IS(stmtp, InitialAutomaticStmt)) {
@@ -7791,6 +7861,45 @@ private:
             pushDeletep(tconnect.second->exprp()->unlinkFrBack());
         }
         return clonedp;
+    }
+
+    void substituteNestedPropertyActivation(AstFuncRef* const funcrefp,
+                                             const AstProperty* const propp,
+                                             AstBegin* const framep) {
+        UASSERT_OBJ(canInstantiateNestedPropertyExpr(propp), funcrefp,
+                    "Unsupported nested property reached activation instantiation");
+        AstNode* initsp = nullptr;
+        AstPropSpec* const instancep
+            = cloneNestedPropertySpec(funcrefp, propp, framep, &initsp);
+        UASSERT_OBJ(!instancep->sensesp() && !instancep->disablep(), instancep,
+                    "Activation-inline property retained a clock or disable condition");
+        AstNodeExpr* clonedp = VN_AS(instancep->propp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(pushDeletep(instancep), instancep);
+        if (initsp) {
+            FileLine* const flp = funcrefp->fileline();
+            AstExprStmt* const prologuep
+                = new AstExprStmt{flp, initsp, new AstConst{flp, AstConst::BitTrue{}}};
+            clonedp = new AstSExpr{flp, prologuep,
+                                   new AstDelay{flp, new AstConst{flp, 0U}, /*isCycle=*/true},
+                                   clonedp};
+        }
+        funcrefp->replaceWith(clonedp);
+        VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
+    }
+
+    void substituteAllNestedPropertyActivations(AstNode* const rootp,
+                                                AstBegin* const framep) {
+        while (true) {
+            AstFuncRef* nestedRefp = nullptr;
+            rootp->foreach([&](AstFuncRef* const refp) {
+                if (nestedRefp) return;
+                const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+                if (propp && canInstantiateNestedPropertyExpr(propp)) nestedRefp = refp;
+            });
+            if (!nestedRefp) return;
+            substituteNestedPropertyActivation(nestedRefp,
+                                               VN_AS(nestedRefp->taskp(), Property), framep);
+        }
     }
 
     void substituteNestedPropertyExpr(AstFuncRef* funcrefp, const AstProperty* propp) {
@@ -10707,6 +10816,10 @@ private:
             remainingPropertyRefp->v3warn(
                 E_UNSUPPORTED,
                 "Unsupported: property instance inside a multi-cycle property expression");
+            // The rejected property declaration may own named-sequence references that are
+            // intentionally discarded with it. Clear their cleanup marker before removing the
+            // call tree, while other call sites remain independently discoverable and inlineable.
+            clearDiscardedSequenceReferences(remainingPropertyRefp);
             AstNode* const oldp = nodep->propp()->unlinkFrBack();
             nodep->propp(new AstConst{oldp->fileline(), AstConst::BitFalse{}});
             pushDeletep(oldp);

@@ -181,9 +181,13 @@ nonlinear multi-clock composition and uncommon sequence-method contexts remain l
    `|->`/`|=>`, including ordinary and `local input` formal capture, property-local
    storage and declaration initialization, payload-free wrapper-property calls,
    asynchronous cancellation, ordinary pass/fail/cover outcomes, overlap, and
-   explicit strong/weak EOS behavior. Local clocks, wrappers containing named
-   sequences or their own local state, and placement inside general property
-   operators remain open.
+   explicit strong/weak EOS behavior. A fixed-linear wrapper may also call an
+   unclocked chain of properties or named sequences with their own locals,
+   local-input captures, declaration initializers, and match items; every call
+   site receives fresh activation storage. A wrapper body may be a fixed,
+   single-endpoint implication tree and preserves child-property payload and
+   vacuity. Local clocks, nonlinear named sequences, multi-endpoint nested
+   implications, and placement inside general property operators remain open.
 2. **Temporal operands of bounded `always`/`s_always`:** fixed-linear and
    single-outcome implication forms are supported, as are direct supported
    `until`, `eventually`, and `nexttime` operands with independent per-offset
@@ -241,6 +245,37 @@ a stage complete:
 
 ## Current work log
 
+- 2026-09-06: Extended an independently disabled nested property's body from a
+  fixed sequence to a fixed single-endpoint implication tree. The implication
+  lowering now starts recursively instantiated child properties at the actual
+  antecedent endpoint and retains wrapper initializers, match-item payload, and
+  child locals in one activation frame. Two adjacent successful attempts, one
+  ordinary rejection, asynchronous cancellation, and initially-disabled
+  initializer suppression have exact action counts. A ranged-antecedent nested
+  implication remains a generated Unsupported case so endpoint multiplicity is
+  not silently collapsed.
+- 2026-09-06: Added fixed-linear named-sequence calls below an independently
+  disabled nested property. Sequence local variables now join the explicit
+  property activation frame instead of the ambient substitution vector, while
+  local-input capture and declaration initialization execute in a `##0`
+  call-site prologue. A legal sequence initializer no longer inherits the
+  function/task implicit-static warning path because SVA lowering gives it
+  per-evaluation storage. The executable test proves two overlapping payloads,
+  wrapper/sequence initializer counts, match-item flow, asynchronous
+  cancellation, and initially-disabled suppression. A ranged named sequence
+  remains a generated Unsupported case and no longer leaves a stale reference
+  that triggers a post-diagnostic internal error.
+- 2026-09-06: Generalized nested named-property activation through a fixed-linear
+  wrapper with its own property-local state. Property calls are now instantiated
+  recursively after their actuals are specialized: each call site contributes
+  fresh automatic locals to the owning attempt frame, while local-input capture
+  and declaration initializers remain as a `##0` prologue at the nested call's
+  actual start point. The regression first failed on the prior residual property
+  reference, then proved two adjacent overlapping payloads through a three-level
+  chain, independent wrapper/middle/leaf initializers, a leaf match item,
+  asynchronous cancellation, and suppression of every initializer when the
+  wrapper starts disabled. Local clocks and multi-endpoint nested implications
+  remain explicit boundaries.
 - 2026-09-06: Extended an implication consequence that calls a named property
   with its own `disable iff`. Each nested activation now allocates an automatic
   frame for property-local variables and `local input` formals, runs declaration
