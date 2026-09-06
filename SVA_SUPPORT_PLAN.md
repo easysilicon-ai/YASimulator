@@ -225,6 +225,36 @@ They must be converted to executable behavior tests or retained only when their
 driver still proves the intended diagnostic; filenames and old golden text are not
 accepted as evidence of a current feature gap.
 
+### 2026-09-07 scoped pause checkpoint
+
+The usage-driven implementation stage is complete at the agreed stopping boundary:
+
+- Common single-clock combinations include process-owned attempt identity, payload,
+  endpoint multiplicity, `throughout` with goto repetition, and an unbounded
+  `first_match` antecedent followed by a finite ranged consequence. The IEEE A/B
+  matrix passed 43/43 after these changes.
+- The common four-state SVA contract was revalidated with all seven reproducible
+  suites: smoke 4/4, numeric 6/6, lowering 10/10, scheduling 4/4, nets 5/5,
+  observation 8/8, and negative diagnostics 11/11. Eight additional assertion,
+  sampled-history, hierarchy, stream, unpacked, and wildcard drivers also passed.
+- The high-value Assertion VPI subset is accepted: assertion discovery and lookup,
+  hierarchy and scope, selective enable/disable/kill, coverage counters and reset,
+  and ordinary lifecycle callbacks. Inline/no-inline, hierarchical control, and
+  process-backed kill gates passed 7/7.
+- Fastfwd was rebuilt from its original sources in 41.67 seconds. `tc001` and
+  `tc0f1` passed with zero UVM errors or fatals in 1.25 and 0.33 seconds. AXI4 AVIP
+  passed 65 writes and 65 reads (130/130) in 221.24 seconds, below the 270-second
+  project gate.
+
+Work intentionally deferred at this checkpoint is the low-frequency architectural
+tail: arbitrary unbounded nonlinear composition, general nonlinear multi-clock
+handoffs, uncommon sequence-method contexts, exact lifecycle/step callbacks for the
+set-valued static NFA backend, matched-expression VPI payloads, and language-wide
+four-state facilities such as unequal drive strength, tran/MOS/trireg/UDP,
+SystemC/save/restore/SDF, top-level non-VPI X/Z injection, and dynamically sized DPI
+open-array compounds. These remain explicit supportedness boundaries rather than
+silent approximations.
+
 ## Regression and performance gates
 
 During development, run the directly affected SVA tests first. Before declaring
