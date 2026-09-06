@@ -1718,3 +1718,11 @@ a stage complete:
   asynchronous `disable iff` cancellation with recovery. A goto-repetition suffix has
   an explicit negative regression and remains a clean Unsupported boundary rather than
   entering the fixed-state lowerer.
+- 2026-09-07: Routed `guard throughout endpoint[->N]` implication consequences
+  through one process-owned occurrence search per root attempt. This fixes the static
+  NFA state merge that collapsed two adjacent requests waiting for the same endpoint
+  into one pass action. The executable project-derived oracle covers ordinary success,
+  a guard drop before ready, two overlapping roots with independently captured values
+  11 and 22, same-tick completion, and asynchronous disable cancellation followed by
+  recovery. The existing fixed/ranged `throughout` NFA tests and goto repetition tests
+  remain on their compact paths and pass unchanged.

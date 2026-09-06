@@ -1627,6 +1627,27 @@ private:
                && count >= 1;
     }
 
+    // A goto endpoint under throughout is variable length even when the occurrence count is
+    // exact. Every implication start therefore needs an independent counter and guard lifetime;
+    // the static NFA cannot merge two waiting attempts without losing action multiplicity.
+    static bool isProcessThroughoutGotoSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (implp) {
+            if (implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())) return false;
+            propertyp = implp->rhsp();
+        }
+        const AstSThroughout* const throughoutp = VN_CAST(propertyp, SThroughout);
+        const AstSGotoRep* const gotop
+            = throughoutp ? VN_CAST(throughoutp->rhsp(), SGotoRep) : nullptr;
+        const AstConst* const countp = gotop ? VN_CAST(gotop->countp(), Const) : nullptr;
+        return gotop && !gotop->maxCountp() && countp && !countp->isZero()
+               && !throughoutp->lhsp()->isMultiCycleSva()
+               && !throughoutp->lhsp()->exists([](const AstSClocked*) { return true; })
+               && !gotop->exprp()->isMultiCycleSva()
+               && !gotop->exprp()->exists([](const AstSClocked*) { return true; });
+    }
+
     static bool isProcessFirstMatchSpec(const AstPropSpec* specp) {
         const AstExprStmt* const exprStmtp = specp ? VN_CAST(specp->propp(), ExprStmt) : nullptr;
         return exprStmtp && VN_IS(exprStmtp->resultp(), SFirstMatch);
@@ -2239,6 +2260,51 @@ private:
             VL_DO_DANGLING(pushDeletep(repp), repp);
         }
         return new AstPExpr{flp, bodyp, propertyp->dtypep()};
+    }
+
+    AstPExpr* lowerThroughoutGotoProperty(AstNodeExpr* propertyp) {
+        FileLine* const flp = propertyp->fileline();
+        AstNodeDType* const dtypep = propertyp->dtypep();
+        AstImplication* const implp = VN_CAST(propertyp, Implication);
+        AstNodeExpr* antecedentp = nullptr;
+        AstSThroughout* throughoutp = nullptr;
+        bool overlapped = true;
+        if (implp) {
+            antecedentp = implp->lhsp()->unlinkFrBack();
+            throughoutp = VN_AS(implp->rhsp()->unlinkFrBack(), SThroughout);
+            overlapped = implp->isOverlapped();
+        } else {
+            throughoutp = VN_AS(propertyp, SThroughout);
+        }
+
+        AstNodeExpr* const guardp = throughoutp->lhsp()->unlinkFrBack();
+        AstSGotoRep* const gotop = VN_AS(throughoutp->rhsp()->unlinkFrBack(), SGotoRep);
+        AstNodeExpr* const exprp = gotop->exprp()->unlinkFrBack();
+        AstNodeExpr* const countp = gotop->countp()->unlinkFrBack();
+        AstPExpr* const repetitionp
+            = createRepPExpr(flp, exprp, countp, nullptr, true, false, guardp);
+        AstBegin* const repetitionBodyp = repetitionp->bodyp()->unlinkFrBack();
+        VL_DO_DANGLING(pushDeletep(repetitionp), repetitionp);
+
+        AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
+        addDynamicAttemptLocals(bodyp);
+        if (antecedentp) {
+            AstBegin* const triggeredp = new AstBegin{flp, "", nullptr, true};
+            if (!overlapped) {
+                triggeredp->addStmtsp(
+                    new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
+            }
+            triggeredp->addStmtsp(repetitionBodyp);
+            bodyp->addStmtsp(lowerFixedLinearSequence(
+                antecedentp, triggeredp,
+                m_underCover ? LinearRejectKind::NONE : LinearRejectKind::VACUOUS));
+        } else {
+            bodyp->addStmtsp(repetitionBodyp);
+        }
+        VL_DO_DANGLING(pushDeletep(gotop), gotop);
+        VL_DO_DANGLING(pushDeletep(throughoutp), throughoutp);
+        if (implp) VL_DO_DANGLING(pushDeletep(implp), implp);
+        return new AstPExpr{flp, bodyp, dtypep};
     }
 
     static bool isProcessCoverRangeSpec(const AstPropSpec* specp) {
@@ -8450,6 +8516,7 @@ private:
                       || isProcessOccurrenceFollowedBySpec(propExprp)
                       || isProcessOccurrenceSuffixFollowedBySpec(propExprp)
                       || isProcessFiniteExpandedFollowedBySpec(propExprp)
+                      || isProcessThroughoutGotoSpec(propExprp)
                       || isProcessMaterializedThroughoutSpec(propExprp)
                       || isProcessBoundedAlwaysConsequentSpec(propExprp)
                       || isProcessBoundedAlwaysSpec(propExprp)
@@ -9792,7 +9859,8 @@ private:
     //     loop { if (sampled(expr)) fail; if (sampled(rhs)) pass; @(clk); }
     //   end
     AstPExpr* createRepPExpr(FileLine* flp, AstNodeExpr* exprp, AstNodeExpr* countp,
-                             AstNodeExpr* rhsp, bool isOverlapped, bool isNonConsec) {
+                             AstNodeExpr* rhsp, bool isOverlapped, bool isNonConsec,
+                             AstNodeExpr* throughoutp = nullptr) {
         AstSenItem* const sensesp = m_senip;
         UASSERT_OBJ(sensesp, exprp, "Repetition requires a clock");
 
@@ -9813,23 +9881,56 @@ private:
         beginp->addStmtsp(
             new AstAssign{flp, new AstVarRef{flp, cntVarp, VAccess::WRITE}, new AstConst{flp, 0}});
 
+        AstVar* activep = nullptr;
+        if (throughoutp) {
+            activep = new AstVar{flp, VVarType::BLOCKTEMP, name + "__throughoutActive",
+                                 exprp->findBitDType()};
+            activep->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            beginp->addDeclsp(activep);
+            beginp->addStmtsp(new AstAssign{flp,
+                                             new AstVarRef{flp, activep, VAccess::WRITE},
+                                             new AstConst{flp, AstConst::BitTrue{}}});
+        }
+
         // IEEE 1800-2023 16.9.2.1 makes (!expr[*0] ##1 expr) equivalent to
         // (##0 expr), so an occurrence on the attempt's start tick is eligible. The loop waits
         // only while it still needs another occurrence.
 
         // Counting loop: find N occurrences of expr (shared by goto and nonconsec)
         AstLoop* const loopp = new AstLoop{flp};
-        loopp->addStmtsp(new AstLoopTest{flp, loopp,
-                                         new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ},
-                                                   countp->cloneTreePure(false)}});
+        AstNodeExpr* loopCondp
+            = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ},
+                        countp->cloneTreePure(false)};
+        AstIf* throughoutCheckp = nullptr;
+        if (activep) {
+            loopCondp = new AstLogAnd{flp, new AstVarRef{flp, activep, VAccess::READ}, loopCondp};
+            AstBegin* const failedp = new AstBegin{flp, "", nullptr, true};
+            failedp->addStmtsp(new AstPExprClause{flp, false});
+            failedp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                new AstConst{flp, AstConst::BitFalse{}}});
+            throughoutCheckp = new AstIf{flp, new AstLogNot{flp, throughoutp}, failedp};
+        }
+        loopp->addStmtsp(new AstLoopTest{flp, loopp, loopCondp});
+        if (throughoutCheckp) loopp->addStmtsp(throughoutCheckp);
         // if (expr) cnt++ -- sampled is applied to whole property expr by V3Assert
         AstBegin* const occurrencep = new AstBegin{flp, "", matchItemsp, true};
         occurrencep->addStmtsp(new AstAssign{
             flp, new AstVarRef{flp, cntVarp, VAccess::WRITE},
             new AstAdd{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, new AstConst{flp, 1}}});
-        loopp->addStmtsp(new AstIf{flp, exprp, occurrencep});
+        AstNodeExpr* occurrenceCondp = exprp;
+        if (activep) {
+            occurrenceCondp = new AstLogAnd{
+                flp, new AstVarRef{flp, activep, VAccess::READ}, occurrenceCondp};
+        }
+        loopp->addStmtsp(new AstIf{flp, occurrenceCondp, occurrencep});
+        AstNodeExpr* waitp
+            = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, countp};
+        if (activep) {
+            waitp = new AstLogAnd{flp, new AstVarRef{flp, activep, VAccess::READ}, waitp};
+        }
         loopp->addStmtsp(new AstIf{
-            flp, new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, countp},
+            flp, waitp,
             new AstEventControl{flp, new AstSenTree{flp, sensesp->cloneTree(false)}, nullptr}});
 
         beginp->addStmtsp(loopp);
@@ -9891,7 +9992,10 @@ private:
                                         new AstPExprClause{flp, false}});
         } else {
             // Standalone goto: pass after counting
-            beginp->addStmtsp(new AstPExprClause{flp, true});
+            AstNode* const passedp = new AstPExprClause{flp, true};
+            beginp->addStmtsp(activep ? static_cast<AstNode*>(new AstIf{
+                                             flp, new AstVarRef{flp, activep, VAccess::READ}, passedp})
+                                          : passedp);
         }
 
         return new AstPExpr{flp, beginp, exprp->findBitDType()};
@@ -11232,6 +11336,7 @@ private:
         const bool processOccurrenceSuffixFollowedBy
             = isProcessOccurrenceSuffixFollowedBySpec(nodep);
         const bool processFiniteExpandedFollowedBy = isProcessFiniteExpandedFollowedBySpec(nodep);
+        const bool processThroughoutGoto = isProcessThroughoutGotoSpec(nodep);
         const bool processMaterializedThroughout
             = isProcessMaterializedThroughoutSpec(nodep)
               && (!m_dynamicPropLocals.empty()
@@ -11460,6 +11565,7 @@ private:
                    && !isProcessOccurrenceFollowedBySpec(nodep)
                    && !isProcessOccurrenceSuffixFollowedBySpec(nodep)
                    && !isProcessFiniteExpandedFollowedBySpec(nodep)
+                   && !isProcessThroughoutGotoSpec(nodep)
                    && !isProcessMaterializedThroughoutSpec(nodep)
                    && !isProcessBoundedAlwaysConsequentSpec(nodep)
                    && !isProcessNexttimeConsequentSpec(nodep)
@@ -11864,6 +11970,9 @@ private:
             bodyp->addStmtsp(
                 lowerFiniteExpandedFollowedByProperty(propertyp, attemptLocals, semanticClockp));
             nodep->propp(new AstPExpr{flp, bodyp, nodep->dtypep()});
+        } else if (processThroughoutGoto) {
+            AstNodeExpr* const propertyp = VN_AS(nodep->propp()->unlinkFrBack(), NodeExpr);
+            nodep->propp(lowerThroughoutGotoProperty(propertyp));
         } else if (processMaterializedThroughout) {
             FileLine* const flp = nodep->propp()->fileline();
             AstImplication* const implicationp

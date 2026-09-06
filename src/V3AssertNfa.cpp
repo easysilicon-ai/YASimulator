@@ -3874,6 +3874,27 @@ class AssertNfaVisitor final : public VNVisitor {
                && count >= 1;
     }
 
+    // Keep throughout over an exact goto repetition on the process path. Independent roots may
+    // wait in the same NFA state for one occurrence; a set-valued state bit would merge them and
+    // lose pass/fail action multiplicity.
+    static bool isProcessThroughoutGotoSpec(const AstPropSpec* specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        const AstImplication* const implp = VN_CAST(propertyp, Implication);
+        if (implp) {
+            if (implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())) return false;
+            propertyp = implp->rhsp();
+        }
+        const AstSThroughout* const throughoutp = VN_CAST(propertyp, SThroughout);
+        const AstSGotoRep* const gotop
+            = throughoutp ? VN_CAST(throughoutp->rhsp(), SGotoRep) : nullptr;
+        const AstConst* const countp = gotop ? VN_CAST(gotop->countp(), Const) : nullptr;
+        return gotop && !gotop->maxCountp() && countp && !countp->isZero()
+               && !throughoutp->lhsp()->isMultiCycleSva()
+               && !throughoutp->lhsp()->exists([](const AstSClocked*) { return true; })
+               && !gotop->exprp()->isMultiCycleSva()
+               && !gotop->exprp()->exists([](const AstSClocked*) { return true; });
+    }
+
     static bool isFiniteMultiCycleRepetition(const AstSConsRep* repp, size_t limit) {
         if (!repp || repp->unbounded() || !VN_IS(repp->countp(), Const)
             || (repp->maxCountp() && !VN_IS(repp->maxCountp(), Const))
@@ -4909,6 +4930,7 @@ class AssertNfaVisitor final : public VNVisitor {
                   || isProcessOccurrenceFollowedBySpec(specp)
                   || isProcessOccurrenceSuffixFollowedBySpec(specp)
                   || isProcessFiniteExpandedFollowedBySpec(specp)
+                  || isProcessThroughoutGotoSpec(specp)
                   || (propertyHasLocalStorage(propp) && isProcessMaterializedThroughoutSpec(specp))
                   || (propertyHasLocalStorage(propp)
                       && isProcessBoundedAlwaysConsequentSpec(specp))
@@ -5848,6 +5870,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 || isProcessFiniteIntersectProperty(propyp) || isProcessLinearOrProperty(propyp)
                 || isProcessRangedFollowedByProperty(propyp) || propertyHasLocalFormal(propyp)
                 || propertyHasLocalMatchPayload(propyp)
+                || isProcessThroughoutGotoSpec(getPropertySpecp(propyp))
                 || (propertyHasLocalStorage(propyp)
                     && isProcessMaterializedThroughoutSpec(getPropertySpecp(propyp)))
                 || (propertyHasLocalStorage(propyp)
@@ -5916,6 +5939,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 || isProcessRangedFollowedBySpec(specp) || isProcessOccurrenceFollowedBySpec(specp)
                 || isProcessOccurrenceSuffixFollowedBySpec(specp)
                 || isProcessFiniteExpandedFollowedBySpec(specp)
+                || isProcessThroughoutGotoSpec(specp)
                 || isProcessConsAntecedentSpec(specp) || isProcessGotoAntecedentSpec(specp)
                 || isProcessNonConsAntecedentSpec(specp) || isProcessDirectNonConsRangeSpec(specp)
                 || isProcessDirectOccurrenceRangeSuffixSpec(specp)
