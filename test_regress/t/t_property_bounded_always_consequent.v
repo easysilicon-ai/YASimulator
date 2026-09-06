@@ -21,6 +21,12 @@ module t (
   int disabled_fail = 0;
   int initialized_pass = 0;
   int initialized_fail = 0;
+  int and_initialized_pass = 0;
+  int and_initialized_fail = 0;
+  int within_initialized_pass = 0;
+  int within_initialized_fail = 0;
+  int intersect_initialized_pass = 0;
+  int intersect_initialized_fail = 0;
   int sequence_or_pass = 0;
   int sequence_or_fail = 0;
   bit disable_now = 0;
@@ -82,6 +88,39 @@ module t (
   a_initialized: assert property (p_initialized) initialized_pass++;
   else initialized_fail++;
 
+  // A property declaration initializer without a match item still belongs to the root attempt.
+  // Both bounded-window children and both sequence-and operands read that captured value.
+  property p_and_initialized;
+    int saved = cyc;
+    @(posedge clk) (cyc == 16) |->
+        s_always [0:1]
+            (((cyc >= saved) ##1 cyc >= saved + 1) and
+             ((cyc >= saved) ##2 cyc >= saved + 2));
+  endproperty
+  a_and_initialized: assert property (p_and_initialized) and_initialized_pass++;
+  else and_initialized_fail++;
+
+  property p_within_initialized;
+    int saved = cyc;
+    @(posedge clk) (cyc == 16) |->
+        s_always [0:1]
+            (((cyc >= saved) ##1 cyc >= saved + 1) within
+             ((cyc >= saved) ##2 cyc >= saved + 2));
+  endproperty
+  a_within_initialized: assert property (p_within_initialized) within_initialized_pass++;
+  else within_initialized_fail++;
+
+  property p_intersect_initialized;
+    int saved = cyc;
+    @(posedge clk) (cyc == 16) |->
+        s_always [0:1]
+            (((cyc >= saved) ##[1:2] cyc >= saved + 2) intersect
+             ((cyc >= saved) ##2 cyc >= saved + 2));
+  endproperty
+  a_intersect_initialized: assert property (p_intersect_initialized)
+    intersect_initialized_pass++;
+  else intersect_initialized_fail++;
+
   // A single-cycle antecedent can feed a bounded always whose children are finite sequence-or
   // searches. Offset 0 takes the left branch and offset 1 takes the right branch; both retain
   // their own endpoint capture while sharing the antecedent's root-attempt capture.
@@ -129,6 +168,44 @@ module t (
     $display("NESTED_OR_STRONG_EOS_PASS_BAD");
   else $display("NESTED_OR_STRONG_EOS_FAIL");
 
+  // Multiple pending parallel operands and window offsets likewise form one strong root
+  // attempt. End of simulation must publish exactly one user failure action, not one per
+  // sequence-and branch or bounded-window child.
+  property p_nested_and_strong_eos;
+    int saved;
+    @(posedge clk) ((cyc == 20), saved = cyc) |->
+        s_always [0:1]
+            (((cyc >= saved) ##2 cyc >= saved + 2) and
+             ((cyc >= saved) ##3 cyc >= saved + 3));
+  endproperty
+  assert property (p_nested_and_strong_eos)
+    $display("NESTED_AND_STRONG_EOS_PASS_BAD");
+  else $display("NESTED_AND_STRONG_EOS_FAIL");
+
+  // Pending within placements and bounded-window children still form one strong root attempt.
+  property p_nested_within_strong_eos;
+    int saved;
+    @(posedge clk) ((cyc == 20), saved = cyc) |->
+        s_always [0:1]
+            (((cyc >= saved) ##1 cyc >= saved + 1) within
+             ((cyc >= saved) ##3 cyc >= saved + 3));
+  endproperty
+  assert property (p_nested_within_strong_eos)
+    $display("NESTED_WITHIN_STRONG_EOS_PASS_BAD");
+  else $display("NESTED_WITHIN_STRONG_EOS_FAIL");
+
+  // Pending intersect endpoint pairs likewise deliver one EOS action, not one per operand.
+  property p_nested_intersect_strong_eos;
+    int saved;
+    @(posedge clk) ((cyc == 20), saved = cyc) |->
+        s_always [0:1]
+            (((cyc >= saved) ##2 cyc >= saved + 2) intersect
+             ((cyc >= saved) ##3 cyc >= saved + 3));
+  endproperty
+  assert property (p_nested_intersect_strong_eos)
+    $display("NESTED_INTERSECT_STRONG_EOS_PASS_BAD");
+  else $display("NESTED_INTERSECT_STRONG_EOS_FAIL");
+
   initial $assertvacuousoff;
 
   always @(posedge clk) cyc <= cyc + 1;
@@ -141,11 +218,16 @@ module t (
           || external_pass != 1 || external_fail != 0 || ordinary_pass != 0
           || ordinary_fail != 1 || nonoverlap_pass != 1 || nonoverlap_fail != 0
           || disabled_pass != 0 || disabled_fail != 0 || initialized_pass != 1
-          || initialized_fail != 0 || sequence_or_pass != 1 || sequence_or_fail != 0) begin
-        $write("%%Error: overlap=%0d/%0d external=%0d/%0d/%0d ordinary=%0d/%0d nonoverlap=%0d/%0d disabled=%0d/%0d initialized=%0d/%0d sequence_or=%0d/%0d\n",
+          || initialized_fail != 0 || and_initialized_pass != 1 || and_initialized_fail != 0
+          || within_initialized_pass != 1 || within_initialized_fail != 0
+          || intersect_initialized_pass != 1 || intersect_initialized_fail != 0
+          || sequence_or_pass != 1 || sequence_or_fail != 0) begin
+        $write("%%Error: overlap=%0d/%0d external=%0d/%0d/%0d ordinary=%0d/%0d nonoverlap=%0d/%0d disabled=%0d/%0d initialized=%0d/%0d and_initialized=%0d/%0d within_initialized=%0d/%0d intersect_initialized=%0d/%0d sequence_or=%0d/%0d\n",
                overlap_pass, overlap_fail, external_saved, external_pass, external_fail,
                ordinary_pass, ordinary_fail, nonoverlap_pass, nonoverlap_fail, disabled_pass,
-               disabled_fail, initialized_pass, initialized_fail, sequence_or_pass,
+               disabled_fail, initialized_pass, initialized_fail, and_initialized_pass,
+               and_initialized_fail, within_initialized_pass, within_initialized_fail,
+               intersect_initialized_pass, intersect_initialized_fail, sequence_or_pass,
                sequence_or_fail);
         $stop;
       end

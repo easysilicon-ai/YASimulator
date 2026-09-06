@@ -1766,6 +1766,62 @@ class WidthVisitor final : public VNVisitor {
         };
         return isBranch(isBranch, orp->lhsp()) && isBranch(isBranch, orp->rhsp());
     }
+
+    // Recognize a finite sequence conjunction structurally. The process assertion backend owns
+    // endpoint pairing, per-operand locals, and bounded-window outcome aggregation.
+    static bool isFiniteSequenceConjunction(const AstNodeExpr* const nodep) {
+        const AstNodeExpr* conjunctionp = nodep;
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
+            if (implp->isFollowedBy() || holderp || implp->lhsp()->isMultiCycleSva()
+                || implp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+                return false;
+            }
+            conjunctionp = implp->rhsp();
+        }
+        const AstSAnd* const andp = VN_CAST(conjunctionp, SAnd);
+        if (!andp || andp->propertyControl()) return false;
+        const auto isBranch = [](const auto& self, const AstNodeExpr* branchp) -> bool {
+            if (const AstSAnd* const nestedp = VN_CAST(branchp, SAnd)) {
+                return !nestedp->propertyControl() && self(self, nestedp->lhsp())
+                       && self(self, nestedp->rhsp());
+            }
+            bool materialized = false;
+            return isFiniteMaterializedSequence(branchp, materialized);
+        };
+        return isBranch(isBranch, andp->lhsp()) && isBranch(isBranch, andp->rhsp());
+    }
+
+    static const AstNodeExpr* finiteParallelOperand(const AstNodeExpr* const nodep) {
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            if (implp->isFollowedBy() || VN_IS(implp->lhsp(), ExprStmt)
+                || implp->lhsp()->isMultiCycleSva()
+                || implp->lhsp()->exists([](const AstSClocked*) { return true; })) {
+                return nullptr;
+            }
+            return implp->rhsp();
+        }
+        return nodep;
+    }
+
+    static bool isFiniteSequenceIntersect(const AstNodeExpr* const nodep) {
+        const AstSIntersect* const intersectp
+            = VN_CAST(finiteParallelOperand(nodep), SIntersect);
+        if (!intersectp) return false;
+        bool leftMaterialized = false;
+        bool rightMaterialized = false;
+        return isFiniteMaterializedSequence(intersectp->lhsp(), leftMaterialized)
+               && isFiniteMaterializedSequence(intersectp->rhsp(), rightMaterialized);
+    }
+
+    static bool isFiniteSequenceWithin(const AstNodeExpr* const nodep) {
+        const AstSWithin* const withinp = VN_CAST(finiteParallelOperand(nodep), SWithin);
+        if (!withinp) return false;
+        bool innerMaterialized = false;
+        bool outerMaterialized = false;
+        return isFiniteMaterializedSequence(withinp->lhsp(), innerMaterialized)
+               && isFiniteMaterializedSequence(withinp->rhsp(), outerMaterialized);
+    }
     void visit(AstPropAlways* nodep) override {
         // IEEE 1800-2023 16.12.11
         assertAtExpr(nodep);
@@ -1893,13 +1949,21 @@ class WidthVisitor final : public VNVisitor {
                                                && isLivenessOperand(propp);
             const bool processSequenceOrAlways = processContext && !loUnbounded && !hiUnbounded
                                                  && isFiniteSequenceDisjunction(propp);
+            const bool processSequenceAndAlways = processContext && !loUnbounded && !hiUnbounded
+                                                  && isFiniteSequenceConjunction(propp);
+            const bool processSequenceIntersectAlways
+                = processContext && !loUnbounded && !hiUnbounded
+                  && isFiniteSequenceIntersect(propp);
+            const bool processSequenceWithinAlways = processContext && !loUnbounded && !hiUnbounded
+                                                     && isFiniteSequenceWithin(propp);
             bool needsFiniteMaterialization = false;
             const bool processMaterializedAlways
                 = processContext && !loUnbounded && !hiUnbounded
                   && isFiniteMaterializedSequence(propp, needsFiniteMaterialization)
                   && needsFiniteMaterialization;
             if (hasPropertyOp && !processLinearAlways && !processLivenessAlways
-                && !processSequenceOrAlways
+                && !processSequenceOrAlways && !processSequenceAndAlways
+                && !processSequenceIntersectAlways && !processSequenceWithinAlways
                 && !processMaterializedAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"

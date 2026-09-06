@@ -189,12 +189,13 @@ nonlinear multi-clock composition and uncommon sequence-method contexts remain l
    vacuity. Local clocks, nonlinear named sequences, multi-endpoint nested
    implications, and placement inside general property operators remain open.
 2. **Temporal operands of bounded `always`/`s_always`:** fixed-linear, direct
-   finite materializable sequence, finite sequence-`or`, and single-outcome implication forms are
-   supported, as are direct supported `until`, `eventually`, and `nexttime`
+   finite materializable sequence, finite sequence-`or`/`and`/`intersect`/`within`, and
+   single-outcome implication forms are supported, as are direct supported `until`, `eventually`,
+   and `nexttime`
    operands with independent per-offset attempts and aggregate ordinary/EOS
-   outcomes. Exact repetition, finite ranged paths, and sequence-`or` branches clone
-   attempt-local payload before ordered match items. General nonlinear property trees and
-   other multi-endpoint compositions remain open.
+   outcomes. Exact repetition, finite ranged paths, sequence-`or` branches, both parallel
+   operands, and every legal `within` placement clone attempt-local payload before ordered match
+   items. General nonlinear property trees and other multi-endpoint compositions remain open.
 3. **Nonlinear `first_match` with match items:** finite linear and several ranged
    forms work.  Match-item payload on an unbounded or arbitrarily nested operand is
    still unsupported.  This matters for dynamic-delay/repeat SVA idioms that capture
@@ -247,6 +248,22 @@ a stage complete:
 
 ## Current work log
 
+- 2026-09-06: Added finite sequence-`within` and `intersect` operands to
+  process-owned bounded `always`/`s_always`, both directly and below a
+  single-cycle implication. Every bounded-window child owns an independent
+  endpoint schedule: `within` retains each legal inner placement, while
+  `intersect` pairs only equal completion endpoints. Exact tests cover overlapping
+  windows, branch-local payload, implication vacuity, exhaustion, asynchronous
+  cancellation, declaration initialization, one strong EOS action per root
+  attempt, and dedicated endpoint-expansion limit diagnostics.
+- 2026-09-06: Added finite sequence-`and` operands to process-owned bounded
+  `always`/`s_always`, both directly and below a single-cycle implication. Each
+  bounded-window child starts an independent parallel endpoint schedule; the two
+  operands retain distinct automatic payload, complete at the later paired endpoint,
+  and publish one aggregate pass or failure. Exact tests cover overlapping window
+  children, property declaration initialization, implication vacuity, asynchronous
+  cancellation, one strong EOS failure per root attempt, and a dedicated Cartesian
+  endpoint expansion-limit diagnostic.
 - 2026-09-06: Extended the independently disabled named-property sequence-`or`
   producer with direct unbounded ranged leaves. Every endpoint from the open
   branch starts its own consequence alongside fixed or finitely expanded

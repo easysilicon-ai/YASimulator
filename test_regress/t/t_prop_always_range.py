@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: Bounded always with finite ranged, repeated, and disjunctive sequences
+# DESCRIPTION: Verilator: Bounded always with finite ranged, repeated, and parallel sequences
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -23,6 +23,10 @@ test.file_grep_count(test.run_log_filename, r'^ALWAYS_SEQUENCE_OR_PASS$', 1)
 test.file_grep_count(test.run_log_filename, r'^ALWAYS_SEQUENCE_OR_FAIL$', 1)
 test.file_grep_count(test.run_log_filename, r'^ALWAYS_IMPLICATION_OR_PASS$', 1)
 test.file_grep_count(test.run_log_filename, r'^ALWAYS_IMPLICATION_OR_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_SEQUENCE_AND_PASS$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_SEQUENCE_AND_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_IMPLICATION_AND_PASS$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_IMPLICATION_AND_FAIL$', 1)
 test.file_grep_count(test.run_log_filename, r'_BAD$', 0)
 
 test.passes()

@@ -15,4 +15,11 @@ test.compile(timing_loop=True,
              verilator_flags2=['--assert', '--no-stop-fail', '--timing', '-Wno-SIDEEFFECT'])
 test.execute(expect_filename=test.golden_filename)
 
+test.file_grep_count(test.run_log_filename, r'^NESTED_AND_STRONG_EOS_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^NESTED_AND_STRONG_EOS_PASS_BAD$', 0)
+test.file_grep_count(test.run_log_filename, r'^NESTED_WITHIN_STRONG_EOS_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^NESTED_WITHIN_STRONG_EOS_PASS_BAD$', 0)
+test.file_grep_count(test.run_log_filename, r'^NESTED_INTERSECT_STRONG_EOS_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^NESTED_INTERSECT_STRONG_EOS_PASS_BAD$', 0)
+
 test.passes()
