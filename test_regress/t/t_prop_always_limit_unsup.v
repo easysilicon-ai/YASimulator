@@ -10,4 +10,7 @@ module t (input clk);
 
   assert property (@(posedge clk) always [0:1024] (a |-> ##1 b));
 
+  assert property (@(posedge clk)
+      always [0:1] ((a ##1 b) or (a ##[1:1025] b)));
+
 endmodule

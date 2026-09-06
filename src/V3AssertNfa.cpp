@@ -3374,6 +3374,10 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         if (isImmediatePropertyOutcomeOperand(alwaysp->propp())) return true;
+        if (isFiniteSequenceDisjunctionOutcomeOperand(alwaysp->propp())
+            || hasProcessLinearPropertyDisjunction(alwaysp->propp())) {
+            return true;
+        }
         if (isFiniteMaterializedSequenceOutcomeOperand(alwaysp->propp())) return true;
         if (!isLivenessPropertyOperand(alwaysp->propp())) return false;
         const AstNodeExpr* operandp = alwaysp->propp();
@@ -3779,6 +3783,42 @@ class AssertNfaVisitor final : public VNVisitor {
         return finiteSequenceExpansionCount(
                    sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
                && count >= 1;
+    }
+
+    static bool finiteSequenceDisjunctionExpansionCount(const AstNodeExpr* const sequencep,
+                                                        size_t limit, size_t& count) {
+        if (const AstSOr* const orp = VN_CAST(sequencep, SOr)) {
+            size_t leftCount = 0;
+            size_t rightCount = 0;
+            if (!finiteSequenceDisjunctionExpansionCount(orp->lhsp(), limit, leftCount)
+                || !finiteSequenceDisjunctionExpansionCount(orp->rhsp(), limit, rightCount)
+                || leftCount > limit || rightCount > limit - leftCount) {
+                return false;
+            }
+            count = leftCount + rightCount;
+            return true;
+        }
+        return finiteSequenceExpansionCount(sequencep, limit, count);
+    }
+
+    static bool isFiniteSequenceDisjunctionOutcomeOperand(const AstNodeExpr* const sequencep) {
+        const AstNodeExpr* disjunctionp = sequencep;
+        if (const AstImplication* const implp = VN_CAST(sequencep, Implication)) {
+            const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
+            const AstNodeExpr* const antecedentp
+                = holderp ? holderp->resultp() : implp->lhsp();
+            if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
+                || antecedentp->exists([](const AstExprStmt*) { return true; })
+                || antecedentp->exists([](const AstSClocked*) { return true; })) {
+                return false;
+            }
+            disjunctionp = implp->rhsp();
+        }
+        if (!VN_IS(disjunctionp, SOr)) return false;
+        size_t count = 0;
+        return finiteSequenceDisjunctionExpansionCount(
+                   disjunctionp, std::numeric_limits<size_t>::max(), count)
+               && count >= 2;
     }
 
     static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {

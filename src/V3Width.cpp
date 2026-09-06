@@ -1739,6 +1739,33 @@ class WidthVisitor final : public VNVisitor {
         materialized = false;
         return true;
     }
+
+    // Recognize a finite sequence disjunction structurally. V3AssertPre applies the configured
+    // endpoint expansion limit and materializes each branch in an independent attempt frame.
+    static bool isFiniteSequenceDisjunction(const AstNodeExpr* const nodep) {
+        const AstNodeExpr* disjunctionp = nodep;
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
+            const AstNodeExpr* const antecedentp
+                = holderp ? holderp->resultp() : implp->lhsp();
+            if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
+                || antecedentp->exists([](const AstExprStmt*) { return true; })
+                || antecedentp->exists([](const AstSClocked*) { return true; })) {
+                return false;
+            }
+            disjunctionp = implp->rhsp();
+        }
+        const AstSOr* const orp = VN_CAST(disjunctionp, SOr);
+        if (!orp) return false;
+        const auto isBranch = [](const auto& self, const AstNodeExpr* branchp) -> bool {
+            if (const AstSOr* const nestedp = VN_CAST(branchp, SOr)) {
+                return self(self, nestedp->lhsp()) && self(self, nestedp->rhsp());
+            }
+            bool materialized = false;
+            return isFiniteMaterializedSequence(branchp, materialized);
+        };
+        return isBranch(isBranch, orp->lhsp()) && isBranch(isBranch, orp->rhsp());
+    }
     void visit(AstPropAlways* nodep) override {
         // IEEE 1800-2023 16.12.11
         assertAtExpr(nodep);
@@ -1828,11 +1855,16 @@ class WidthVisitor final : public VNVisitor {
             const AstImplication* const parentImplp = VN_CAST(nodep->backp(), Implication);
             const AstPropSpec* const grandparentSpecp
                 = parentImplp ? VN_CAST(parentImplp->backp(), PropSpec) : nullptr;
+            const AstExprStmt* const parentAntecedentHolderp
+                = parentImplp ? VN_CAST(parentImplp->lhsp(), ExprStmt) : nullptr;
+            const AstNodeExpr* const parentAntecedentp
+                = parentAntecedentHolderp ? parentAntecedentHolderp->resultp()
+                                          : (parentImplp ? parentImplp->lhsp() : nullptr);
             const bool processContext
                 = (parentSpecp && parentSpecp->propp() == nodep)
                   || (parentImplp && parentImplp->rhsp() == nodep && grandparentSpecp
                       && grandparentSpecp->propp() == parentImplp
-                      && isFixedLinear(isFixedLinear, parentImplp->lhsp()));
+                      && isFixedLinear(isFixedLinear, parentAntecedentp));
             const bool processLinearAlways = parentSpecp && parentSpecp->propp() == nodep
                                              && !loUnbounded && !hiUnbounded
                                              && isFixedLinear(isFixedLinear, propp);
@@ -1859,12 +1891,15 @@ class WidthVisitor final : public VNVisitor {
             };
             const bool processLivenessAlways = processContext && !loUnbounded && !hiUnbounded
                                                && isLivenessOperand(propp);
+            const bool processSequenceOrAlways = processContext && !loUnbounded && !hiUnbounded
+                                                 && isFiniteSequenceDisjunction(propp);
             bool needsFiniteMaterialization = false;
             const bool processMaterializedAlways
                 = processContext && !loUnbounded && !hiUnbounded
                   && isFiniteMaterializedSequence(propp, needsFiniteMaterialization)
                   && needsFiniteMaterialization;
             if (hasPropertyOp && !processLinearAlways && !processLivenessAlways
+                && !processSequenceOrAlways
                 && !processMaterializedAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"
