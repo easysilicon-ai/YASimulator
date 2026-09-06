@@ -305,6 +305,16 @@ private:
         return canLowerNestedDisabledProperty(propp) ? propp : nullptr;
     }
 
+    static const AstProperty* nestedDisabledPropertyOperand(const AstPropSpec* const specp) {
+        const AstNodeExpr* propertyp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        if (!propertyp) return nullptr;
+        bool negated = false;
+        propertyp = stripPropertyNots(propertyp, negated);
+        const AstFuncRef* const refp = VN_CAST(propertyp, FuncRef);
+        const AstProperty* const propp = refp ? VN_CAST(refp->taskp(), Property) : nullptr;
+        return canLowerNestedDisabledProperty(propp) ? propp : nullptr;
+    }
+
     static bool isFixedLinearSequence(const AstNodeExpr* nodep) {
         // This predicate classifies sequence syntax only.  In particular, a property
         // implication must be decomposed by isLinearImplicationTree; treating the complete
@@ -2613,7 +2623,8 @@ private:
     }
 
     AstNode* lowerNestedDisabledProperty(AstFuncRef* const funcrefp, AstNode* const onMatchp,
-                                         AstSenItem* const semanticClockp) {
+                                         AstSenItem* const semanticClockp,
+                                         AstNode* const onCancelp = nullptr) {
         FileLine* const flp = funcrefp->fileline();
         const AstProperty* const propp = VN_AS(funcrefp->taskp(), Property);
         UASSERT_OBJ(canLowerNestedDisabledProperty(propp), funcrefp,
@@ -2651,6 +2662,7 @@ private:
         AstBegin* const disableBranchp = new AstBegin{flp, "", nullptr, true};
         disableBranchp->addStmtsp(
             new AstWait{flp, cloneAbortCondition(disablep, /*synchronous=*/false), nullptr});
+        if (onCancelp) disableBranchp->addStmtsp(onCancelp->cloneTree(false));
 
         AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
         racep->immediateStart(true);
@@ -2663,7 +2675,8 @@ private:
         // initializers and match-item side effects. Once active, the watcher above provides the
         // required asynchronous cancellation.
         resultp->addStmtsp(new AstIf{
-            flp, new AstLogNot{flp, cloneAbortCondition(disablep, /*synchronous=*/false)}, activep});
+            flp, new AstLogNot{flp, cloneAbortCondition(disablep, /*synchronous=*/false)}, activep,
+            onCancelp});
         VL_DO_DANGLING(pushDeletep(disablep), disablep);
         return resultp;
     }
@@ -4166,6 +4179,10 @@ private:
             if (!notp->fromProperty()) break;
             nodep = notp->lhsp();
         }
+        if (const AstFuncRef* const refp = VN_CAST(nodep, FuncRef)) {
+            const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+            return canLowerNestedDisabledProperty(propp);
+        }
         if (isSingleOutcomeFirstMatchOperand(nodep)) return true;
         PropertyBinaryParts parts{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
         if (propertyBinaryParts(const_cast<AstNodeExpr*>(nodep), parts)) {
@@ -4341,8 +4358,13 @@ private:
     static bool isProcessFixedPropertyBinary(const AstNodeExpr* nodep) {
         PropertyBinaryParts parts{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
         if (!propertyBinaryParts(const_cast<AstNodeExpr*>(nodep), parts)) return false;
+        const bool hasNestedProperty = nodep->exists([](const AstFuncRef* const refp) {
+            const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+            return canLowerNestedDisabledProperty(propp);
+        });
         if ((parts.kind == PropertyBinaryKind::AND || parts.kind == PropertyBinaryKind::OR)
-            && !nodep->exists([](const AstImplication*) { return true; })) {
+            && !nodep->exists([](const AstImplication*) { return true; })
+            && !hasNestedProperty) {
             // A plain sequence `and`/`or` has endpoint semantics and is owned by the sequence
             // lowering paths.  An implication below the operator makes this unambiguously a
             // property-outcome composition, for which each operand publishes one Boolean result.
@@ -4354,7 +4376,8 @@ private:
                               || parts.lhsp->exists([](const AstSGotoRep*) { return true; })
                               || parts.rhsp->exists([](const AstSGotoRep*) { return true; })
                               || parts.lhsp->exists([](const AstImplication*) { return true; })
-                              || parts.rhsp->exists([](const AstImplication*) { return true; });
+                              || parts.rhsp->exists([](const AstImplication*) { return true; })
+                              || hasNestedProperty;
         return temporal && isSingleOutcomePropertyOperand(parts.lhsp)
                && isSingleOutcomePropertyOperand(parts.rhsp);
     }
@@ -4383,7 +4406,8 @@ private:
         });
     }
 
-    AstNode* lowerFixedPropertyBinary(AstNodeExpr* nodep, AstSenItem* semanticClockp) {
+    AstNode* lowerFixedPropertyBinary(AstNodeExpr* nodep, AstSenItem* semanticClockp,
+                                      AstNode* const onCancelp = nullptr) {
         FileLine* const flp = nodep->fileline();
         PropertyBinaryParts parts{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
         UASSERT_OBJ(propertyBinaryParts(nodep, parts), nodep,
@@ -4403,6 +4427,9 @@ private:
 
         AstVar* const resolvedp = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryResolved",
                                              m_modp->findBitDType()};
+        AstVar* const cancelledp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                              "__VpropertyBinaryCancelled",
+                                              m_modp->findBitDType()};
         AstVar* const leftDonep = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryLeftDone",
                                              m_modp->findBitDType()};
         AstVar* const leftPassp = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryLeftPass",
@@ -4411,12 +4438,24 @@ private:
             flp, VVarType::BLOCKTEMP, "__VpropertyBinaryRightDone", m_modp->findBitDType()};
         AstVar* const rightPassp = new AstVar{
             flp, VVarType::BLOCKTEMP, "__VpropertyBinaryRightPass", m_modp->findBitDType()};
-        for (AstVar* const varp : {resolvedp, leftDonep, leftPassp, rightDonep, rightPassp}) {
+        for (AstVar* const varp :
+             {resolvedp, cancelledp, leftDonep, leftPassp, rightDonep, rightPassp}) {
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             racep->addDeclsp(varp);
             racep->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                                            new AstConst{flp, AstConst::BitFalse{}}});
         }
+
+        const auto newCancelp = [&]() -> AstNode* {
+            AstBegin* const beginp = new AstBegin{flp, "", nullptr, true};
+            beginp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, cancelledp, VAccess::WRITE},
+                              new AstConst{flp, AstConst::BitTrue{}}});
+            beginp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, resolvedp, VAccess::WRITE},
+                              new AstConst{flp, AstConst::BitTrue{}}});
+            return beginp;
+        };
 
         const auto publishp = [&](AstNodeExpr* passp) -> AstNode* {
             AstBegin* const beginp = new AstBegin{flp, "", nullptr, true};
@@ -4506,8 +4545,15 @@ private:
                     VL_DO_DANGLING(pushDeletep(notp), notp);
                 }
                 PropertyBinaryParts nested{PropertyBinaryKind::IMPLIES, nullptr, nullptr};
-                if (propertyBinaryParts(operandp, nested)) {
-                    loweredp = lowerFixedPropertyBinary(operandp, semanticClockp);
+                if (AstFuncRef* const refp = VN_CAST(operandp, FuncRef)) {
+                    const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
+                    UASSERT_OBJ(canLowerNestedDisabledProperty(propp), refp,
+                                "Unsupported property operand reached binary lowering");
+                    loweredp = lowerNestedDisabledProperty(
+                        refp, new AstPExprClause{flp}, semanticClockp, newCancelp());
+                } else if (propertyBinaryParts(operandp, nested)) {
+                    loweredp
+                        = lowerFixedPropertyBinary(operandp, semanticClockp, newCancelp());
                 } else if (AstExprStmt* const itemp = VN_CAST(operandp, ExprStmt)) {
                     UASSERT_OBJ(isSingleOutcomeFirstMatchOperand(itemp), itemp,
                                 "Unsupported first_match reached property outcome lowering");
@@ -4535,6 +4581,10 @@ private:
         addBranch(rhsp, false);
         resultp->addStmtsp(racep);
         resultp->addStmtsp(new AstDisableFork{flp});
+        if (onCancelp) {
+            resultp->addStmtsp(
+                new AstIf{flp, new AstVarRef{flp, cancelledp, VAccess::READ}, onCancelp});
+        }
         return resultp;
     }
 
@@ -10802,6 +10852,14 @@ private:
         AstNodeCoverOrAssert* const assertionp = VN_CAST(nodep->backp(), NodeCoverOrAssert);
         const bool processNestedDisabledProperty
             = nestedDisabledPropertyConsequent(nodep) != nullptr;
+        const AstProperty* const directNestedDisabledPropertyp
+            = nestedDisabledPropertyOperand(nodep);
+        bool propertyBinaryNegated = false;
+        const AstNodeExpr* const unnegatedPropertyBinaryp
+            = stripPropertyNots(VN_AS(nodep->propp(), NodeExpr), propertyBinaryNegated);
+        const bool processFixedPropertyBinary
+            = !isProcessLinearPropertyConjunctionSpec(nodep)
+              && isProcessFixedPropertyBinary(unnegatedPropertyBinaryp);
         const bool nestedDisabledPropertyEosPass
             = processNestedDisabledProperty
               && !hasStrongSemantics(
@@ -10812,7 +10870,8 @@ private:
                 remainingPropertyRefp = refp;
             }
         });
-        if (remainingPropertyRefp && !processNestedDisabledProperty) {
+        if (remainingPropertyRefp && !processNestedDisabledProperty
+            && !directNestedDisabledPropertyp && !processFixedPropertyBinary) {
             remainingPropertyRefp->v3warn(
                 E_UNSUPPORTED,
                 "Unsupported: property instance inside a multi-cycle property expression");
@@ -10859,15 +10918,9 @@ private:
             return andp->propertyControl();
         }) && assertionp;
         const AstAbortOn* const processAbort = processAttemptAbort(nodep);
-        bool propertyBinaryNegated = false;
-        const AstNodeExpr* const unnegatedPropertyBinaryp
-            = stripPropertyNots(VN_AS(nodep->propp(), NodeExpr), propertyBinaryNegated);
         // The dedicated linear conjunction lowering retains the vacuous/nonvacuous state of
         // every implication operand.  Do not let the more general Boolean-outcome combiner
         // intercept that subset and turn vacuous successes into pass-action events.
-        const bool processFixedPropertyBinary
-            = !isProcessLinearPropertyConjunctionSpec(nodep)
-              && isProcessFixedPropertyBinary(unnegatedPropertyBinaryp);
         const bool processLivenessPropertyBinary
             = isProcessLivenessPropertyBinary(unnegatedPropertyBinaryp);
         const AstImplication* const livenessPropertyBinaryConsequentp
@@ -10876,7 +10929,28 @@ private:
         const AstPropNexttime* const nexttimeConsequentp = processNexttimeConsequent(nodep);
         const AstPropAlways* const boundedAlwaysConsequentp
             = processBoundedAlwaysConsequent(nodep);
-        if (livenessPropertyBinaryConsequentp) {
+        if (directNestedDisabledPropertyp) {
+            FileLine* const flp = nodep->propp()->fileline();
+            AstNodeExpr* propertyp = VN_AS(nodep->propp()->unlinkFrBack(), NodeExpr);
+            bool negated = false;
+            while (AstLogNot* const notp = VN_CAST(propertyp, LogNot)) {
+                if (!notp->fromProperty()) break;
+                negated = !negated;
+                propertyp = notp->lhsp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(notp), notp);
+            }
+            AstFuncRef* const refp = VN_AS(propertyp, FuncRef);
+            AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
+            addDynamicAttemptLocals(bodyp);
+            bodyp->addStmtsp(
+                lowerNestedDisabledProperty(refp, new AstPExprClause{flp}, semanticClockp));
+            if (negated) invertPExprClauses(bodyp);
+            AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
+            UASSERT_OBJ(assertionp, nodep, "Nested property operand has no enclosing assertion");
+            const bool eosPass = !hasStrongSemantics(getPropertyExprp(directNestedDisabledPropertyp));
+            pexprp->finalp(newProcessFinalOutcome(assertionp, negated ? !eosPass : eosPass));
+            nodep->propp(pexprp);
+        } else if (livenessPropertyBinaryConsequentp) {
             AstImplication* const implicationp
                 = VN_AS(nodep->propp()->unlinkFrBack(), Implication);
             AstPExpr* const pexprp = lowerLivenessPropertyBinaryConsequent(

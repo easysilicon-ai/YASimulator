@@ -536,7 +536,13 @@ class LinkParseVisitor final : public VNVisitor {
                 newfl->warnOff(V3ErrorCode::E_CONSTWRITTEN, true);
                 AstAssign* const assp
                     = new AstAssign{newfl, new AstParseRef{newfl, nodep->name()}, createValuep()};
-                if (nodep->lifetime().isAutomatic()) {
+                if (nodep->lifetime().isAutomatic()
+                    || (m_ftaskp
+                        && (VN_IS(m_ftaskp, Property) || VN_IS(m_ftaskp, Sequence)))) {
+                    // Property and sequence locals have one initializer execution per
+                    // evaluation attempt. Their declaration nodes deliberately retain NONE
+                    // lifetime until assertion lowering places them in an automatic attempt
+                    // frame, so select the automatic initializer wrapper explicitly here.
                     // May later make: new AstInitialAutomaticStmt{newfl, assp};
                     m_blockAddAutomaticStmtp = AstNode::addNext(m_blockAddAutomaticStmtp, assp);
                 } else {

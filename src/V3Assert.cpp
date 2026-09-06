@@ -2721,7 +2721,9 @@ class AssertVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstNodeVarRef* nodep) override {
+        // Automatic variables already hold the per-activation snapshot required by 16.5.1.
         if (m_inSampled && !nodep->user2() && !isAssertionRuntimeState(nodep)
+            && !nodep->varp()->lifetime().isAutomatic()
             && (m_sampleTemps || !nodep->varp()->isTemp())) {
             if (!nodep->access().isReadOnly()) {
                 nodep->v3warn(E_UNSUPPORTED,
