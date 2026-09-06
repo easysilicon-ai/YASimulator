@@ -3374,6 +3374,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         if (isImmediatePropertyOutcomeOperand(alwaysp->propp())) return true;
+        if (isFiniteExpandedSequenceOutcomeOperand(alwaysp->propp())) return true;
         if (!isLivenessPropertyOperand(alwaysp->propp())) return false;
         const AstNodeExpr* operandp = alwaysp->propp();
         bool negated = false;
@@ -3760,13 +3761,17 @@ class AssertNfaVisitor final : public VNVisitor {
         });
     }
 
-    static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
-        const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+    static bool isFiniteExpandedSequenceOutcomeOperand(const AstNodeExpr* const sequencep) {
         if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)) return false;
         size_t count = 0;
         return finiteSequenceExpansionCount(
                    sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
                && count > 1;
+    }
+
+    static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
+        const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
+        return isFiniteExpandedSequenceOutcomeOperand(sequencep);
     }
 
     static bool isDirectRangedLinearSequence(const AstNodeExpr* nodep) {
