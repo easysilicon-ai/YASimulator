@@ -241,7 +241,7 @@ private:
         m_dynamicPropLocals.clear();
         m_dynamicPropInits.clear();
     }
-    AstPropSpec* getPropertyExprp(const AstProperty* const propp) {
+    static AstPropSpec* getPropertyExprp(const AstProperty* const propp) {
         if (propp->untypedBodyp()) return VN_AS(propp->untypedBodyp(), PropSpec);
         // Statements in AstProperty: AstVar (ports/local vars),
         // AstInitialStaticStmt/AstInitialAutomaticStmt (var init), AstPropSpec (body).
@@ -253,6 +253,39 @@ private:
         }
         return VN_CAST(propExprp, PropSpec);
     }
+
+    static bool canLowerNestedDisabledProperty(const AstProperty* const propp) {
+        if (!propp || propp->recursive()) return false;
+        AstPropSpec* const specp = getPropertyExprp(propp);
+        if (!specp || !specp->disablep() || specp->sensesp()
+            || specp->propStrength() != VPropStrength::DEFAULT) {
+            return false;
+        }
+        for (const AstNode* stmtp = propp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (!varp->isIO() || varp->svaLocalFormal()) return false;
+            }
+        }
+        if (specp->propp()->exists([](const AstFuncRef* const refp) {
+                return VN_IS(refp->taskp(), Property) || VN_IS(refp->taskp(), Sequence);
+            })) {
+            return false;
+        }
+        return isFixedLinearSequence(VN_AS(specp->propp(), NodeExpr));
+    }
+
+    static const AstProperty*
+    nestedDisabledPropertyConsequent(const AstPropSpec* const specp) {
+        const AstImplication* const implp
+            = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())) {
+            return nullptr;
+        }
+        const AstFuncRef* const refp = VN_CAST(implp->rhsp(), FuncRef);
+        const AstProperty* const propp = refp ? VN_CAST(refp->taskp(), Property) : nullptr;
+        return canLowerNestedDisabledProperty(propp) ? propp : nullptr;
+    }
+
     static bool isFixedLinearSequence(const AstNodeExpr* nodep) {
         // This predicate classifies sequence syntax only.  In particular, a property
         // implication must be decomposed by isLinearImplicationTree; treating the complete
@@ -2549,6 +2582,55 @@ private:
         resultp->addStmtsp(racep);
         resultp->addStmtsp(new AstDisableFork{flp});
         VL_DO_DANGLING(pushDeletep(condp), condp);
+        return resultp;
+    }
+
+    AstNode* lowerNestedDisabledProperty(AstFuncRef* const funcrefp, AstNode* const onMatchp,
+                                         AstSenItem* const semanticClockp) {
+        FileLine* const flp = funcrefp->fileline();
+        const AstProperty* const propp = VN_AS(funcrefp->taskp(), Property);
+        UASSERT_OBJ(canLowerNestedDisabledProperty(propp), funcrefp,
+                    "Unsupported nested property reached process lowering");
+        AstPropSpec* const specp = cloneNestedPropertySpec(funcrefp, propp);
+        UASSERT_OBJ(!specp->sensesp() && specp->disablep(), specp,
+                    "Nested property lost its inherited clock or disable condition");
+        AstNodeExpr* const disablep = specp->disablep()->unlinkFrBack();
+        AstNodeExpr* const bodyExprp = VN_AS(specp->propp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(pushDeletep(specp), specp);
+        VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
+
+        AstNode* const loweredBodyp = lowerFixedLinearSequence(
+            bodyExprp, onMatchp, m_underCover ? LinearRejectKind::NONE : LinearRejectKind::FAIL,
+            semanticClockp);
+
+        // The disable condition belongs to this nested property activation, not to the whole
+        // outer property.  Suppress an endpoint that coincides with disable becoming true, and
+        // race the remaining evaluation against a live asynchronous watcher.  Completing the
+        // watcher publishes no outcome, which cancels the enclosing implication attempt without
+        // turning it into success, failure, or vacuity.
+        std::vector<AstPExprClause*> clauses;
+        loweredBodyp->foreach(
+            [&](AstPExprClause* const clausep) { clauses.push_back(clausep); });
+        for (AstPExprClause* const clausep : clauses) {
+            VNRelinker relinker;
+            clausep->unlinkFrBack(&relinker);
+            relinker.relink(new AstIf{
+                flp, new AstLogNot{flp, cloneAbortCondition(disablep, /*synchronous=*/false)},
+                clausep});
+        }
+
+        AstBegin* const bodyBranchp = new AstBegin{flp, "", loweredBodyp, true};
+        AstBegin* const disableBranchp = new AstBegin{flp, "", nullptr, true};
+        disableBranchp->addStmtsp(
+            new AstWait{flp, cloneAbortCondition(disablep, /*synchronous=*/false), nullptr});
+
+        AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
+        racep->immediateStart(true);
+        racep->addForksp(bodyBranchp);
+        racep->addForksp(disableBranchp);
+        AstBegin* const resultp = new AstBegin{flp, "", racep, true};
+        resultp->addStmtsp(new AstDisableFork{flp});
+        VL_DO_DANGLING(pushDeletep(disablep), disablep);
         return resultp;
     }
 
@@ -7011,7 +7093,27 @@ private:
         const auto lowerConsequent = [&](AstNodeExpr* consequencep, AstNode* branchMatchp,
                                          AstSenItem* sourceClockp) -> AstNode* {
             AstNode* continuationp = nullptr;
-            if (AstAbortOn* const abortp = VN_CAST(consequencep, AbortOn)) {
+            AstFuncRef* const propertyRefp = VN_CAST(consequencep, FuncRef);
+            const AstProperty* const nestedPropp
+                = propertyRefp ? VN_CAST(propertyRefp->taskp(), Property) : nullptr;
+            if (nestedPropp) {
+                UASSERT_OBJ(canLowerNestedDisabledProperty(nestedPropp), propertyRefp,
+                            "Unsupported property reference reached implication lowering");
+                continuationp
+                    = lowerNestedDisabledProperty(propertyRefp, branchMatchp, sourceClockp);
+                if (!implp->isOverlapped()) {
+                    if (sourceClockp) {
+                        continuationp = makeMulticlockWait(
+                            flp, sourceClockp, /*allowCurrentTick=*/false, continuationp);
+                    } else {
+                        AstBegin* const delayedp = new AstBegin{flp, "", nullptr, true};
+                        delayedp->addStmtsp(
+                            new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
+                        delayedp->addStmtsp(continuationp);
+                        continuationp = delayedp;
+                    }
+                }
+            } else if (AstAbortOn* const abortp = VN_CAST(consequencep, AbortOn)) {
                 UASSERT_OBJ(isProcessAbortBody(abortp->propp()), abortp,
                             "Unsupported abort consequent reached process lowering");
                 const VAbortKind kind = abortp->kind();
@@ -7523,35 +7625,37 @@ private:
         return canInlineNestedPropertyExpr(propp, visiting);
     }
 
-    void substituteNestedPropertyExpr(AstFuncRef* funcrefp, const AstProperty* propp) {
-        const AstPropSpec* const specp = getPropertyExprp(propp);
+    AstPropSpec* cloneNestedPropertySpec(AstFuncRef* const funcrefp,
+                                         const AstProperty* const propp) {
+        AstPropSpec* const specp = getPropertyExprp(propp);
         UASSERT_OBJ(specp, funcrefp, "Property has no body PropSpec");
-        AstNodeExpr* clonedp = VN_AS(specp->propp(), NodeExpr)->cloneTree(false);
+        AstPropSpec* clonedp = specp->cloneTree(false);
         const V3TaskConnects tconnects = V3Task::taskConnects(funcrefp, propp->stmtsp());
         std::unordered_map<const AstVar*, AstNodeExpr*> portMap;
         for (const auto& tconnect : tconnects) {
             portMap[tconnect.first] = tconnect.second->exprp();
         }
-        if (AstVarRef* const rootRefp = VN_CAST(clonedp, VarRef)) {
-            const auto it = portMap.find(rootRefp->varp());
-            if (it != portMap.end()) {
-                clonedp = it->second->cloneTree(false);
-                VL_DO_DANGLING(pushDeletep(rootRefp), rootRefp);
-            }
-        } else {
-            clonedp->foreach([&](AstVarRef* refp) {
-                const auto it = portMap.find(refp->varp());
-                if (it == portMap.end()) return;
-                refp->replaceWith(it->second->cloneTree(false));
-                VL_DO_DANGLING(pushDeletep(refp), refp);
-            });
-        }
+        clonedp->foreach([&](AstVarRef* const refp) {
+            const auto it = portMap.find(refp->varp());
+            if (it == portMap.end()) return;
+            refp->replaceWith(it->second->cloneTree(false));
+            VL_DO_DANGLING(pushDeletep(refp), refp);
+        });
         clonedp = VN_AS(
             V3Width::widthParamsLateEdit(clonedp, /*suppressWarnings=*/!propp->untypedBodyp()),
-            NodeExpr);
+            PropSpec);
         for (const auto& tconnect : tconnects) {
             pushDeletep(tconnect.second->exprp()->unlinkFrBack());
         }
+        return clonedp;
+    }
+
+    void substituteNestedPropertyExpr(AstFuncRef* funcrefp, const AstProperty* propp) {
+        AstPropSpec* const instancep = cloneNestedPropertySpec(funcrefp, propp);
+        UASSERT_OBJ(!instancep->sensesp() && !instancep->disablep(), instancep,
+                    "Expression-inline property retained a clock or disable condition");
+        AstNodeExpr* const clonedp = VN_AS(instancep->propp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(pushDeletep(instancep), instancep);
         funcrefp->replaceWith(clonedp);
         VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
     }
@@ -10444,6 +10548,23 @@ private:
         VL_RESTORER(m_underCover);
         m_underCover = VN_IS(nodep->backp(), Cover);
         AstNodeCoverOrAssert* const assertionp = VN_CAST(nodep->backp(), NodeCoverOrAssert);
+        const bool processNestedDisabledProperty
+            = nestedDisabledPropertyConsequent(nodep) != nullptr;
+        AstFuncRef* remainingPropertyRefp = nullptr;
+        nodep->propp()->foreach([&](AstFuncRef* const refp) {
+            if (!remainingPropertyRefp && VN_IS(refp->taskp(), Property)) {
+                remainingPropertyRefp = refp;
+            }
+        });
+        if (remainingPropertyRefp && !processNestedDisabledProperty) {
+            remainingPropertyRefp->v3warn(
+                E_UNSUPPORTED,
+                "Unsupported: property instance inside a multi-cycle property expression");
+            AstNode* const oldp = nodep->propp()->unlinkFrBack();
+            nodep->propp(new AstConst{oldp->fileline(), AstConst::BitFalse{}});
+            pushDeletep(oldp);
+            deleteDynamicAttemptLocals();
+        }
         const bool isExpect = assertionp && assertionp->userType() == VAssertType::EXPECT;
         const AstSConsRep* const expectFiniteRepp
             = isExpect ? VN_CAST(nodep->propp(), SConsRep) : nullptr;
@@ -10948,6 +11069,7 @@ private:
                     && !hasSequenceMatchItems(VN_AS(nodep->propp(), NodeExpr))
                     && isLinearImplicationTree(VN_AS(nodep->propp(), NodeExpr)))
                    || hasNestedLinearImplication(VN_AS(nodep->propp(), NodeExpr))
+                   || processNestedDisabledProperty
                    || isProcessFixedConjunctionSpec(nodep)
                    || (isProcessMulticlockSpec(nodep)
                        && isLinearImplicationTree(VN_AS(nodep->propp(), NodeExpr)))

@@ -41,6 +41,10 @@ module t (
 
   assert property (@(posedge clk) a |-> p_disabled_nested) $display("pass");
 
+  // A disabled property below a property-outcome composition needs cancellation to propagate
+  // through that outcome tree.  Keep this boundary explicit until nested property-or owns it.
+  assert property (@(posedge clk) (a |-> p_disabled_nested) or d);
+
   // A nexttime operand nested below property 'or' needs the general property-outcome attempt
   // plan before an antecedent match-item capture can flow through it.
   assert property (@(posedge clk) (a, nfa_saved = b) |->
