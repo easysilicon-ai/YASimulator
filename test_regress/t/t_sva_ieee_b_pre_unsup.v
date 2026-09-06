@@ -27,10 +27,6 @@ module t (
     (first_match((a ##1 b) or (c ##2 d)), note_match());
   endsequence
 
-  sequence multicycle_s;
-    b ##1 c;
-  endsequence
-
   // A destination clock embedded without the clock-flow operators supported by the process
   // lowerer must be rejected instead of silently sampled on clk.
   c_clock_handoff: cover property (@(posedge clk)
@@ -50,14 +46,15 @@ module t (
   a_first_nested_throughout: assert property (@(posedge clk)
       first_match((a, note_match()) throughout (b ##1 c), note_match()));
 
-  // The first_match item is direct, but its unbounded search has a multi-cycle endpoint.
-  a_first_unbounded_multicycle: assert property (@(posedge clk)
-      first_match(a ##[1:$] (b ##1 c), note_match()));
+  // An open range whose suffix itself branches needs a general unbounded endpoint graph. The
+  // fixed-linear multi-cycle suffix is covered by t_first_match_unbounded_suffix.
+  a_first_unbounded_branching_suffix: assert property (@(posedge clk)
+      first_match(a ##[1:$] ((b ##1 c) or (c ##2 d)), note_match()));
 
-  // A ranged search whose endpoint is itself multi-cycle needs a general endpoint producer
-  // before both the inner and outer match items can retain their original execution order.
-  a_first_multicycle_item: assert property (@(posedge clk)
-      first_match(a ##[1:2] (multicycle_s, note_match()), note_match()));
+  // An occurrence repetition has a variable completion endpoint and cannot use the fixed-state
+  // suffix queue even when its repetition count is exact.
+  a_first_unbounded_goto_suffix: assert property (@(posedge clk)
+      first_match(a ##[1:$] b[->2], note_match()));
 
   property first_branch_local_p;
     int payload;

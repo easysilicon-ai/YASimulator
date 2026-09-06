@@ -1708,3 +1708,13 @@ a stage complete:
   complex tristate expressions, non-VPI top-level X/Z injection, DPI open arrays,
   dynamically sized DPI compounds, and other language-wide operators are still
   outside the verified contract.
+- 2026-09-07: Extended an unbounded `first_match` search through a fixed linear
+  multi-cycle suffix with nested sequence match items. Each eligible range endpoint
+  starts a bounded suffix token carrying its own due tick, state, and complete copy of
+  the property-local payload; FIFO endpoint processing selects the earliest success
+  without sharing values between overlapping root attempts. Exact tests cover a failed
+  first candidate followed by success, adjacent overlapping attempts, direct cover and
+  assert actions, implication antecedent/consequent use, lower bound zero, and
+  asynchronous `disable iff` cancellation with recovery. A goto-repetition suffix has
+  an explicit negative regression and remains a clean Unsupported boundary rather than
+  entering the fixed-state lowerer.

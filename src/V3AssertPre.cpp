@@ -3074,20 +3074,20 @@ private:
         }
     }
 
-    struct NonConsSuffixTokenQueues final {
+    struct TemporalStateTokenQueues final {
         AstVar* duep;
         AstVar* statep;
         std::vector<AstVar*> localsp;
     };
 
-    static void addNonConsSuffixToken(AstBegin* bodyp, FileLine* flp,
-                                      const NonConsSuffixTokenQueues& queues, AstNodeExpr* duep,
+    static void addTemporalStateToken(AstBegin* bodyp, FileLine* flp,
+                                      const TemporalStateTokenQueues& queues, AstNodeExpr* duep,
                                       AstNodeExpr* statep,
                                       const std::vector<AstVar*>& valueLocals) {
         bodyp->addStmtsp(newQueuePushBack(flp, queues.duep, duep));
         bodyp->addStmtsp(newQueuePushBack(flp, queues.statep, statep));
         UASSERT_OBJ(queues.localsp.size() == valueLocals.size(), bodyp,
-                    "Nonconsecutive suffix payload queues are misaligned");
+                    "Temporal state-token payload queues are misaligned");
         for (size_t index = 0; index < valueLocals.size(); ++index) {
             bodyp->addStmtsp(
                 newQueuePushBack(flp, queues.localsp[index],
@@ -3230,7 +3230,7 @@ private:
 
         AstNodeDType* const uint32DTypep = repp->findBasicDType(VBasicDTypeKwd::UINT32);
         AstNodeDType* const uint64DTypep = repp->findUInt64DType();
-        NonConsSuffixTokenQueues queues{
+        TemporalStateTokenQueues queues{
             newAutomaticQueue(flp, "__VnonConsSuffixDueQueue", uint64DTypep),
             newAutomaticQueue(flp, "__VnonConsSuffixStateQueue", uint32DTypep),
             {}};
@@ -3331,7 +3331,7 @@ private:
                     acceptedp->addStmtsp(new AstPExprClause{flp});
                 }
             } else {
-                addNonConsSuffixToken(
+                addTemporalStateToken(
                     acceptedp, flp, queues,
                     new AstAdd{
                         flp, new AstVarRef{flp, cyclep, VAccess::READ},
@@ -3404,7 +3404,7 @@ private:
         }
         AstBegin* const publishp = new AstBegin{flp, "", nullptr, true};
         for (const auto& initial : initialStates) {
-            addNonConsSuffixToken(publishp, flp, queues,
+            addTemporalStateToken(publishp, flp, queues,
                                   new AstAdd{flp, new AstVarRef{flp, cyclep, VAccess::READ},
                                              new AstConst{flp, AstConst::Unsized64{},
                                                           static_cast<uint64_t>(initial.second)}},
@@ -3443,7 +3443,8 @@ private:
                 newQueuePopFront(flp, queues.localsp[index], suffixLocals[index]));
         }
         AstBegin* const futurep = new AstBegin{flp, "", nullptr, true};
-        addNonConsSuffixToken(futurep, flp, queues, new AstVarRef{flp, duep, VAccess::READ},
+        addTemporalStateToken(futurep, flp, queues,
+                              new AstVarRef{flp, duep, VAccess::READ},
                               new AstVarRef{flp, statep, VAccess::READ}, suffixLocals);
         AstIf* const dueCheckp = new AstIf{flp,
                                            new AstLte{flp, new AstVarRef{flp, duep, VAccess::READ},
@@ -5661,6 +5662,30 @@ private:
         const uint64_t hi = VN_AS(delayp->rhsp(), Const)->toUQuad();
         return hi >= lo && hi - lo + 1 <= static_cast<uint64_t>(v3Global.opt.assertUnrollLimit())
                && hi <= static_cast<uint64_t>(std::numeric_limits<int>::max());
+    }
+
+    // An open delay followed by a fixed multi-cycle suffix starts one new suffix evaluation on
+    // every assertion clock. The suffix is finite, so a runtime token queue can retain each
+    // candidate's progress and payload until first_match selects the earliest completed token.
+    static const AstSExpr* unboundedFirstMatchMultiCycleSuffix(const AstNodeExpr* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || !delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
+            || !isFixedLinearSequence(sexprp->exprp())
+            || !hasMultiCycleSva(sexprp->exprp())
+            || sexprp->exprp()->exists([](const AstSGotoRep*) { return true; })
+            || sexprp->exprp()->exists([](const AstSClocked*) { return true; })) {
+            return nullptr;
+        }
+        if (sexprp->preExprp()
+            && (!isFixedLinearSequence(sexprp->preExprp())
+                || sexprp->preExprp()->exists([](const AstSClocked*) { return true; }))) {
+            return nullptr;
+        }
+        bool exceeds = false;
+        fixedScheduleEndOffset(sexprp->exprp(), 0, exceeds);
+        return exceeds ? nullptr : sexprp;
     }
 
     static bool isLinearPropertyDisjunction(const AstNodeExpr* nodep) {
@@ -9934,6 +9959,248 @@ private:
         return itemsp;
     }
 
+    // Advance every fixed-suffix candidate of ##[N:$] in one attempt-owned queue. Each queue
+    // record is an endpoint token containing its due clock, suffix state, and a complete copy of
+    // the assertion locals. Processing records in launch order makes the first successful token
+    // the earliest match; setting done immediately suppresses later candidates and side effects.
+    AstNode* lowerUnboundedFirstMatchMultiCycleSuffix(AstSExpr* rangedp, AstNode* onMatchp,
+                                                       LinearRejectKind rejectKind) {
+        FileLine* const flp = rangedp->fileline();
+        AstDelay* const delayp = VN_AS(rangedp->delayp(), Delay);
+        const unsigned lo = VN_AS(delayp->lhsp(), Const)->toUInt();
+        AstNodeExpr* const prefixp
+            = rangedp->preExprp()
+                  ? rangedp->preExprp()->unlinkFrBack()
+                  : static_cast<AstNodeExpr*>(new AstConst{flp, AstConst::BitTrue{}});
+        AstNodeExpr* const suffixp = rangedp->exprp()->unlinkFrBack();
+        const std::vector<AstVar*> attemptLocals = m_dynamicPropLocals;
+
+        AstBegin* const searchp = new AstBegin{flp, "", nullptr, true};
+        std::unordered_map<const AstVar*, AstVar*> suffixLocalMap;
+        std::vector<AstVar*> suffixLocals;
+        for (AstVar* const localp : attemptLocals) {
+            AstVar* const scratchp
+                = new AstVar{localp->fileline(), VVarType::BLOCKTEMP,
+                             m_propVarNames.get(localp) + "__firstMatchSuffix", localp->dtypep()};
+            copyOriginalName(scratchp, localp);
+            scratchp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            suffixLocalMap.emplace(localp, scratchp);
+            suffixLocals.push_back(scratchp);
+            searchp->addDeclsp(scratchp);
+        }
+        rebindAttemptLocals(suffixp, suffixLocalMap);
+        rebindAttemptLocals(onMatchp, suffixLocalMap);
+
+        struct State final {
+            unsigned id;
+            int offset;
+            unsigned nextId;
+            int nextOffset;
+            bool final;
+            std::vector<FixedPathCheck> checks;
+        };
+        std::map<int, std::vector<FixedPathCheck>> offsetChecks;
+        const int suffixEnd = flattenFixedPathChecks(suffixp, 0, offsetChecks);
+        UASSERT_OBJ(suffixEnd >= 0 && !offsetChecks.empty(), suffixp,
+                    "Unflattenable unbounded first_match suffix");
+        std::vector<State> states;
+        for (const auto& pair : offsetChecks) {
+            states.push_back(State{static_cast<unsigned>(states.size()), pair.first, 0U, 0, false,
+                                   pair.second});
+        }
+        for (size_t index = 0; index < states.size(); ++index) {
+            if (index + 1 < states.size()) {
+                states[index].nextId = states[index + 1].id;
+                states[index].nextOffset = states[index + 1].offset;
+            } else {
+                states[index].final = true;
+            }
+        }
+
+        AstNodeDType* const uint32DTypep = rangedp->findBasicDType(VBasicDTypeKwd::UINT32);
+        AstNodeDType* const uint64DTypep = rangedp->findUInt64DType();
+        TemporalStateTokenQueues queues{
+            newAutomaticQueue(flp, "__VfirstMatchSuffixDueQueue", uint64DTypep),
+            newAutomaticQueue(flp, "__VfirstMatchSuffixStateQueue", uint32DTypep), {}};
+        searchp->addDeclsp(queues.duep);
+        searchp->addDeclsp(queues.statep);
+        for (AstVar* const localp : attemptLocals) {
+            AstVar* const queuep = newAutomaticQueue(
+                flp, m_propVarNames.get(localp) + "__firstMatchSuffixQueue", localp->dtypep());
+            queues.localsp.push_back(queuep);
+            searchp->addDeclsp(queuep);
+        }
+
+        AstVar* const cyclep
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixCycle", uint64DTypep};
+        AstVar* const duep
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixDue", uint64DTypep};
+        AstVar* const statep
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixState", uint32DTypep};
+        AstVar* const pendingp
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixPending", uint32DTypep};
+        AstVar* const indexp
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixIndex", uint32DTypep};
+        AstVar* const tokenActivep = new AstVar{
+            flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixTokenActive", rangedp->findBitDType()};
+        AstVar* const donep
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixDone",
+                         rangedp->findBitDType()};
+        for (AstVar* const varp : {cyclep, duep, statep, pendingp, indexp, tokenActivep, donep}) {
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            searchp->addDeclsp(varp);
+        }
+        searchp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, cyclep, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::Unsized64{}, lo}});
+        searchp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, donep, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::BitFalse{}}});
+
+        AstVar* disableCntp = nullptr;
+        AstVar* initialCntp = nullptr;
+        if (m_disablep) {
+            disableCntp
+                = new AstVar{flp, VVarType::MODULETEMP, m_disableCntNames.get(""), uint32DTypep};
+            disableCntp->lifetime(VLifetime::STATIC_EXPLICIT);
+            AstAssign* const incrp
+                = new AstAssign{flp, new AstVarRef{flp, disableCntp, VAccess::WRITE},
+                                new AstAdd{flp, new AstVarRef{flp, disableCntp, VAccess::READ},
+                                           new AstConst{flp, 1U}}};
+            disableCntp->addNextHere(
+                new AstAlways{flp, VAlwaysKwd::ALWAYS,
+                              new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                                                 m_disablep->cloneTree(false)}},
+                              incrp});
+            m_modp->addStmtsp(disableCntp);
+            initialCntp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                     "__VfirstMatchSuffixDisableEpoch", uint32DTypep};
+            initialCntp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            searchp->addDeclsp(initialCntp);
+            searchp->addStmtsp(new AstAssign{flp,
+                                             new AstVarRef{flp, initialCntp, VAccess::WRITE},
+                                             new AstVarRef{flp, disableCntp, VAccess::READ}});
+        }
+        const auto activep = [&]() -> AstNodeExpr* {
+            if (!disableCntp) return new AstConst{flp, AstConst::BitTrue{}};
+            return new AstEq{flp, new AstVarRef{flp, initialCntp, VAccess::READ},
+                             new AstVarRef{flp, disableCntp, VAccess::READ}};
+        };
+
+        if (lo) {
+            searchp->addStmtsp(new AstDelay{flp, new AstConst{flp, lo}, /*isCycle=*/true});
+        }
+
+        AstCaseItem* caseItemsp = nullptr;
+        for (const State& state : states) {
+            AstBegin* const stateBodyp = new AstBegin{flp, "", nullptr, true};
+            stateBodyp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, tokenActivep, VAccess::WRITE},
+                new AstConst{flp, AstConst::BitTrue{}}});
+            for (const FixedPathCheck& check : state.checks) {
+                if (check.condp) {
+                    stateBodyp->addStmtsp(new AstIf{
+                        flp, new AstVarRef{flp, tokenActivep, VAccess::READ},
+                        new AstAssign{flp,
+                                      new AstVarRef{flp, tokenActivep, VAccess::WRITE},
+                                      check.condp->cloneTreePure(false)}});
+                } else if (check.itemsp) {
+                    stateBodyp->addStmtsp(
+                        new AstIf{flp, new AstVarRef{flp, tokenActivep, VAccess::READ},
+                                  check.itemsp->cloneTree(true)});
+                }
+            }
+            AstBegin* const acceptedp = new AstBegin{flp, "", nullptr, true};
+            if (state.final) {
+                acceptedp->addStmtsp(new AstAssign{
+                    flp, new AstVarRef{flp, donep, VAccess::WRITE},
+                    new AstConst{flp, AstConst::BitTrue{}}});
+                acceptedp->addStmtsp(onMatchp);
+            } else {
+                addTemporalStateToken(
+                    acceptedp, flp, queues,
+                    new AstAdd{
+                        flp, new AstVarRef{flp, cyclep, VAccess::READ},
+                        new AstConst{flp, AstConst::Unsized64{},
+                                     static_cast<uint64_t>(state.nextOffset - state.offset)}},
+                    new AstConst{flp, state.nextId}, suffixLocals);
+            }
+            stateBodyp->addStmtsp(
+                new AstIf{flp, new AstVarRef{flp, tokenActivep, VAccess::READ}, acceptedp});
+            AstCaseItem* const itemp
+                = new AstCaseItem{flp, new AstConst{flp, state.id}, stateBodyp};
+            caseItemsp = AstNode::addNextNull(caseItemsp, itemp);
+        }
+        AstCase* const stateCasep = new AstCase{
+            flp, VCaseType::CT_CASE, new AstVarRef{flp, statep, VAccess::READ}, caseItemsp};
+
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->unroll(VOptionBool::OPT_FALSE);
+        loopp->addStmtsp(new AstLoopTest{
+            flp, loopp,
+            new AstLogAnd{flp, activep(),
+                          new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}}});
+        AstBegin* const publishp = new AstBegin{flp, "", nullptr, true};
+        addTemporalStateToken(
+            publishp, flp, queues,
+            new AstAdd{flp, new AstVarRef{flp, cyclep, VAccess::READ},
+                       new AstConst{flp, AstConst::Unsized64{},
+                                    static_cast<uint64_t>(states.front().offset)}},
+            new AstConst{flp, states.front().id}, attemptLocals);
+        loopp->addStmtsp(publishp);
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                       newQueueSize(flp, queues.duep)});
+        loopp->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, indexp, VAccess::WRITE},
+                          new AstConst{flp, 0U}});
+        AstLoop* const tokenLoopp = new AstLoop{flp};
+        tokenLoopp->unroll(VOptionBool::OPT_FALSE);
+        tokenLoopp->addStmtsp(
+            new AstLoopTest{flp, tokenLoopp,
+                            new AstLt{flp, new AstVarRef{flp, indexp, VAccess::READ},
+                                      new AstVarRef{flp, pendingp, VAccess::READ}}});
+        tokenLoopp->addStmtsp(newQueuePopFront(flp, queues.duep, duep));
+        tokenLoopp->addStmtsp(newQueuePopFront(flp, queues.statep, statep));
+        for (size_t index = 0; index < suffixLocals.size(); ++index) {
+            tokenLoopp->addStmtsp(
+                newQueuePopFront(flp, queues.localsp[index], suffixLocals[index]));
+        }
+        AstBegin* const futurep = new AstBegin{flp, "", nullptr, true};
+        addTemporalStateToken(futurep, flp, queues,
+                              new AstVarRef{flp, duep, VAccess::READ},
+                              new AstVarRef{flp, statep, VAccess::READ}, suffixLocals);
+        AstNodeExpr* const canRunp
+            = new AstLogAnd{flp, activep(),
+                            new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}};
+        AstIf* const dueCheckp = new AstIf{
+            flp,
+            new AstLogAnd{flp, canRunp,
+                          new AstLte{flp, new AstVarRef{flp, duep, VAccess::READ},
+                                     new AstVarRef{flp, cyclep, VAccess::READ}}},
+            stateCasep, futurep};
+        tokenLoopp->addStmtsp(dueCheckp);
+        tokenLoopp->addStmtsp(new AstAssign{
+            flp, new AstVarRef{flp, indexp, VAccess::WRITE},
+            new AstAdd{flp, new AstVarRef{flp, indexp, VAccess::READ},
+                       new AstConst{flp, 1U}}});
+        loopp->addStmtsp(tokenLoopp);
+        AstBegin* const advancep = new AstBegin{flp, "", nullptr, true};
+        advancep->addStmtsp(new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
+        advancep->addStmtsp(new AstAssign{
+            flp, new AstVarRef{flp, cyclep, VAccess::WRITE},
+            new AstAdd{flp, new AstVarRef{flp, cyclep, VAccess::READ},
+                       new AstConst{flp, AstConst::Unsized64{}, 1ULL}}});
+        loopp->addStmtsp(new AstIf{
+            flp,
+            new AstLogAnd{flp, activep(),
+                          new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}},
+            advancep});
+        searchp->addStmtsp(loopp);
+
+        AstNode* const resultp = lowerFixedLinearSequence(prefixp, searchp, rejectKind);
+        VL_DO_DANGLING(pushDeletep(suffixp), suffixp);
+        VL_DO_DANGLING(pushDeletep(rangedp), rangedp);
+        return resultp;
+    }
+
     AstNode* lowerFirstMatchItems(AstExprStmt* nodep, AstNode* onMatchp,
                                   LinearRejectKind rejectKind, bool* handlesDisablep = nullptr) {
         AstSFirstMatch* const firstp = VN_CAST(nodep->resultp(), SFirstMatch);
@@ -9955,6 +10222,8 @@ private:
         const bool branchingLinear = isLinearPropertyDisjunction(sequencep);
         const bool unboundedBranching = isUnboundedFirstMatchDisjunction(sequencep);
         const bool finiteExpanded = isFiniteRangedFirstMatchMultiCycleSuffix(sequencep);
+        const bool unboundedMultiCycle
+            = unboundedFirstMatchMultiCycleSuffix(sequencep) != nullptr;
         const bool finiteParallel
             = isFiniteAndSequenceWithinLimit(VN_CAST(sequencep, SAnd))
               || isFiniteIntersectSequenceWithinLimit(VN_CAST(sequencep, SIntersect))
@@ -9966,6 +10235,7 @@ private:
                                                       [](const AstSClocked*) { return true; })));
         const bool supportedNestedItems
             = fixedLinear || branchingLinear || unboundedBranching || finiteExpanded
+              || unboundedMultiCycle
               || finiteParallel
               || (supportedRangePrefix && hasOnlyDirectItem(sequenceSExprp->exprp()));
         if (!supportedNestedItems) {
@@ -9985,7 +10255,7 @@ private:
                                     && VN_IS(delayp->lhsp(), Const) && supportedRangePrefix
                                     && !hasMultiCycleSva(sexprp->exprp());
         if (!fixedLinear && !branchingLinear && !unboundedBranching && !finiteExpanded
-            && !finiteParallel && !finiteRange && !unboundedRange) {
+            && !unboundedMultiCycle && !finiteParallel && !finiteRange && !unboundedRange) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: first_match with sequence match items on a non-linear "
                           "or unbounded sequence (IEEE 1800-2023 16.9.8, 16.11)");
@@ -10047,6 +10317,13 @@ private:
             bodyp->addStmtsp(lowerFixedLinearSequence(prefixp, suffixSearchp, rejectKind));
             VL_DO_DANGLING(pushDeletep(suffixp), suffixp);
             VL_DO_DANGLING(pushDeletep(rangedp), rangedp);
+            return bodyp;
+        }
+        if (unboundedMultiCycle) {
+            if (handlesDisablep) *handlesDisablep = true;
+            AstSExpr* const rangedp = VN_AS(firstp->lhsp()->unlinkFrBack(), SExpr);
+            bodyp->addStmtsp(
+                lowerUnboundedFirstMatchMultiCycleSuffix(rangedp, matchedp, rejectKind));
             return bodyp;
         }
         if (finiteParallel) {
