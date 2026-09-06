@@ -5,4 +5,13 @@
 %Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:14:31: Unsupported: bounded always sequence 'or' endpoint expansion exceeds --assert-unroll-limit
    14 |       always [0:1] ((a ##1 b) or (a ##[1:1025] b)));
       |                               ^~
+%Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:17:36: Unsupported: bounded always sequence 'and' endpoint expansion exceeds --assert-unroll-limit
+   17 |       always [0:1] ((a ##[1:33] b) and (a ##[1:33] b)));
+      |                                    ^~~
+%Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:20:23: Unsupported: bounded always within endpoint expansion exceeds --assert-unroll-limit
+   20 |       always [0:1] (a within (a ##1024 b)));
+      |                       ^~~~~~
+%Error-UNSUPPORTED: t/t_prop_always_limit_unsup.v:23:36: Unsupported: bounded always intersect endpoint expansion exceeds --assert-unroll-limit
+   23 |       always [0:1] ((a ##[1:33] b) intersect (a ##[1:33] b)));
+      |                                    ^~~~~~~~~
 %Error: Exiting due to

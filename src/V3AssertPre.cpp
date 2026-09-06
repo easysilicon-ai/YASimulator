@@ -927,6 +927,19 @@ private:
                       <= static_cast<uint64_t>(limit);
     }
 
+    static const AstSWithin* finiteBoundedAlwaysWithinOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSWithin* const withinp = VN_CAST(operandp, SWithin);
+        return isFiniteWithinSequence(withinp) ? withinp : nullptr;
+    }
+
     static const AstSWithin* finiteWithinOperand(const AstPropSpec* specp) {
         const AstNodeExpr* exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
         if (const AstImplication* const implp = VN_CAST(exprp, Implication)) {
@@ -1085,6 +1098,25 @@ private:
         return finiteParallelExpansionCount(andp, unsignedLimit, count);
     }
 
+    // A bounded always child consumes one Boolean outcome from a finite sequence conjunction.
+    // This includes the common single-cycle implication form even when the conjunction has only
+    // one endpoint pair: the two operands can finish on different ticks and therefore cannot be
+    // reduced to one sampled Boolean expression.
+    static const AstSAnd* finiteBoundedAlwaysAndOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSThroughout* const throughoutp = VN_CAST(operandp, SThroughout);
+        const AstSAnd* const andp
+            = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
+        return isFiniteAndSequence(andp) ? andp : nullptr;
+    }
+
     static bool isProcessFiniteAndSpec(const AstPropSpec* specp) {
         const AstSAnd* const andp = finiteAndOperand(specp);
         if (!andp) return false;
@@ -1168,6 +1200,19 @@ private:
         const size_t unsignedLimit = static_cast<size_t>(limit);
         size_t count = 0;
         return finiteParallelExpansionCount(intersectp, unsignedLimit, count);
+    }
+
+    static const AstSIntersect* finiteBoundedAlwaysIntersectOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSIntersect* const intersectp = VN_CAST(operandp, SIntersect);
+        return isFiniteIntersectSequence(intersectp) ? intersectp : nullptr;
     }
 
     static bool isProcessFiniteIntersectSpec(const AstPropSpec* specp) {
@@ -4445,6 +4490,11 @@ private:
             || isLinearPropertyDisjunction(operandp)) {
             return true;
         }
+        if (finiteBoundedAlwaysAndOperand(operandp)
+            || finiteBoundedAlwaysIntersectOperand(operandp)
+            || finiteBoundedAlwaysWithinOperand(operandp)) {
+            return true;
+        }
         if (isSingleOutcomeLinearImplication(operandp)) return true;
         if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) return true;
         // A weak outer always can publish one EOS result only when every still-pending operand
@@ -4813,6 +4863,45 @@ private:
                 return new AstPExprClause{flp, false};
             }
         }
+        if (const AstSAnd* const andp = finiteBoundedAlwaysAndOperand(operandTemplatep)) {
+            const int limit = v3Global.opt.assertUnrollLimit();
+            if (limit >= 0
+                && finiteAndExpansionCount(andp) > static_cast<uint64_t>(limit)) {
+                andp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: bounded always sequence 'and' endpoint expansion exceeds "
+                    "--assert-unroll-limit");
+                VL_DO_DANGLING(pushDeletep(operandTemplatep), operandTemplatep);
+                return new AstPExprClause{flp, false};
+            }
+        }
+        if (const AstSIntersect* const intersectp
+            = finiteBoundedAlwaysIntersectOperand(operandTemplatep)) {
+            const int limit = v3Global.opt.assertUnrollLimit();
+            if (limit >= 0
+                && finiteIntersectExpansionCount(intersectp) > static_cast<uint64_t>(limit)) {
+                intersectp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: bounded always intersect endpoint expansion exceeds "
+                    "--assert-unroll-limit");
+                VL_DO_DANGLING(pushDeletep(operandTemplatep), operandTemplatep);
+                return new AstPExprClause{flp, false};
+            }
+        }
+        if (const AstSWithin* const withinp
+            = finiteBoundedAlwaysWithinOperand(operandTemplatep)) {
+            const int limit = v3Global.opt.assertUnrollLimit();
+            if (limit >= 0
+                && finiteWithinExpansionCount(withinp, static_cast<uint64_t>(limit))
+                       > static_cast<uint64_t>(limit)) {
+                withinp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: bounded always within endpoint expansion exceeds "
+                    "--assert-unroll-limit");
+                VL_DO_DANGLING(pushDeletep(operandTemplatep), operandTemplatep);
+                return new AstPExprClause{flp, false};
+            }
+        }
 
         AstBegin* const resultp = new AstBegin{flp, "", nullptr, true};
         AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
@@ -4859,6 +4948,15 @@ private:
                 } else if (isFiniteSequenceDisjunctionOutcomeOperand(operandp)) {
                     loweredp = lowerMaterializedSequenceDisjunction(
                         operandp, attemptLocals, semanticClockp);
+                } else if (finiteBoundedAlwaysAndOperand(operandp)) {
+                    loweredp = lowerFiniteAndProperty(operandp, /*allEndpoints=*/false,
+                                                      attemptLocals);
+                } else if (finiteBoundedAlwaysIntersectOperand(operandp)) {
+                    loweredp = lowerFiniteIntersectProperty(operandp, /*allEndpoints=*/false,
+                                                            attemptLocals);
+                } else if (finiteBoundedAlwaysWithinOperand(operandp)) {
+                    loweredp = lowerFiniteWithinProperty(operandp, /*allEndpoints=*/false,
+                                                         attemptLocals);
                 } else if (isLinearPropertyDisjunction(operandp)) {
                     loweredp = lowerLinearPropertyDisjunction(
                         operandp, attemptLocals, nullptr, semanticClockp);
@@ -10918,7 +11016,8 @@ private:
         if (isProcessFiniteIntersectSpec(nodep) || isProcessFiniteIntersectAntecedentSpec(nodep)
             || isProcessFiniteAndSpec(nodep) || isProcessFiniteAndAntecedentSpec(nodep)
             || isProcessFiniteParallelFirstMatchSpec(nodep) || finiteIntersectExceedsLimit(nodep)
-            || finiteAndExceedsLimit(nodep)) {
+            || finiteAndExceedsLimit(nodep) || isProcessBoundedAlwaysSpec(nodep)
+            || isProcessBoundedAlwaysConsequentSpec(nodep)) {
             unsupportedIntersectp = nullptr;
         }
         AstSAnd* unsupportedAndp = nullptr;
@@ -10931,7 +11030,8 @@ private:
         if (isProcessFiniteAndSpec(nodep) || isProcessFiniteAndAntecedentSpec(nodep)
             || isProcessFiniteIntersectSpec(nodep) || isProcessFiniteIntersectAntecedentSpec(nodep)
             || isProcessFiniteParallelFirstMatchSpec(nodep) || finiteAndExceedsLimit(nodep)
-            || finiteIntersectExceedsLimit(nodep)) {
+            || finiteIntersectExceedsLimit(nodep) || isProcessBoundedAlwaysSpec(nodep)
+            || isProcessBoundedAlwaysConsequentSpec(nodep)) {
             unsupportedAndp = nullptr;
         }
         const bool unboundedRepeatedRange = !(ownerCoverp && ownerCoverp->isCoverSeq())

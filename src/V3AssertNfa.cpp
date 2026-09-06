@@ -3378,6 +3378,11 @@ class AssertNfaVisitor final : public VNVisitor {
             || hasProcessLinearPropertyDisjunction(alwaysp->propp())) {
             return true;
         }
+        if (finiteBoundedAlwaysAndOperand(alwaysp->propp())
+            || finiteBoundedAlwaysIntersectOperand(alwaysp->propp())
+            || finiteBoundedAlwaysWithinOperand(alwaysp->propp())) {
+            return true;
+        }
         if (isFiniteMaterializedSequenceOutcomeOperand(alwaysp->propp())) return true;
         if (!isLivenessPropertyOperand(alwaysp->propp())) return false;
         const AstNodeExpr* operandp = alwaysp->propp();
@@ -4399,6 +4404,19 @@ class AssertNfaVisitor final : public VNVisitor {
         return true;
     }
 
+    static const AstSWithin* finiteBoundedAlwaysWithinOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSWithin* const withinp = VN_CAST(operandp, SWithin);
+        return isFiniteWithinSequence(withinp) ? withinp : nullptr;
+    }
+
     // A finite variable-length `within` is lowered by V3AssertPre as one dynamic branch per
     // outer endpoint. Expanding every inner placement into the static NFA makes its generated
     // state equations grow exponentially and cannot preserve cover-sequence endpoint policy.
@@ -4498,6 +4516,24 @@ class AssertNfaVisitor final : public VNVisitor {
         return finiteParallelExpansionCount(andp, unsignedLimit, count);
     }
 
+    // Mirror V3AssertPre's bounded-always sequence-and ownership before the static NFA merges
+    // the two operand endpoints. The process backend publishes one aggregate outcome for each
+    // bounded-window child while retaining independent parallel operand state.
+    static const AstSAnd* finiteBoundedAlwaysAndOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSThroughout* const throughoutp = VN_CAST(operandp, SThroughout);
+        const AstSAnd* const andp
+            = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
+        return isFiniteAndSequence(andp) ? andp : nullptr;
+    }
+
     static bool isProcessFiniteAndSpec(const AstPropSpec* specp) {
         const AstNodeExpr* exprp = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
         if (const AstImplication* const implp = VN_CAST(exprp, Implication)) {
@@ -4557,6 +4593,19 @@ class AssertNfaVisitor final : public VNVisitor {
         const size_t unsignedLimit = static_cast<size_t>(limit);
         size_t count = 0;
         return finiteParallelExpansionCount(intersectp, unsignedLimit, count);
+    }
+
+    static const AstSIntersect* finiteBoundedAlwaysIntersectOperand(const AstNodeExpr* nodep) {
+        const AstNodeExpr* operandp = nodep;
+        if (const AstImplication* const implp = VN_CAST(operandp, Implication)) {
+            if (implp->isFollowedBy() || implp->lhsp()->isMultiCycleSva()
+                || hasSequenceMatchItems(implp->lhsp())) {
+                return nullptr;
+            }
+            operandp = implp->rhsp();
+        }
+        const AstSIntersect* const intersectp = VN_CAST(operandp, SIntersect);
+        return isFiniteIntersectSequence(intersectp) ? intersectp : nullptr;
     }
 
     static bool isProcessFiniteIntersectSpec(const AstPropSpec* specp) {
