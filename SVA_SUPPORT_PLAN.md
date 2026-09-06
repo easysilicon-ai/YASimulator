@@ -178,9 +178,12 @@ nonlinear multi-clock composition and uncommon sequence-method contexts remain l
 
 1. **Nested named-property reuse with local control:** a named property with an
    inner `disable iff` is supported as the direct consequence of a fixed-linear
-   `|->`/`|=>`, including formal substitution, asynchronous cancellation, ordinary
-   pass/fail/cover outcomes, and overlap. Local clocks, strength, local storage,
-   nested calls, and placement inside general property operators remain open.
+   `|->`/`|=>`, including ordinary and `local input` formal capture, property-local
+   storage and declaration initialization, payload-free wrapper-property calls,
+   asynchronous cancellation, ordinary pass/fail/cover outcomes, overlap, and
+   explicit strong/weak EOS behavior. Local clocks, wrappers containing named
+   sequences or their own local state, and placement inside general property
+   operators remain open.
 2. **Temporal operands of bounded `always`/`s_always`:** fixed-linear and
    single-outcome implication forms are supported, as are direct supported
    `until`, `eventually`, and `nexttime` operands with independent per-offset
@@ -238,6 +241,17 @@ a stage complete:
 
 ## Current work log
 
+- 2026-09-06: Extended an implication consequence that calls a named property
+  with its own `disable iff`. Each nested activation now allocates an automatic
+  frame for property-local variables and `local input` formals, runs declaration
+  initializers only when the activation is not disabled, and races the active
+  body against asynchronous cancellation. Payload-free wrapper properties are
+  specialized after call-site formal substitution, so captured values can flow
+  through multiple named-property layers without mutating declaration ASTs.
+  Explicit strong and weak nested sequences now publish their exact pending EOS
+  outcome. The executable regression uses adjacent overlapping starts to prove
+  independent payloads, checks initializer suppression, ordinary failure and
+  cover actions, wrapper forwarding, cancellation, and strong/weak EOS counts.
 - 2026-09-06: Added process-owned bounded `always[m:n]`/`s_always[m:n]` operands
   for direct supported `until`, `eventually`, and `nexttime` properties. Every
   window offset launches an independent coroutine under one root attempt; the
