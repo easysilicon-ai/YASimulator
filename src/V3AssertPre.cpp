@@ -347,12 +347,9 @@ private:
 
     static bool isNestedPropertyImplicationTree(const AstNodeExpr* const nodep) {
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
-            bool finiteAntecedent = isFixedLinearSequence(implp->lhsp());
-            if (!finiteAntecedent && isMultiEndpointLinearAntecedent(implp->lhsp())) {
-                const AstSExpr* const sexprp = VN_AS(implp->lhsp(), SExpr);
-                finiteAntecedent = !VN_AS(sexprp->delayp(), Delay)->isUnbounded();
-            }
-            return !implp->isFollowedBy() && finiteAntecedent
+            const bool supportedAntecedent = isFixedLinearSequence(implp->lhsp())
+                                             || isMultiEndpointLinearAntecedent(implp->lhsp());
+            return !implp->isFollowedBy() && supportedAntecedent
                    && isNestedPropertyImplicationTree(implp->rhsp());
         }
         // A ranged sequence used as a property has one Boolean outcome: the first matching
@@ -362,6 +359,16 @@ private:
         if (!isMultiEndpointLinearAntecedent(nodep)) return false;
         const AstSExpr* const sexprp = VN_AS(nodep, SExpr);
         return !VN_AS(sexprp->delayp(), Delay)->isUnbounded();
+    }
+
+    static bool hasUnboundedRangedAntecedent(const AstNodeExpr* const nodep) {
+        bool found = false;
+        nodep->foreach([&](const AstImplication* const implp) {
+            if (found || !isMultiEndpointLinearAntecedent(implp->lhsp())) return;
+            const AstSExpr* const sexprp = VN_AS(implp->lhsp(), SExpr);
+            found = VN_AS(sexprp->delayp(), Delay)->isUnbounded();
+        });
+        return found;
     }
 
     static bool nestedDisabledPropertyHasSingleOutcome(const AstProperty* const propp) {
@@ -2671,7 +2678,7 @@ private:
         AstVar* const outstandingp
             = needsDetachedBarrier
                   ? new AstVar{flp, VVarType::BLOCKTEMP, "__VnestedOutstanding",
-                               m_modp->findUInt32DType()}
+                               m_modp->findUInt64DType()}
                   : nullptr;
         if (outstandingp) outstandingp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         AstNode* const loweredBodyp
@@ -7562,8 +7569,6 @@ private:
                     "Ranged antecedent must be a direct linear sequence");
         const unsigned lo = VN_AS(delayp->lhsp(), Const)->toUInt();
         const bool unbounded = delayp->isUnbounded();
-        UASSERT_OBJ(!detachedCounterp || !unbounded, delayp,
-                    "Nested detached ranged antecedent must be finite");
         const unsigned hi = unbounded ? 0 : VN_AS(delayp->rhsp(), Const)->toUInt();
         AstNodeExpr* const prefixp
             = sexprp->preExprp()
@@ -10953,6 +10958,10 @@ private:
             = processNestedDisabledProperty
               && !hasStrongSemantics(
                   getPropertyExprp(nestedDisabledPropertyConsequent(nodep)));
+        const bool nestedDisabledPropertyHasUnboundedAntecedent
+            = processNestedDisabledProperty
+              && hasUnboundedRangedAntecedent(VN_AS(
+                  getPropertyExprp(nestedDisabledPropertyConsequent(nodep))->propp(), NodeExpr));
         AstFuncRef* remainingPropertyRefp = nullptr;
         nodep->propp()->foreach([&](AstFuncRef* const refp) {
             if (!remainingPropertyRefp && VN_IS(refp->taskp(), Property)) {
@@ -11036,8 +11045,16 @@ private:
             if (negated) invertPExprClauses(bodyp);
             AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
             UASSERT_OBJ(assertionp, nodep, "Nested property operand has no enclosing assertion");
-            const bool eosPass = !hasStrongSemantics(getPropertyExprp(directNestedDisabledPropertyp));
-            pexprp->finalp(newProcessFinalOutcome(assertionp, negated ? !eosPass : eosPass));
+            const AstPropSpec* const nestedSpecp
+                = getPropertyExprp(directNestedDisabledPropertyp);
+            // An unbounded antecedent remains an open endpoint producer at EOS. It has no one
+            // aggregate property outcome to publish; completed endpoint consequences have
+            // already delivered their own actions.
+            if (!hasUnboundedRangedAntecedent(VN_AS(nestedSpecp->propp(), NodeExpr))) {
+                const bool eosPass = !hasStrongSemantics(nestedSpecp);
+                pexprp->finalp(
+                    newProcessFinalOutcome(assertionp, negated ? !eosPass : eosPass));
+            }
             nodep->propp(pexprp);
         } else if (livenessPropertyBinaryConsequentp) {
             AstImplication* const implicationp
@@ -11510,7 +11527,8 @@ private:
                                                         multiclock ? semanticClockp : nullptr,
                                                         &attemptLocals));
             AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
-            if (processNestedDisabledProperty) {
+            if (processNestedDisabledProperty
+                && !nestedDisabledPropertyHasUnboundedAntecedent) {
                 UASSERT_OBJ(assertionp, nodep,
                             "Nested property consequence has no enclosing assertion");
                 pexprp->finalp(
