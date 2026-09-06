@@ -1681,18 +1681,23 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetBit();
         }
     }
-    // Recognize finite sequence trees whose range or repetition creates multiple endpoint paths.
-    // V3AssertPre performs the bounded expansion and reports its implementation limit.
-    static bool isFiniteExpandedSequence(const AstNodeExpr* const nodep, bool& expanded) {
+    // Recognize finite sequence trees that need process materialization for range, repetition,
+    // throughout, or match-item state. V3AssertPre performs the bounded expansion and reports
+    // its implementation limit.
+    static bool isFiniteMaterializedSequence(const AstNodeExpr* const nodep, bool& materialized) {
         if (const AstExprStmt* const exprStmtp = VN_CAST(nodep, ExprStmt)) {
-            return isFiniteExpandedSequence(exprStmtp->resultp(), expanded);
+            if (!isFiniteMaterializedSequence(exprStmtp->resultp(), materialized)) return false;
+            materialized = true;
+            return true;
         }
         if (const AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
             if (throughoutp->lhsp()->isMultiCycleSva()
                 || throughoutp->lhsp()->exists([](const AstSClocked*) { return true; })) {
                 return false;
             }
-            return isFiniteExpandedSequence(throughoutp->rhsp(), expanded);
+            if (!isFiniteMaterializedSequence(throughoutp->rhsp(), materialized)) return false;
+            materialized = true;
+            return true;
         }
         if (VN_IS(nodep, SClocked) || VN_IS(nodep, SGotoRep)) return false;
         if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
@@ -1702,9 +1707,9 @@ class WidthVisitor final : public VNVisitor {
             const uint64_t minCount = minp->toUQuad();
             const uint64_t maxCount = maxp ? maxp->toUQuad() : minCount;
             if (!minCount || maxCount < minCount) return false;
-            bool operandExpanded = false;
-            if (!isFiniteExpandedSequence(repp->exprp(), operandExpanded)) return false;
-            expanded = operandExpanded || minCount != maxCount;
+            bool operandMaterialized = false;
+            if (!isFiniteMaterializedSequence(repp->exprp(), operandMaterialized)) return false;
+            materialized = true;
             return true;
         }
         if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
@@ -1718,20 +1723,20 @@ class WidthVisitor final : public VNVisitor {
             const uint64_t lo = lop->toUQuad();
             const uint64_t hi = hip->toUQuad();
             if (hi < lo) return false;
-            bool preExpanded = false;
-            bool endpointExpanded = false;
+            bool preMaterialized = false;
+            bool endpointMaterialized = false;
             if ((sexprp->preExprp()
-                 && !isFiniteExpandedSequence(sexprp->preExprp(), preExpanded))
-                || !isFiniteExpandedSequence(sexprp->exprp(), endpointExpanded)) {
+                 && !isFiniteMaterializedSequence(sexprp->preExprp(), preMaterialized))
+                || !isFiniteMaterializedSequence(sexprp->exprp(), endpointMaterialized)) {
                 return false;
             }
-            expanded = preExpanded || endpointExpanded || lo != hi;
+            materialized = preMaterialized || endpointMaterialized || lo != hi;
             return true;
         }
         if (nodep->isMultiCycleSva() || nodep->exists([](const AstSClocked*) { return true; })) {
             return false;
         }
-        expanded = false;
+        materialized = false;
         return true;
     }
     void visit(AstPropAlways* nodep) override {
@@ -1854,12 +1859,13 @@ class WidthVisitor final : public VNVisitor {
             };
             const bool processLivenessAlways = processContext && !loUnbounded && !hiUnbounded
                                                && isLivenessOperand(propp);
-            bool hasFiniteExpansion = false;
-            const bool processExpandedAlways
+            bool needsFiniteMaterialization = false;
+            const bool processMaterializedAlways
                 = processContext && !loUnbounded && !hiUnbounded
-                  && isFiniteExpandedSequence(propp, hasFiniteExpansion) && hasFiniteExpansion;
+                  && isFiniteMaterializedSequence(propp, needsFiniteMaterialization)
+                  && needsFiniteMaterialization;
             if (hasPropertyOp && !processLinearAlways && !processLivenessAlways
-                && !processExpandedAlways) {
+                && !processMaterializedAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"
                               " always (IEEE 1800-2023 16.12.11)");

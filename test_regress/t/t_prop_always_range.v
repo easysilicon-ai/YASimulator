@@ -25,6 +25,8 @@ module t;
   int initializer_calls = 0;
   int passes = 0;
   int failures = 0;
+  int repeat_passes = 0;
+  int repeat_failures = 0;
 
   initial forever #1 clk = ~clk;
   initial $assertvacuousoff;
@@ -43,6 +45,15 @@ module t;
              (b && current == saved + 10 && origin == expected));
   endproperty
 
+  property p_always_exact_repeat(local input int expected);
+    int origin = capture_initializer(expected);
+    int saved;
+    disable iff (cancel)
+        always [0:1]
+            ((a, saved = current)[*2]
+             ##1 (b && current == saved + 10 && origin == expected));
+  endproperty
+
   task automatic arm(input int expected);
     assert property (@(posedge clk) p_always_range(expected)) begin
       passes++;
@@ -50,6 +61,16 @@ module t;
     end else begin
       failures++;
       $display("ALWAYS_RANGE_FAIL");
+    end
+  endtask
+
+  task automatic arm_repeat(input int expected);
+    assert property (@(posedge clk) p_always_exact_repeat(expected)) begin
+      repeat_passes++;
+      $display("ALWAYS_EXACT_REPEAT_PASS");
+    end else begin
+      repeat_failures++;
+      $display("ALWAYS_EXACT_REPEAT_FAIL");
     end
   endtask
 
@@ -106,9 +127,39 @@ module t;
     clear_inputs();
     repeat (3) @(negedge clk);
 
-    `checkd(initializer_calls, 3);
+    // Exact repetition has one endpoint path, but it still needs a process-owned payload frame.
+    // Offset 0 completes while offset 1 retains the value captured by its second repetition.
+    a = 1;
+    current = 10;
+    arm_repeat(404);
+    @(negedge clk);
+    a = 1;
+    current = 20;
+    @(negedge clk);
+    a = 1;
+    b = 1;
+    current = 30;
+    @(negedge clk);
+    a = 0;
+    b = 1;
+    current = 40;
+    @(negedge clk);
+    clear_inputs();
+    repeat (2) @(negedge clk);
+
+    // Rejection of the first child resolves the outer property once and cancels its sibling.
+    a = 1;
+    current = 50;
+    arm_repeat(505);
+    @(negedge clk);
+    clear_inputs();
+    repeat (2) @(negedge clk);
+
+    `checkd(initializer_calls, 5);
     `checkd(passes, 1);
     `checkd(failures, 1);
+    `checkd(repeat_passes, 1);
+    `checkd(repeat_failures, 1);
     $display("*-* All Finished *-*");
     $finish;
   end

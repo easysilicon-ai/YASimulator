@@ -3374,7 +3374,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         if (isImmediatePropertyOutcomeOperand(alwaysp->propp())) return true;
-        if (isFiniteExpandedSequenceOutcomeOperand(alwaysp->propp())) return true;
+        if (isFiniteMaterializedSequenceOutcomeOperand(alwaysp->propp())) return true;
         if (!isLivenessPropertyOperand(alwaysp->propp())) return false;
         const AstNodeExpr* operandp = alwaysp->propp();
         bool negated = false;
@@ -3767,6 +3767,18 @@ class AssertNfaVisitor final : public VNVisitor {
         return finiteSequenceExpansionCount(
                    sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
                && count > 1;
+    }
+
+    static bool isFiniteMaterializedSequenceOutcomeOperand(
+        const AstNodeExpr* const sequencep) {
+        if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)
+            || isFixedPropertySequenceOperand(sequencep)) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteSequenceExpansionCount(
+                   sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count >= 1;
     }
 
     static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {

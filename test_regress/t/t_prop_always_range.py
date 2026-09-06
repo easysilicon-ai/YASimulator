@@ -17,6 +17,8 @@ test.execute()
 
 test.file_grep_count(test.run_log_filename, r'^ALWAYS_RANGE_PASS$', 1)
 test.file_grep_count(test.run_log_filename, r'^ALWAYS_RANGE_FAIL$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_EXACT_REPEAT_PASS$', 1)
+test.file_grep_count(test.run_log_filename, r'^ALWAYS_EXACT_REPEAT_FAIL$', 1)
 test.file_grep_count(test.run_log_filename, r'_BAD$', 0)
 
 test.passes()

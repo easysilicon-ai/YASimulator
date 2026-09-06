@@ -2289,6 +2289,20 @@ private:
                && count > 1;
     }
 
+    // A finite sequence can require process materialization even when it produces only one
+    // endpoint path. Exact repetition and fixed match-item sequences are the common cases.
+    static bool isFiniteMaterializedSequenceOutcomeOperand(
+        const AstNodeExpr* const sequencep) {
+        if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)
+            || isFixedPropertySequenceOperand(sequencep)) {
+            return false;
+        }
+        size_t count = 0;
+        return finiteRangeExpansionCount(
+                   sequencep, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count)
+               && count >= 1;
+    }
+
     static bool isProcessExpandedSequencePropertySpec(const AstPropSpec* specp) {
         const AstNodeExpr* const sequencep = specp ? VN_CAST(specp->propp(), NodeExpr) : nullptr;
         return isFiniteExpandedSequenceOutcomeOperand(sequencep);
@@ -2516,13 +2530,35 @@ private:
                    repp, static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count);
     }
 
-    AstNode* lowerExpandedSequenceProperty(AstNodeExpr* sequencep,
-                                           const std::vector<AstVar*>& attemptLocals) {
+    AstNode* lowerMaterializedSequenceProperty(AstNodeExpr* sequencep,
+                                               const std::vector<AstVar*>& attemptLocals) {
         std::vector<AstNodeExpr*> paths;
         expandFiniteRangePaths(sequencep, paths);
         VL_DO_DANGLING(pushDeletep(sequencep), sequencep);
-        UASSERT_OBJ(paths.size() > 1, paths.front(),
-                    "Expanded sequence property has fewer than two paths");
+        UASSERT_OBJ(!paths.empty(), sequencep, "Materialized sequence property has no paths");
+        if (paths.size() == 1) {
+            FileLine* const flp = paths.front()->fileline();
+            AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
+            std::unordered_map<const AstVar*, AstVar*> localMap;
+            for (AstVar* const localp : attemptLocals) {
+                AstVar* const newVarp
+                    = new AstVar{localp->fileline(), VVarType::BLOCKTEMP,
+                                 m_propVarNames.get(localp), localp->dtypep()};
+                copyOriginalName(newVarp, localp);
+                newVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                localMap.emplace(localp, newVarp);
+                bodyp->addDeclsp(newVarp);
+            }
+            for (AstVar* const localp : attemptLocals) {
+                bodyp->addStmtsp(new AstAssign{
+                    flp, new AstVarRef{flp, localMap.at(localp), VAccess::WRITE},
+                    new AstVarRef{flp, localp, VAccess::READ}});
+            }
+            rebindAttemptLocals(paths.front(), localMap);
+            bodyp->addStmtsp(lowerFixedLinearSequence(
+                paths.front(), new AstPExprClause{flp}, LinearRejectKind::FAIL));
+            return bodyp;
+        }
         AstNodeExpr* disjunctionp = paths.front();
         for (size_t index = 1; index < paths.size(); ++index) {
             disjunctionp = new AstSOr{disjunctionp->fileline(), disjunctionp, paths[index]};
@@ -4335,7 +4371,7 @@ private:
                               || isLivenessPropertyOperand(operandp);
         if (!temporal) return false;
         if (isSingleOutcomeLinearImplication(operandp)) return true;
-        if (isFiniteExpandedSequenceOutcomeOperand(operandp)) return true;
+        if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) return true;
         // A weak outer always can publish one EOS result only when every still-pending operand
         // also succeeds weakly.  A strong outer always rejects an incomplete window regardless
         // of the operand's strength, so either liveness polarity is safe there.
@@ -4728,8 +4764,8 @@ private:
                     bool ignoredEosPass = false;
                     loweredp
                         = lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp);
-                } else if (isFiniteExpandedSequenceOutcomeOperand(operandp)) {
-                    loweredp = lowerExpandedSequenceProperty(operandp, attemptLocals);
+                } else if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) {
+                    loweredp = lowerMaterializedSequenceProperty(operandp, attemptLocals);
                 } else if (VN_IS(operandp, Implication)) {
                     loweredp = lowerLinearImplicationTree(operandp, new AstPExprClause{flp},
                                                           semanticClockp);
@@ -11532,7 +11568,7 @@ private:
             const std::vector<AstVar*> attemptLocals = m_dynamicPropLocals;
             AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
             addDynamicAttemptLocals(bodyp);
-            bodyp->addStmtsp(lowerExpandedSequenceProperty(sequencep, attemptLocals));
+            bodyp->addStmtsp(lowerMaterializedSequenceProperty(sequencep, attemptLocals));
             nodep->propp(new AstPExpr{flp, bodyp, nodep->dtypep()});
         } else if (unboundedRepeatedRange) {
             FileLine* const flp = nodep->propp()->fileline();
