@@ -1767,10 +1767,41 @@ class WidthVisitor final : public VNVisitor {
                 return !nestedTemporal;
             };
             const AstPropSpec* const parentSpecp = VN_CAST(nodep->backp(), PropSpec);
+            const AstImplication* const parentImplp = VN_CAST(nodep->backp(), Implication);
+            const AstPropSpec* const grandparentSpecp
+                = parentImplp ? VN_CAST(parentImplp->backp(), PropSpec) : nullptr;
+            const bool processContext
+                = (parentSpecp && parentSpecp->propp() == nodep)
+                  || (parentImplp && parentImplp->rhsp() == nodep && grandparentSpecp
+                      && grandparentSpecp->propp() == parentImplp
+                      && isFixedLinear(isFixedLinear, parentImplp->lhsp()));
             const bool processLinearAlways = parentSpecp && parentSpecp->propp() == nodep
                                              && !loUnbounded && !hiUnbounded
                                              && isFixedLinear(isFixedLinear, propp);
-            if (hasPropertyOp && !processLinearAlways) {
+            const auto isLivenessOperand = [](const AstNodeExpr* exprp) {
+                while (const AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+                    if (!notp->fromProperty()) break;
+                    exprp = notp->lhsp();
+                }
+                if (const AstSEventually* const eventuallyp = VN_CAST(exprp, SEventually)) {
+                    return eventuallyp->exprp()->isPure()
+                           && !eventuallyp->exprp()->isMultiCycleSva()
+                           && !eventuallyp->exprp()->exists(
+                               [](const AstExprStmt*) { return true; });
+                }
+                if (const AstUntil* const untilp = VN_CAST(exprp, Until)) {
+                    return untilp->lhsp()->isPure() && untilp->rhsp()->isPure()
+                           && !untilp->lhsp()->isMultiCycleSva()
+                           && !untilp->rhsp()->isMultiCycleSva()
+                           && !untilp->exists([](const AstExprStmt*) { return true; });
+                }
+                const AstPropNexttime* const nextp = VN_CAST(exprp, PropNexttime);
+                return nextp && VN_IS(nextp->ticksp(), Const)
+                       && !nextp->propp()->isMultiCycleSva();
+            };
+            const bool processLivenessAlways = processContext && !loUnbounded && !hiUnbounded
+                                               && isLivenessOperand(propp);
+            if (hasPropertyOp && !processLinearAlways && !processLivenessAlways) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: property/sequence operator inside bounded"
                               " always (IEEE 1800-2023 16.12.11)");

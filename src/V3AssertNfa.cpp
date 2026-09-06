@@ -3369,8 +3369,36 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         const AstPropAlways* const alwaysp = VN_CAST(implp->rhsp(), PropAlways);
-        return alwaysp && VN_IS(alwaysp->loBoundp(), Const) && VN_IS(alwaysp->hiBoundp(), Const)
-               && isImmediatePropertyOutcomeOperand(alwaysp->propp());
+        if (!alwaysp || !VN_IS(alwaysp->loBoundp(), Const)
+            || !VN_IS(alwaysp->hiBoundp(), Const)) {
+            return false;
+        }
+        if (isImmediatePropertyOutcomeOperand(alwaysp->propp())) return true;
+        if (!isLivenessPropertyOperand(alwaysp->propp())) return false;
+        const AstNodeExpr* operandp = alwaysp->propp();
+        bool negated = false;
+        while (const AstLogNot* const notp = VN_CAST(operandp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            negated = !negated;
+            operandp = notp->lhsp();
+        }
+        bool operandEosPass = false;
+        if (const AstSEventually* const eventuallyp = VN_CAST(operandp, SEventually)) {
+            operandEosPass = !eventuallyp->isStrong();
+        } else if (const AstUntil* const untilp = VN_CAST(operandp, Until)) {
+            operandEosPass = !untilp->isStrong();
+        } else {
+            operandEosPass = !VN_AS(operandp, PropNexttime)->isStrong();
+        }
+        if (negated) operandEosPass = !operandEosPass;
+        return alwaysp->isStrong() || operandEosPass;
+    }
+
+    static bool isProcessTemporalBoundedAlwaysConsequentSpec(const AstPropSpec* specp) {
+        if (!isProcessBoundedAlwaysConsequentSpec(specp)) return false;
+        const AstImplication* const implp = VN_AS(specp->propp(), Implication);
+        const AstPropAlways* const alwaysp = VN_AS(implp->rhsp(), PropAlways);
+        return !isImmediatePropertyOutcomeOperand(alwaysp->propp());
     }
 
     static bool isProcessNexttimeConsequentSpec(const AstPropSpec* specp) {
@@ -5756,7 +5784,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // Boolean-shaped AST to the set-valued NFA would merge their completion times.
         if (const AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
             if (isProcessFixedPropertyBinary(specp) || isProcessLivenessPropertyBinary(specp)
-                || isProcessLivenessPropertyBinaryConsequent(specp)) {
+                || isProcessLivenessPropertyBinaryConsequent(specp)
+                || isProcessTemporalBoundedAlwaysConsequentSpec(specp)) {
                 return nullptr;
             }
             // A bounded always whose operand is itself temporal needs one independent operand
