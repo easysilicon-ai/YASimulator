@@ -511,6 +511,31 @@ Verilator 支持 `--debug`、AST dump 和按源文件增加调试输出。Agent 
 下一项任务或实验：
 ```
 
+### 9.1 复杂 net/DPI 构造的使用频率复核（2026-09-07）
+
+本轮在当前工作区的 Fastfwd、AXI4 AVIP、Pulpino SPI、I3C AVIP、AXI Matrix、
+OpenTitan、CHI VIP 和 UVM 1.2 源码中扫描实际 HDL，并排除构建目录及注释误命中。
+该样本不能代表全部行业代码，但足以区分当前项目门所需能力与 switch-level 长尾：
+
+| 构造 | 样本证据与判断 | 本轮决定 |
+|---|---|---|
+| drive strength、pull、tri0/tri1、supply0/supply1 | OpenTitan 的 USB、I3C、pad、SPI/JTAG 等 RTL/DV 中有多处实际赋值；I3C AVIP 也实例化 pullup。不是罕见项 | 支持普通 wire 的逐位 strength 解析、隐式 tri/supply 默认驱动和模块内 pull；保留精确回归 |
+| DPI open array | OpenTitan 的 AES/KMAC/HMAC 等参考模型广泛使用 open array，样本主要是二态 byte/bit；四态 logic open array 较少，但属于同一标准 ABI，且 C 侧已有 `svLogicVecVal`/element API | 支持固定 unpacked array 的分离 A/B 平面 scalar/vector get/put、声明范围和 65-bit wide 数据；非连续布局的 `svGetArrayPtr` 返回 null |
+| tran/tranif/rtran | 项目源码没有活动语句命中；搜索到的 `tran` 均为 transaction 注释缩写 | 后排；需要双向连通分量、动态开关和 strength 网络，不能按连续赋值近似 |
+| nmos/pmos/cmos 及 resistive 变体 | 项目源码没有活动语句命中，主要属于 switch-level/库模型 | 后排；MOS 对 Z 的传输和 strength 衰减不同于 bufif，未实现前不得把两者合并放行 |
+
+本轮额外用 Icarus 对不对称 strength 的 X 驱动做差分。X 驱动必须保留
+“可能以 strength0 驱动 0”及“可能以 strength1 驱动 1”两种候选；简单取两者最大
+strength 会把本可确定的结果错误扩大为 X。回归覆盖模块内与跨模块连续驱动、已知/X/Z
+组合、pull 与隐式 tri/supply 默认值。
+
+仍开放的 strength 边界是 pull 穿过层级端口后的统一网络解析。当前窄实现只将模块内
+pull 降为 pull-strength 连续驱动；跨层 pull 需要先统一 V3Tristate 与 V3Fourstate 的
+driver identity、enable 和 fallback 解析，不能在本轮用额外逻辑驱动冒充。复杂
+tran/MOS、trireg charge storage 及 strength 的显示编码也不在本轮支持声明内。
+动态数组或 queue 作为 DPI open-array 实参仍受既有的通用 DPI 限制约束；它不是本轮新增的
+四态限制，也不在上述固定 unpacked array 支持声明内。
+
 ## 10. 最终验收与本文验证边界
 
 某等级只有同时满足以下条件才能交付：支持清单全部有测试；未支持项明确拒绝；所有必需 oracle 和观察通道可用；新增实现与优化配置无未解释差分；二态回归没有新增失败；性能状态明确；锁定依赖可干净重建；已知缺陷与回退方法完整。

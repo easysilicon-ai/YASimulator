@@ -49,6 +49,8 @@ class AstNodeAssign VL_NOT_FINAL : public AstNodeStmt {
     bool m_fourStateShadowsAdded = false;  // Assignment already carries explicit X/Z masks
     uint32_t m_fourstateNetDriverId = 0;  // Paired A/B continuous-driver identity
     uint8_t m_fourstateNetDriverPlane = 0;  // 1=A/value, 2=B/XZ
+    uint8_t m_fourstateStrength0 = VStrength::STRONG;  // Strength retained across later passes
+    uint8_t m_fourstateStrength1 = VStrength::STRONG;  // Strength retained across later passes
 protected:
     AstNodeAssign(VNType t, FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                   AstNode* timingControlp = nullptr)
@@ -72,6 +74,10 @@ public:
     void fourstateNetDriverId(uint32_t id) { m_fourstateNetDriverId = id; }
     uint8_t fourstateNetDriverPlane() const { return m_fourstateNetDriverPlane; }
     void fourstateNetDriverPlane(uint8_t plane) { m_fourstateNetDriverPlane = plane; }
+    VStrength fourstateStrength0() const { return VStrength{m_fourstateStrength0}; }
+    void fourstateStrength0(VStrength strength) { m_fourstateStrength0 = strength; }
+    VStrength fourstateStrength1() const { return VStrength{m_fourstateStrength1}; }
+    void fourstateStrength1(VStrength strength) { m_fourstateStrength1 = strength; }
     int instrCount() const override { return widthInstrs(); }
     bool sameNode(const AstNode*) const override { return true; }
     string verilogKwd() const override { return "="; }
@@ -1740,6 +1746,8 @@ public:
         AstAssignW* const newp = new AstAssignW{fileline(), lhsp, rhsp, controlp};
         newp->fourstateNetDriverId(fourstateNetDriverId());
         newp->fourstateNetDriverPlane(fourstateNetDriverPlane());
+        newp->fourstateStrength0(fourstateStrength0());
+        newp->fourstateStrength1(fourstateStrength1());
         return newp;
     }
     bool isTimingControl() const override {
