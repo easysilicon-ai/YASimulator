@@ -265,6 +265,16 @@ static void* _vl_sv_adjusted_datap(const VerilatedDpiOpenVar* varp, int nargs, i
     return datap;
 }
 
+static void* _vl_sv_adjusted_xzdatap(const VerilatedDpiOpenVar* varp, int nargs, int indx1,
+                                     int indx2, int indx3) VL_MT_SAFE {
+    if (!varp->hasFourState()) return nullptr;
+    void* datap = varp->xzDatap();
+    if (nargs >= 1) datap = varp->datapAdjustIndex(datap, 1, indx1);
+    if (datap && nargs >= 2) datap = varp->datapAdjustIndex(datap, 2, indx2);
+    if (datap && nargs >= 3) datap = varp->datapAdjustIndex(datap, 3, indx3);
+    return datap;
+}
+
 // Return pointer to simulator open array element, or nullptr if outside range
 static void* _vl_svGetArrElemPtr(const svOpenArrayHandle h, int nargs, int indx1, int indx2,
                                  int indx3) VL_MT_SAFE {
@@ -308,33 +318,38 @@ static void _vl_svGetLogicArrElemVecVal(svLogicVecVal* d, const svOpenArrayHandl
     const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(s);
     void* const datap = _vl_sv_adjusted_datap(varp, nargs, indx1, indx2, indx3);
     if (VL_UNLIKELY(!datap)) return;
+    void* const xzDatap = _vl_sv_adjusted_xzdatap(varp, nargs, indx1, indx2, indx3);
     switch (varp->vltype()) {  // LCOV_EXCL_BR_LINE
     case VLVT_UINT8:
         d[0].aval = *(reinterpret_cast<CData*>(datap));
-        d[0].bval = 0;
+        d[0].bval = xzDatap ? *(reinterpret_cast<CData*>(xzDatap)) : 0;
         return;
     case VLVT_UINT16:
         d[0].aval = *(reinterpret_cast<SData*>(datap));
-        d[0].bval = 0;
+        d[0].bval = xzDatap ? *(reinterpret_cast<SData*>(xzDatap)) : 0;
         return;
     case VLVT_UINT32:
         d[0].aval = *(reinterpret_cast<IData*>(datap));
-        d[0].bval = 0;
+        d[0].bval = xzDatap ? *(reinterpret_cast<IData*>(xzDatap)) : 0;
         return;
     case VLVT_UINT64: {
         VlWide<2> lwp;
+        VlWide<2> xzLwp;
         VL_SET_WQ(lwp, *(reinterpret_cast<QData*>(datap)));
+        if (xzDatap) VL_SET_WQ(xzLwp, *(reinterpret_cast<QData*>(xzDatap)));
         d[0].aval = lwp[0];
-        d[0].bval = 0;
+        d[0].bval = xzDatap ? xzLwp[0] : 0;
         d[1].aval = lwp[1];
-        d[1].bval = 0;
+        d[1].bval = xzDatap ? xzLwp[1] : 0;
         break;
     }
     case VLVT_WDATA: {
         WDataInP wdatap = WDataInP::external(reinterpret_cast<EData*>(datap));
+        WDataInP xzWdatap
+            = xzDatap ? WDataInP::external(reinterpret_cast<EData*>(xzDatap)) : WDataInP{nullptr};
         for (int i = 0; i < VL_WORDS_I(varp->entBits()); ++i) {
             d[i].aval = wdatap[i];
-            d[i].bval = 0;
+            d[i].bval = xzDatap ? xzWdatap[i] : 0;
         }
         return;
     }
@@ -373,14 +388,31 @@ static void _vl_svPutLogicArrElemVecVal(const svOpenArrayHandle d, const svLogic
     const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(d);
     void* const datap = _vl_sv_adjusted_datap(varp, nargs, indx1, indx2, indx3);
     if (VL_UNLIKELY(!datap)) return;
+    void* const xzDatap = _vl_sv_adjusted_xzdatap(varp, nargs, indx1, indx2, indx3);
     switch (varp->vltype()) {  // LCOV_EXCL_BR_LINE
-    case VLVT_UINT8: *(reinterpret_cast<CData*>(datap)) = s[0].aval; return;
-    case VLVT_UINT16: *(reinterpret_cast<SData*>(datap)) = s[0].aval; return;
-    case VLVT_UINT32: *(reinterpret_cast<IData*>(datap)) = s[0].aval; return;
-    case VLVT_UINT64: *(reinterpret_cast<QData*>(datap)) = VL_SET_QII(s[1].aval, s[0].aval); break;
+    case VLVT_UINT8:
+        *(reinterpret_cast<CData*>(datap)) = s[0].aval;
+        if (xzDatap) *(reinterpret_cast<CData*>(xzDatap)) = s[0].bval;
+        return;
+    case VLVT_UINT16:
+        *(reinterpret_cast<SData*>(datap)) = s[0].aval;
+        if (xzDatap) *(reinterpret_cast<SData*>(xzDatap)) = s[0].bval;
+        return;
+    case VLVT_UINT32:
+        *(reinterpret_cast<IData*>(datap)) = s[0].aval;
+        if (xzDatap) *(reinterpret_cast<IData*>(xzDatap)) = s[0].bval;
+        return;
+    case VLVT_UINT64:
+        *(reinterpret_cast<QData*>(datap)) = VL_SET_QII(s[1].aval, s[0].aval);
+        if (xzDatap) *(reinterpret_cast<QData*>(xzDatap)) = VL_SET_QII(s[1].bval, s[0].bval);
+        break;
     case VLVT_WDATA: {
         WDataOutP wdatap = WDataOutP::external(reinterpret_cast<EData*>(datap));
-        for (int i = 0; i < VL_WORDS_I(varp->entBits()); ++i) wdatap[i] = s[i].aval;
+        for (int i = 0; i < VL_WORDS_I(varp->entBits()); ++i) { wdatap[i] = s[i].aval; }
+        if (xzDatap) {
+            WDataOutP xzWdatap = WDataOutP::external(reinterpret_cast<EData*>(xzDatap));
+            for (int i = 0; i < VL_WORDS_I(varp->entBits()); ++i) { xzWdatap[i] = s[i].bval; }
+        }
         return;
     }
     default:  // LCOV_EXCL_START  // Errored earlier
@@ -405,6 +437,22 @@ static svBit _vl_svGetBitArrElem(const svOpenArrayHandle s, int nargs, int indx1
         return 0;  // LCOV_EXCL_STOP
     }
 }
+// Return four-state scalar logic from simulator open array
+static svLogic _vl_svGetLogicArrElem(const svOpenArrayHandle s, int nargs, int indx1, int indx2,
+                                     int indx3) VL_MT_SAFE {
+    const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(s);
+    void* const datap = _vl_sv_adjusted_datap(varp, nargs, indx1, indx2, indx3);
+    if (VL_UNLIKELY(!datap)) return sv_0;
+    if (VL_UNLIKELY(varp->vltype() != VLVT_UINT8)) {
+        VL_SVDPI_WARN_("%%Warning: DPI svOpenArrayHandle function unsupported datatype (%d).\n",
+                       varp->vltype());
+        return sv_0;
+    }
+    void* const xzDatap = _vl_sv_adjusted_xzdatap(varp, nargs, indx1, indx2, indx3);
+    const CData value = *(reinterpret_cast<CData*>(datap));
+    const CData xz = xzDatap ? *(reinterpret_cast<CData*>(xzDatap)) : 0;
+    return VL_SET_SVLOGIC_AB(value, xz);
+}
 // Update simulator open array from bit
 static void _vl_svPutBitArrElem(const svOpenArrayHandle d, svBit value, int nargs, int indx1,
                                 int indx2, int indx3, int) VL_MT_SAFE {
@@ -420,6 +468,22 @@ static void _vl_svPutBitArrElem(const svOpenArrayHandle d, svBit value, int narg
                        varp->vltype());
         return;  // LCOV_EXCL_STOP
     }
+}
+
+// Update simulator open array from four-state scalar logic
+static void _vl_svPutLogicArrElem(const svOpenArrayHandle d, svLogic value, int nargs, int indx1,
+                                  int indx2, int indx3) VL_MT_SAFE {
+    const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(d);
+    void* const datap = _vl_sv_adjusted_datap(varp, nargs, indx1, indx2, indx3);
+    if (VL_UNLIKELY(!datap)) return;
+    if (VL_UNLIKELY(varp->vltype() != VLVT_UINT8)) {
+        VL_SVDPI_WARN_("%%Warning: DPI svOpenArrayHandle function unsupported datatype (%d).\n",
+                       varp->vltype());
+        return;
+    }
+    *(reinterpret_cast<CData*>(datap)) = VL_SET_C_SVLOGIC_A(value);
+    void* const xzDatap = _vl_sv_adjusted_xzdatap(varp, nargs, indx1, indx2, indx3);
+    if (xzDatap) *(reinterpret_cast<CData*>(xzDatap)) = VL_SET_C_SVLOGIC_X(value);
 }
 
 //======================================================================
@@ -623,40 +687,36 @@ svBit svGetBitArrElem3(const svOpenArrayHandle s, int indx1, int indx2, int indx
     return _vl_svGetBitArrElem(s, 3, indx1, indx2, indx3, 0);
 }
 svLogic svGetLogicArrElem(const svOpenArrayHandle s, int indx1, ...) {
-    // Verilator doesn't support X/Z so can just call Bit version
     const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(s);
-    svBit out;
+    svLogic out;
     va_list ap;
     va_start(ap, indx1);
     switch (varp->udims()) {
-    case 1: out = _vl_svGetBitArrElem(s, 1, indx1, 0, 0, 0); break;
+    case 1: out = _vl_svGetLogicArrElem(s, 1, indx1, 0, 0); break;
     case 2: {
         const int indx2 = va_arg(ap, int);
-        out = _vl_svGetBitArrElem(s, 2, indx1, indx2, 0, 0);
+        out = _vl_svGetLogicArrElem(s, 2, indx1, indx2, 0);
         break;
     }
     case 3: {
         const int indx2 = va_arg(ap, int);
         const int indx3 = va_arg(ap, int);
-        out = _vl_svGetBitArrElem(s, 3, indx1, indx2, indx3, 0);
+        out = _vl_svGetLogicArrElem(s, 3, indx1, indx2, indx3);
         break;
     }
-    default: out = _vl_svGetBitArrElem(s, -1, 0, 0, 0, 0); break;  // Will error
+    default: out = _vl_svGetLogicArrElem(s, -1, 0, 0, 0); break;  // Will error
     }
     va_end(ap);
     return out;
 }
 svLogic svGetLogicArrElem1(const svOpenArrayHandle s, int indx1) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    return svGetBitArrElem1(s, indx1);
+    return _vl_svGetLogicArrElem(s, 1, indx1, 0, 0);
 }
 svLogic svGetLogicArrElem2(const svOpenArrayHandle s, int indx1, int indx2) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    return svGetBitArrElem2(s, indx1, indx2);
+    return _vl_svGetLogicArrElem(s, 2, indx1, indx2, 0);
 }
 svLogic svGetLogicArrElem3(const svOpenArrayHandle s, int indx1, int indx2, int indx3) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    return svGetBitArrElem3(s, indx1, indx2, indx3);
+    return _vl_svGetLogicArrElem(s, 3, indx1, indx2, indx3);
 }
 
 void svPutBitArrElem(const svOpenArrayHandle d, svBit value, int indx1, ...) {
@@ -690,39 +750,35 @@ void svPutBitArrElem3(const svOpenArrayHandle d, svBit value, int indx1, int ind
     _vl_svPutBitArrElem(d, value, 3, indx1, indx2, indx3, 0);
 }
 void svPutLogicArrElem(const svOpenArrayHandle d, svLogic value, int indx1, ...) {
-    // Verilator doesn't support X/Z so can just call Bit version
     const VerilatedDpiOpenVar* const varp = _vl_openhandle_varp(d);
     va_list ap;
     va_start(ap, indx1);
     switch (varp->udims()) {
-    case 1: _vl_svPutBitArrElem(d, value, 1, indx1, 0, 0, 0); break;
+    case 1: _vl_svPutLogicArrElem(d, value, 1, indx1, 0, 0); break;
     case 2: {
         const int indx2 = va_arg(ap, int);
-        _vl_svPutBitArrElem(d, value, 2, indx1, indx2, 0, 0);
+        _vl_svPutLogicArrElem(d, value, 2, indx1, indx2, 0);
         break;
     }
     case 3: {
         const int indx2 = va_arg(ap, int);
         const int indx3 = va_arg(ap, int);
-        _vl_svPutBitArrElem(d, value, 3, indx1, indx2, indx3, 0);
+        _vl_svPutLogicArrElem(d, value, 3, indx1, indx2, indx3);
         break;
     }
-    default: _vl_svPutBitArrElem(d, value, -1, 0, 0, 0, 0); break;  // Will error
+    default: _vl_svPutLogicArrElem(d, value, -1, 0, 0, 0); break;  // Will error
     }
     va_end(ap);
 }
 void svPutLogicArrElem1(const svOpenArrayHandle d, svLogic value, int indx1) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    svPutBitArrElem1(d, value, indx1);
+    _vl_svPutLogicArrElem(d, value, 1, indx1, 0, 0);
 }
 void svPutLogicArrElem2(const svOpenArrayHandle d, svLogic value, int indx1, int indx2) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    svPutBitArrElem2(d, value, indx1, indx2);
+    _vl_svPutLogicArrElem(d, value, 2, indx1, indx2, 0);
 }
 void svPutLogicArrElem3(const svOpenArrayHandle d, svLogic value, int indx1, int indx2,
                         int indx3) {
-    // Verilator doesn't support X/Z so can just call Bit version
-    svPutBitArrElem3(d, value, indx1, indx2, indx3);
+    _vl_svPutLogicArrElem(d, value, 3, indx1, indx2, indx3);
 }
 
 //======================================================================

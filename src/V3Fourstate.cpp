@@ -298,6 +298,11 @@ static AstNodeDType* twoStatePlaneDType(const AstNodeDType* dtypep) {
     } else if (const AstAssocArrayDType* const arrayp = VN_CAST(dtypep, AssocArrayDType)) {
         resultp = new AstAssocArrayDType{
             arrayp->fileline(), twoStatePlaneDType(arrayp->subDTypep()), arrayp->keyDTypep()};
+    } else if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+               basicp && basicp->isRanged()) {
+        resultp = new AstBasicDType{basicp->fileline(), VBasicDTypeKwd::BIT, basicp->numeric(),
+                                    basicp->nrange(), basicp->widthMin()};
+        v3Global.rootp()->typeTablep()->addTypesp(resultp);
     } else {
         resultp = v3Global.rootp()->findBitDType(dtypep->width(), dtypep->widthMin(),
                                                  dtypep->numeric());
@@ -865,6 +870,112 @@ class FourstateVisitor final : public VNVisitor {
         return result;
     }
 
+    static void addOrTerm(AstNodeExpr*& accump, AstNodeExpr* const termp) {
+        if (!accump) {
+            accump = termp;
+        } else {
+            accump = new AstOr{termp->fileline(), accump, termp};
+        }
+    }
+
+    static FourstatePair
+    resolveStrengthDrivers(std::vector<FourstatePair> drivers,
+                           const std::vector<std::pair<VStrength, VStrength>>& strengths) {
+        UASSERT(!drivers.empty(), "Cannot resolve an empty four-state strength driver set");
+        UASSERT(drivers.size() == strengths.size(),
+                "Four-state strength driver metadata size mismatch");
+        static constexpr size_t NUM_STRENGTHS = VStrength::SUPPLY + 1;
+        std::array<AstNodeExpr*, NUM_STRENGTHS> knownZeroAtStrength{};
+        std::array<AstNodeExpr*, NUM_STRENGTHS> knownOneAtStrength{};
+        std::array<AstNodeExpr*, NUM_STRENGTHS> possibleZeroAtStrength{};
+        std::array<AstNodeExpr*, NUM_STRENGTHS> possibleOneAtStrength{};
+        AstNodeExpr* const shapeRefp = drivers[0].valuep->cloneTree(false);
+
+        for (size_t i = 0; i < drivers.size(); ++i) {
+            FourstatePair& driver = drivers[i];
+            FileLine* const flp = driver.valuep->fileline();
+            const VStrength strength0 = strengths[i].first;
+            const VStrength strength1 = strengths[i].second;
+            AstNodeExpr* const knownZerop
+                = new AstAnd{flp, new AstNot{flp, driver.valuep->cloneTree(false)},
+                             new AstNot{flp, driver.xzp->cloneTree(false)}};
+            AstNodeExpr* const knownOnep
+                = new AstAnd{flp, driver.valuep->cloneTree(false),
+                             new AstNot{flp, driver.xzp->cloneTree(false)}};
+            AstNodeExpr* const unknownp
+                = new AstAnd{flp, driver.valuep->cloneTree(false), driver.xzp->cloneTree(false)};
+
+            if (strength0 != VStrength::HIGHZ) {
+                addOrTerm(knownZeroAtStrength[strength0.m_e], knownZerop);
+                addOrTerm(
+                    possibleZeroAtStrength[strength0.m_e],
+                    new AstOr{flp, knownZerop->cloneTree(false), unknownp->cloneTree(false)});
+            } else {
+                VL_DO_DANGLING(knownZerop->deleteTree(), knownZerop);
+            }
+            if (strength1 != VStrength::HIGHZ) {
+                addOrTerm(knownOneAtStrength[strength1.m_e], knownOnep);
+                addOrTerm(possibleOneAtStrength[strength1.m_e],
+                          new AstOr{flp, knownOnep->cloneTree(false), unknownp->cloneTree(false)});
+            } else {
+                VL_DO_DANGLING(knownOnep->deleteTree(), knownOnep);
+            }
+            VL_DO_DANGLING(unknownp->deleteTree(), unknownp);
+            VL_DO_DANGLING(driver.valuep->deleteTree(), driver.valuep);
+            VL_DO_DANGLING(driver.xzp->deleteTree(), driver.xzp);
+        }
+
+        AstNodeExpr* possibleZeroAtOrAbovep = nullptr;
+        AstNodeExpr* possibleOneAtOrAbovep = nullptr;
+        AstNodeExpr* knownResolvedZerop = nullptr;
+        AstNodeExpr* knownResolvedOnep = nullptr;
+        for (int level = VStrength::SUPPLY; level > VStrength::HIGHZ; --level) {
+            AstNodeExpr* const possibleZerop = possibleZeroAtStrength[level];
+            AstNodeExpr* const possibleOnep = possibleOneAtStrength[level];
+            if (possibleZerop) addOrTerm(possibleZeroAtOrAbovep, possibleZerop);
+            if (possibleOnep) addOrTerm(possibleOneAtOrAbovep, possibleOnep);
+
+            if (AstNodeExpr* const knownZerop = knownZeroAtStrength[level]) {
+                AstNodeExpr* const noOpposingOnep
+                    = possibleOneAtOrAbovep
+                          ? static_cast<AstNodeExpr*>(new AstNot{
+                                knownZerop->fileline(), possibleOneAtOrAbovep->cloneTree(false)})
+                          : static_cast<AstNodeExpr*>(createZeroOrOnesp(knownZerop, true));
+                addOrTerm(knownResolvedZerop,
+                          new AstAnd{knownZerop->fileline(), knownZerop, noOpposingOnep});
+            }
+            if (AstNodeExpr* const knownOnep = knownOneAtStrength[level]) {
+                AstNodeExpr* const noOpposingZerop
+                    = possibleZeroAtOrAbovep
+                          ? static_cast<AstNodeExpr*>(new AstNot{
+                                knownOnep->fileline(), possibleZeroAtOrAbovep->cloneTree(false)})
+                          : static_cast<AstNodeExpr*>(createZeroOrOnesp(knownOnep, true));
+                addOrTerm(knownResolvedOnep,
+                          new AstAnd{knownOnep->fileline(), knownOnep, noOpposingZerop});
+            }
+        }
+
+        AstNodeExpr* activep = nullptr;
+        if (possibleZeroAtOrAbovep) addOrTerm(activep, possibleZeroAtOrAbovep);
+        if (possibleOneAtOrAbovep) addOrTerm(activep, possibleOneAtOrAbovep);
+        if (!activep) {
+            AstNodeExpr* const valuep = createZeroOrOnesp(shapeRefp);
+            AstNodeExpr* const xzp = createZeroOrOnesp(shapeRefp, true);
+            VL_DO_DANGLING(shapeRefp->deleteTree(), shapeRefp);
+            return {valuep, xzp};
+        }
+        if (!knownResolvedZerop) knownResolvedZerop = createZeroOrOnesp(activep);
+        if (!knownResolvedOnep) knownResolvedOnep = createZeroOrOnesp(activep);
+        AstNodeExpr* const valuep
+            = new AstAnd{activep->fileline(), activep,
+                         new AstNot{activep->fileline(), knownResolvedZerop->cloneTree(false)}};
+        AstNodeExpr* const xzp
+            = new AstNot{activep->fileline(),
+                         new AstOr{activep->fileline(), knownResolvedZerop, knownResolvedOnep}};
+        VL_DO_DANGLING(shapeRefp->deleteTree(), shapeRefp);
+        return {valuep, xzp};
+    }
+
     template <typename Reducer_T>
     static FourstatePair buildTree(std::vector<FourstatePair> exprps, Reducer_T&& reducer) {
         static_assert(ReducerTrait<Reducer_T>::value, "Reducer_T shall fullfill reducer trait");
@@ -879,24 +990,17 @@ class FourstateVisitor final : public VNVisitor {
     }
     template <typename Reducer_T>
     static void reduceAssignWs(const std::vector<std::pair<AstAssignW*, AstAssignW*>>& assignps,
-                               Reducer_T&& reducer, const bool scoped,
+                               Reducer_T&& reducer, const bool strengthAware, const bool scoped,
                                uint32_t* const scopedDriverNump = nullptr) {
         if (assignps.size() < 2) return;
-        VStrength firstStrength = VStrength::STRONG;
-        bool equalStrengths = true;
-        if (AstStrengthSpec* const specp = assignps[0].first->strengthSpecp()) {
-            firstStrength = specp->strength0();
-            equalStrengths = specp->strength0() == specp->strength1();
-        }
+        const VStrength firstStrength = assignps[0].first->fourstateStrength0();
+        bool equalStrengths = firstStrength == assignps[0].first->fourstateStrength1();
         for (size_t i = 1; i < assignps.size() && equalStrengths; ++i) {
-            VStrength strength = VStrength::STRONG;
-            if (AstStrengthSpec* const specp = assignps[i].first->strengthSpecp()) {
-                strength = specp->strength0();
-                equalStrengths = specp->strength0() == specp->strength1();
-            }
+            const VStrength strength = assignps[i].first->fourstateStrength0();
+            equalStrengths = strength == assignps[i].first->fourstateStrength1();
             equalStrengths = equalStrengths && strength == firstStrength;
         }
-        if (!equalStrengths) {
+        if (!equalStrengths && !strengthAware) {
             assignps[0].first->v3warn(
                 E_UNSUPPORTED, "Unsupported: Four-state multi-driver nets with unequal strengths");
             return;
@@ -924,8 +1028,12 @@ class FourstateVisitor final : public VNVisitor {
             AstNodeExpr* const xzTargetp = assignps[0].second->lhsp()->cloneTree(false);
             const uint32_t resolverId = assignps[0].first->fourstateNetDriverId();
             std::vector<FourstatePair> driverRefs;
+            std::vector<std::pair<VStrength, VStrength>> driverStrengths;
             driverRefs.reserve(assignps.size());
+            driverStrengths.reserve(assignps.size());
             for (const auto& assignp : assignps) {
+                driverStrengths.emplace_back(assignp.first->fourstateStrength0(),
+                                             assignp.first->fourstateStrength1());
                 const uint32_t driverId = assignp.first->fourstateNetDriverId();
                 AstVar* const valueDriverp = new AstVar{
                     flp, VVarType::WIRE, "__VfourstateDriver" + cvtToStr(driverId) + "__Vvalue",
@@ -952,7 +1060,9 @@ class FourstateVisitor final : public VNVisitor {
                                       new AstVarRef{flp, xzDriverp, VAccess::READ}});
             }
 
-            FourstatePair result = buildTree(std::move(driverRefs), reducer);
+            FourstatePair result
+                = equalStrengths ? buildTree(std::move(driverRefs), reducer)
+                                 : resolveStrengthDrivers(std::move(driverRefs), driverStrengths);
             AstAssignW* const valueResolverp = new AstAssignW{flp, valueTargetp, result.valuep};
             AstAssignW* const xzResolverp = new AstAssignW{flp, xzTargetp, result.xzp};
             valueResolverp->fourstateNetDriverId(resolverId);
@@ -973,8 +1083,12 @@ class FourstateVisitor final : public VNVisitor {
             AstNodeExpr* const valueTargetp = assignps[0].first->lhsp()->cloneTree(false);
             AstNodeExpr* const xzTargetp = assignps[0].second->lhsp()->cloneTree(false);
             std::vector<FourstatePair> driverRefs;
+            std::vector<std::pair<VStrength, VStrength>> driverStrengths;
             driverRefs.reserve(assignps.size());
+            driverStrengths.reserve(assignps.size());
             for (const auto& assignp : assignps) {
+                driverStrengths.emplace_back(assignp.first->fourstateStrength0(),
+                                             assignp.first->fourstateStrength1());
                 AstScope* driverScopep = nullptr;
                 for (AstNode* parentp = assignp.first; parentp; parentp = parentp->aboveLoopp()) {
                     if ((driverScopep = VN_CAST(parentp, Scope))) break;
@@ -1002,7 +1116,9 @@ class FourstateVisitor final : public VNVisitor {
                                       new AstVarRef{flp, xzDriverp, VAccess::READ}});
             }
 
-            FourstatePair result = buildTree(std::move(driverRefs), reducer);
+            FourstatePair result
+                = equalStrengths ? buildTree(std::move(driverRefs), reducer)
+                                 : resolveStrengthDrivers(std::move(driverRefs), driverStrengths);
             AstAssignW* const valueResolverp = new AstAssignW{flp, valueTargetp, result.valuep};
             AstAssignW* const xzResolverp = new AstAssignW{flp, xzTargetp, result.xzp};
             valueResolverp->addNextHere(xzResolverp);
@@ -1015,8 +1131,11 @@ class FourstateVisitor final : public VNVisitor {
     }
 
     template <typename Reducer_T>
-    static void triorTriandReduce(const NetToAssignWps& assignWs, Reducer_T&& reducer) {
-        for (const auto& pair : assignWs) reduceAssignWs(pair.second, reducer, false);
+    static void triorTriandReduce(const NetToAssignWps& assignWs, Reducer_T&& reducer,
+                                  const bool strengthAware) {
+        for (const auto& pair : assignWs) {
+            reduceAssignWs(pair.second, reducer, strengthAware, false);
+        }
     }
 
     static AstConst* createZeroOrOnesp(const AstNodeExpr* const exprp, const bool ones = false) {
@@ -1093,8 +1212,7 @@ class FourstateVisitor final : public VNVisitor {
         case VVarType::SUPPLY1:
         case VVarType::TRI0:
         case VVarType::TRI1:
-            varp->v3warn(E_UNSUPPORTED,
-                         "Unsupported: supply0/tri0 and supply1/tri1 with --fourstate");
+            m_assignWToWire[target].emplace_back(assignwValuep, assignwXzp);
             break;
         default:  // LCOV_EXCL_LINE
             assignwValuep->v3fatalSrc(
@@ -1183,6 +1301,11 @@ class FourstateVisitor final : public VNVisitor {
         UASSERT_OBJ(needsSplitting(varp->dtypep()), varp,
                     "Split shall be called only on four-state variables");
         if (getValuePartVarp(varp)) return;
+        const VVarType originalVarType = varp->varType();
+        const bool implicitPull
+            = originalVarType == VVarType::TRI0 || originalVarType == VVarType::TRI1;
+        const bool implicitSupply
+            = originalVarType == VVarType::SUPPLY0 || originalVarType == VVarType::SUPPLY1;
         m_varpsToRemove.push_back(varp);
         if (AstNodeFTask* const ftaskp = m_currentFTaskp) {
             if (ftaskp->fvarp() == varp) {
@@ -1245,6 +1368,7 @@ class FourstateVisitor final : public VNVisitor {
         }
         AstVar* const newXzp = varp->cloneTree(false);
         newXzp->name(newXzp->name() + FOURSTATE_XZ_SUFFIX);
+        if (implicitPull || implicitSupply) newXzp->varType(VVarType::WIRE);
         newXzp->fourstateOriginalDTypeKwd(fourstateLeafKeyword(varp->dtypep()));
         if (m_currentFTaskp && (m_currentFTaskp->dpiImport() || m_currentFTaskp->dpiExport())) {
             newXzp->isInternal(true);
@@ -1257,6 +1381,7 @@ class FourstateVisitor final : public VNVisitor {
         varp->addNextHere(newXzp);
         AstVar* const newValuep = varp->cloneTree(false);
         newValuep->name(newValuep->name() + FOURSTATE_VALUE_SUFFIX);
+        if (implicitPull || implicitSupply) newValuep->varType(VVarType::WIRE);
         newValuep->trace(varp->isTrace());
         newValuep->fourstateOriginalDTypeKwd(fourstateLeafKeyword(varp->dtypep()));
         newValuep->dtypep(twoStatePlaneDType(varp->dtypep()));
@@ -1267,6 +1392,24 @@ class FourstateVisitor final : public VNVisitor {
         newValuep->fourstateComplementp(newXzp);
         varp->addNextHere(newValuep);
         setValuePartVarp(varp, newValuep);
+        if (implicitPull || implicitSupply) {
+            UASSERT_OBJ(m_modp, varp, "Implicit net driver has no enclosing module");
+            const bool driveOne
+                = originalVarType == VVarType::TRI1 || originalVarType == VVarType::SUPPLY1;
+            AstAssignW* const assignp = new AstAssignW{
+                varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE},
+                driveOne
+                    ? static_cast<AstConst*>(new AstConst{varp->fileline(), AstConst::BitTrue{}})
+                    : static_cast<AstConst*>(
+                          new AstConst{varp->fileline(), AstConst::BitFalse{}})};
+            const VStrength strength
+                = implicitSupply ? VStrength{VStrength::SUPPLY} : VStrength{VStrength::PULL};
+            assignp->strengthSpecp(new AstStrengthSpec{varp->fileline(), strength, strength});
+            AstAlways* const alwaysp = new AstAlways{assignp};
+            m_modp->addStmtsp(alwaysp);
+            FourstateLogicTypePropagator{alwaysp};
+            iterate(alwaysp);
+        }
     }
     static AstVar* getSplittedValue(AstVar* const varp) {
         UASSERT_OBJ(needsSplitting(varp->dtypep()), varp,
@@ -3240,6 +3383,12 @@ class FourstateVisitor final : public VNVisitor {
             }
             if (AstAssignW* const assignWValuep = VN_CAST(nodep, AssignW)) {
                 AstAssignW* const assignWXzp = VN_AS(assignXZp, AssignW);
+                if (AstStrengthSpec* const strengthp = assignWValuep->strengthSpecp()) {
+                    assignWValuep->fourstateStrength0(strengthp->strength0());
+                    assignWValuep->fourstateStrength1(strengthp->strength1());
+                    assignWXzp->fourstateStrength0(strengthp->strength0());
+                    assignWXzp->fourstateStrength1(strengthp->strength1());
+                }
                 liftPackedAssignWDriver(assignWValuep, assignWXzp);
                 const AssignWTarget conflictTarget = assignWTarget(assignWValuep->lhsp(), lhsVarp);
                 const uint32_t driverId = ++m_assignWDriverId;
@@ -4029,8 +4178,21 @@ class FourstateVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstPull* const nodep) override {
-        nodep->v3warn(E_UNSUPPORTED,
-                      "Unsupported: Pullups and pulldowns are unsupported with --fourstate");
+        FileLine* const flp = nodep->fileline();
+        AstConst* const valuep
+            = nodep->direction() ? static_cast<AstConst*>(new AstConst{flp, AstConst::BitTrue{}})
+                                 : static_cast<AstConst*>(new AstConst{flp, AstConst::BitFalse{}});
+        AstAssignW* const assignp = new AstAssignW{flp, nodep->lhsp()->unlinkFrBack(), valuep};
+        AstNodeVarRef* const refp = AstNodeVarRef::varRefLValueRecurse(assignp->lhsp());
+        UASSERT_OBJ(refp, assignp, "Pull target has no variable reference");
+        refp->access(VAccess::WRITE);
+        assignp->dtypeFrom(assignp->lhsp());
+        assignp->strengthSpecp(new AstStrengthSpec{flp, VStrength::PULL, VStrength::PULL});
+        AstAlways* const alwaysp = new AstAlways{assignp};
+        nodep->replaceWith(alwaysp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        FourstateLogicTypePropagator{alwaysp};
+        iterate(alwaysp);
     }
     void visit(AstModportVarRef* const nodep) override {
         AstVar* const originalVarp = nodep->varp();
@@ -4092,9 +4254,9 @@ public:
         , m_fourstateGeneratorXZVisitor{*this} {
         { FourstateLogicTypePropagator{netlistp}; }
         iterate(netlistp);
-        triorTriandReduce(m_assignWToTriand, triandReducer);
-        triorTriandReduce(m_assignWToTrior, triorReducer);
-        triorTriandReduce(m_assignWToWire, triReducer);
+        triorTriandReduce(m_assignWToTriand, triandReducer, false);
+        triorTriandReduce(m_assignWToTrior, triorReducer, false);
+        triorTriandReduce(m_assignWToWire, triReducer, true);
         V3Error::abortIfErrors();
         { FourstateLogicTypePropagator{netlistp}; }
         netlistp->foreach([](const AstNodeExpr* const nodep) {
@@ -4206,17 +4368,18 @@ public:
                     switch (varp->varType()) {
                     case VVarType::TRIOR:
                         FourstateVisitor::reduceAssignWs(target.second,
-                                                         FourstateVisitor::triorReducer, true,
-                                                         &m_scopedDriverNum);
+                                                         FourstateVisitor::triorReducer, false,
+                                                         true, &m_scopedDriverNum);
                         break;
                     case VVarType::TRIAND:
                         FourstateVisitor::reduceAssignWs(target.second,
-                                                         FourstateVisitor::triandReducer, true,
-                                                         &m_scopedDriverNum);
+                                                         FourstateVisitor::triandReducer, false,
+                                                         true, &m_scopedDriverNum);
                         break;
                     default:
-                        FourstateVisitor::reduceAssignWs(
-                            target.second, FourstateVisitor::triReducer, true, &m_scopedDriverNum);
+                        FourstateVisitor::reduceAssignWs(target.second,
+                                                         FourstateVisitor::triReducer, true, true,
+                                                         &m_scopedDriverNum);
                         break;
                     }
                 }

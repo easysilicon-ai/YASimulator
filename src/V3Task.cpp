@@ -1388,10 +1388,12 @@ class TaskVisitor final : public VNVisitor {
                         // point to this task & thread's data, in addition
                         // to static info about the variable
                         const string name = portp->name() + "__Vopenarray";
+                        const AstVar* const complementp = portp->fourstateComplementp();
                         const string varCode
                             = ("VerilatedDpiOpenVar "
                                // NOLINTNEXTLINE(performance-inefficient-string-concatenation)
-                               + name + " (&" + propName + ", &" + portp->name() + ");\n");
+                               + name + " (&" + propName + ", &" + portp->name()
+                               + (complementp ? ", &" + complementp->name() : "") + ");\n");
                         cfuncp->addStmtsp(new AstCStmt{portp->fileline(), varCode});
                         args += "&" + name;
                     } else {

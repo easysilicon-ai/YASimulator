@@ -226,21 +226,37 @@ class VerilatedDpiOpenVar final {
     // MEMBERS
     const VerilatedVarProps* const m_propsp;  // Variable properties
     void* const m_datap;  // Location of data (local to thread always, so safe)
+    void* const m_xzDatap;  // Canonical four-state B plane, or nullptr for two-state data
 public:
     // CONSTRUCTORS
     VerilatedDpiOpenVar(const VerilatedVarProps* propsp, void* datap)
         : m_propsp{propsp}
-        , m_datap{datap} {}
+        , m_datap{datap}
+        , m_xzDatap{nullptr} {}
     VerilatedDpiOpenVar(const VerilatedVarProps* propsp, const void* datap)
         : m_propsp{propsp}
-        , m_datap{const_cast<void*>(datap)} {}
+        , m_datap{const_cast<void*>(datap)}
+        , m_xzDatap{nullptr} {}
+    VerilatedDpiOpenVar(const VerilatedVarProps* propsp, void* datap, void* xzDatap)
+        : m_propsp{propsp}
+        , m_datap{datap}
+        , m_xzDatap{xzDatap} {}
+    VerilatedDpiOpenVar(const VerilatedVarProps* propsp, const void* datap, const void* xzDatap)
+        : m_propsp{propsp}
+        , m_datap{const_cast<void*>(datap)}
+        , m_xzDatap{const_cast<void*>(xzDatap)} {}
     ~VerilatedDpiOpenVar() = default;
     // METHODS
+    /// Return the two-state data plane, or the A plane for four-state data.
     void* datap() const VL_MT_SAFE { return m_datap; }
+    /// Return the four-state B plane, or nullptr for two-state data.
+    void* xzDatap() const VL_MT_SAFE { return m_xzDatap; }
+    /// Return true when this handle refers to split four-state data.
+    bool hasFourState() const VL_MT_SAFE { return m_xzDatap != nullptr; }
     // METHODS - from VerilatedVarProps
     bool magicOk() const { return m_propsp->magicOk(); }
     VerilatedVarType vltype() const { return m_propsp->vltype(); }
-    bool isDpiStdLayout() const { return m_propsp->isDpiCLayout(); }
+    bool isDpiStdLayout() const { return !hasFourState() && m_propsp->isDpiCLayout(); }
     int entBits() const { return m_propsp->entBits(); }
     int udims() const VL_MT_SAFE { return m_propsp->udims(); }
     int left(int dim) const VL_MT_SAFE { return m_propsp->left(dim); }
