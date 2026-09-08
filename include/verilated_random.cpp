@@ -691,7 +691,8 @@ void VlRandomizer::prepareScalarMasks(VlRNG& rngr) {
     m_scalarMasks.clear();
     if (m_checkOnly) return;
 
-    // Rename each scalar through a random XOR bijection.  Solver-preferred raw
+    // Rename each scalar and flattened array element through a random XOR bijection.
+    // Solver-preferred raw
     // values such as zero and all-ones then map to well-distributed runtime
     // values without changing the solution set or adding solver queries.  For
     // scalar-only problems this also replaces the iterative assumption-pin
@@ -710,7 +711,15 @@ void VlRandomizer::prepareScalarMasks(VlRNG& rngr) {
         m_scalarMasks.emplace(name, std::make_pair(std::move(rawName), std::move(mask)));
     };
     for (const auto& var : m_vars) {
-        if (var.second->dimension() > 0) continue;
+        if (var.second->dimension() > 0) {
+            const auto flatIt = m_flatArrayElements.find(var.first);
+            if (flatIt != m_flatArrayElements.end()) {
+                for (const std::string& flatName : flatIt->second) {
+                    addMask(flatName, var.second->width());
+                }
+            }
+            continue;
+        }
         // Synthetic dynamic-container sizes have allocation consequences and use the
         // bounded pin path below, which preserves its deliberate change-from-current bias.
         if (isSyntheticSizeVar(var.first)) continue;
@@ -770,6 +779,14 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         const auto flatIt = m_flatArrayElements.find(var.first);
         if (flatIt != m_flatArrayElements.end()) {
             for (const std::string& flatName : flatIt->second) {
+                const auto maskIt = m_scalarMasks.find(flatName);
+                if (maskIt != m_scalarMasks.end()) {
+                    os << "(declare-fun " << maskIt->second.first << " () (_ BitVec "
+                       << var.second->width() << "))\n(define-fun " << flatName << " () (_ BitVec "
+                       << var.second->width() << ") (bvxor " << maskIt->second.first << ' '
+                       << maskIt->second.second << "))\n";
+                    continue;
+                }
                 os << "(declare-fun " << flatName << " () (_ BitVec " << var.second->width()
                    << "))\n";
             }
@@ -820,8 +837,11 @@ void VlRandomizer::emitRandomExtract(std::ostream& os, const VlRandomVar& var, i
     const int element = bit / var.width();
     const int elementBit = bit % var.width();
     assert(element >= 0 && static_cast<size_t>(element) < flatIt->second.size());
+    const std::string& flatName = flatIt->second[static_cast<size_t>(element)];
+    const auto flatMaskIt = m_scalarMasks.find(flatName);
+    // Hash the same raw coordinates as for scalars, before the XOR is decoded.
     os << " ((_ extract " << elementBit << ' ' << elementBit << ") "
-       << flatIt->second[static_cast<size_t>(element)] << ')';
+       << (flatMaskIt == m_scalarMasks.end() ? flatName : flatMaskIt->second.first) << ')';
 }
 
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
