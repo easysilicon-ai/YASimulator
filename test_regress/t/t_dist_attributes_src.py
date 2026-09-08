@@ -47,6 +47,8 @@ test.run(logfile=test.run_log_filename,
               "--compile-commands-dir=" + test.root + "/src/obj_dbg",
               srcfiles_str])  # yapf:disable
 
+# A parse failure must not masquerade as a zero-unsafe-functions result.
+test.file_grep_not(test.run_log_filename, r'%Error: (parsing|reading compile commands) failed:')
 test.file_grep(test.run_log_filename, r'Number of functions reported unsafe: +(\d+)', 0)
 
 test.passes()
