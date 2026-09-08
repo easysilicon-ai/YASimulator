@@ -28,6 +28,7 @@
 
 #include "verilated.h"
 
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <ostream>
@@ -36,6 +37,42 @@
 #include <unordered_set>
 
 //=============================================================================
+
+/// Roll back only randomized storage if a multi-stage randomization fails.
+/// Created after pre_randomize; callbacks and object identities are not copied.
+class VlRandomizeTxn final {
+    std::unordered_set<const void*> m_fields;
+    std::unordered_set<const void*> m_objects;
+    std::vector<std::function<void()>> m_undo;
+
+public:
+    VlRandomizeTxn() = default;
+    VL_UNCOPYABLE(VlRandomizeTxn);
+    ~VlRandomizeTxn() { finish(false); }
+
+    /// Save each storage location once, including aliases and static rand members.
+    template <typename T>
+    void save(T& value) {
+        if (!m_fields.insert(&value).second) return;
+        m_undo.emplace_back([&value, saved = value]() mutable { value = std::move(saved); });
+    }
+    /// Traverse each object once and retain it while its fields have undo entries.
+    template <typename T>
+    bool enter(const VlClassRef<T>& object) {
+        if (!object || !m_objects.insert(&*object).second) return false;
+        m_undo.emplace_back([object]() { static_cast<void>(object); });
+        return true;
+    }
+    /// Commit on success, otherwise restore fields before any post_randomize callback.
+    void finish(bool success) {
+        if (!success) {
+            for (auto it = m_undo.rbegin(); it != m_undo.rend(); ++it) (*it)();
+        }
+        m_undo.clear();
+        m_fields.clear();
+        m_objects.clear();
+    }
+};
 
 // VlRandomExpr and subclasses represent expressions for the constraint solver.
 class ArrayInfo final {
@@ -328,6 +365,11 @@ public:
     ~VlRandomizer() = default;
 
     // METHODS
+    /// Preserve randc history without retaining stale pointers to resized array elements.
+    void saveState(VlRandomizeTxn& txn) {
+        txn.save(m_randcUsedValues);
+        txn.save(m_randcConstraintHash);
+    }
     // Finds the next solution satisfying the constraints
     bool next(VlRNG& rngr);
     // Validate the constraints against the current runtime values of every

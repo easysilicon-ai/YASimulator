@@ -424,7 +424,7 @@ public:
     // VISITORS
     using EmitCConstInit::visit;
     void visit(AstCFunc* const nodep) override {
-        if (nodep->emptyBody() && !nodep->isLoose()) return;
+        if (nodep->emptyBody() && !nodep->isLoose() && !nodep->isDestructor()) return;
         VL_RESTORER(m_useSelfForThis);
         VL_RESTORER(m_cfuncp);
         VL_RESTORER(m_instantiatesOwnProcess);

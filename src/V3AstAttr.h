@@ -905,11 +905,15 @@ public:
         RANDOMIZER_MARK_RANDC,
         RANDOMIZER_SOLVE_BEFORE,
         RANDOMIZER_PIN_VAR,
+        RANDOMIZER_SAVE_STATE,
         RANDOMIZER_WRITE_VAR,
         RANDOMIZER_SET_VAR_DISABLED,
         RANDOMIZER_CLEAR_VAR_DISABLED,
         RANDOMIZER_MARK_VAR_STATIC,
         RANDOMIZER_SET_STATIC_RANDMODE,
+        RANDOMIZE_TXN_ENTER,
+        RANDOMIZE_TXN_FINISH,
+        RANDOMIZE_TXN_SAVE,
         RNG_GET_RANDSTATE,
         RNG_SET_RANDSTATE,
         SCHED_ANY_TRIGGERED,
@@ -1064,11 +1068,15 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {RANDOMIZER_MARK_RANDC, "markRandc", false}, \
            {RANDOMIZER_SOLVE_BEFORE, "solveBefore", false}, \
            {RANDOMIZER_PIN_VAR, "pin_var", false}, \
+           {RANDOMIZER_SAVE_STATE, "saveState", false}, \
            {RANDOMIZER_WRITE_VAR, "write_var", false}, \
            {RANDOMIZER_SET_VAR_DISABLED, "set_var_disabled", false}, \
            {RANDOMIZER_CLEAR_VAR_DISABLED, "clear_var_disabled", false}, \
            {RANDOMIZER_MARK_VAR_STATIC, "mark_var_static", false}, \
            {RANDOMIZER_SET_STATIC_RANDMODE, "set_static_randmode", false}, \
+           {RANDOMIZE_TXN_ENTER, "enter", false}, \
+           {RANDOMIZE_TXN_FINISH, "finish", false}, \
+           {RANDOMIZE_TXN_SAVE, "save", false}, \
            {RNG_GET_RANDSTATE, "__Vm_rng.get_randstate", true}, \
            {RNG_SET_RANDSTATE, "__Vm_rng.set_randstate", false}, \
            {SCHED_ANY_TRIGGERED, "anyTriggered", false}, \

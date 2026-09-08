@@ -88,6 +88,30 @@ class EmitCImp final : public EmitCFunc {
         }
         if (!first) puts("\n");
     }
+    void emitClassCloneImp(const AstClass* const classp) {
+        if (classp->isInterfaceClass() || classp->isVirtual()) return;
+        const string className = EmitCUtil::prefixNameProtect(classp);
+        putns(classp, "\nVlClass* " + className + "::clone() const {\n");
+        puts(className + "* const clonep = new " + className + "(*this);\n");
+        const auto hasEnclosingBackPointer = [](const AstClass* covergroupp) {
+            return covergroupp->exists([](const AstVar* const varp) {
+                const AstClassRefDType* const refp
+                    = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+                return refp && refp->rawPointer();
+            });
+        };
+        const_cast<AstClass*>(classp)->foreachMember(
+            [&](AstClass* const memberClassp, AstVar* const varp) {
+                const AstClassRefDType* const refp
+                    = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+                if (refp && refp->classp()->isCovergroup()
+                    && hasEnclosingBackPointer(refp->classp())) {
+                    puts("clonep->" + EmitCUtil::prefixNameProtect(memberClassp)
+                         + "::" + varp->nameProtect() + " = VlNull{};\n");
+                }
+            });
+        puts("return clonep;\n}\n");
+    }
     void emitCtorImp(const AstNodeModule* modp) {
         const std::string modName = EmitCUtil::prefixNameProtect(modp);
 
@@ -383,6 +407,8 @@ class EmitCImp final : public EmitCFunc {
                 emitConfigureImp(modp);
                 emitDestructorImp(modp);
                 emitCoverageImp();
+            } else {
+                emitClassCloneImp(VN_AS(modp, Class));
             }
             emitSavableImp(modp);
         } else {

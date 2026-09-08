@@ -36,6 +36,7 @@
 #include "V3Randomize.h"
 
 #include "V3Ast.h"
+#include "V3Begin.h"
 #include "V3Error.h"
 #include "V3FileLine.h"
 #include "V3Global.h"
@@ -140,6 +141,30 @@ static AstNodeDType* arrayElementDTypep(AstNodeDType* dtypep) {
     return dtypep;
 }
 
+// Aggregate random variables recursively randomize class-valued members. Walk
+// types without entering the classes themselves; callers control object recursion.
+template <typename T_Action>
+static void foreachRandClassType(const AstNodeDType* dtypep, const T_Action& action) {
+    dtypep = dtypep->skipRefp();
+    if (const AstClassRefDType* const classp = VN_CAST(dtypep, ClassRefDType)) {
+        action(classp->classp());
+    } else if (dtypep->isNonPackedArray()) {
+        foreachRandClassType(dtypep->subDTypep(), action);
+    } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+        if (structp->packed()) return;
+        for (const AstMemberDType* memberp = structp->membersp(); memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            foreachRandClassType(memberp->subDTypep(), action);
+        }
+    }
+}
+
+static bool hasRandClassType(const AstNodeDType* const dtypep) {
+    bool found = false;
+    foreachRandClassType(dtypep, [&](const AstClass*) { found = true; });
+    return found;
+}
+
 //######################################################################
 // Visitor that marks classes needing a randomize() method
 
@@ -218,22 +243,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (!varp) continue;
                 // If member is randomizable and of class type, mark its class
                 if (varp->rand().isRandomizable()) {
-                    const AstNodeDType* const varDtypep = varp->dtypep()->skipRefp();
-                    const AstClassRefDType* classRefp = VN_CAST(varDtypep, ClassRefDType);
-                    if (!classRefp) {
-                        const AstNodeDType* subDTypep = varDtypep->subDTypep();
-                        if (subDTypep) subDTypep = subDTypep->skipRefp();
-                        classRefp = VN_CAST(subDTypep, ClassRefDType);
-                    }
-                    if (classRefp) {
-                        AstClass* const rclassp = classRefp->classp();
+                    foreachRandClassType(varp->dtypep(), [&](AstClass* const rclassp) {
                         if (!rclassp->user1()) {
                             rclassp->user1(IS_RANDOMIZED_GLOBAL);
                             markGlobalConstrainedVars(rclassp);
                             markMembers(rclassp);
                             markDerived(rclassp);
                         }
-                    }
+                    });
                     // If the class is randomized inline, all members use rand mode
                     if (nodep->user1() == IS_RANDOMIZED_INLINE) {
                         RandomizeMode randMode = {};
@@ -1577,7 +1594,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                         if (!initTaskp) initTaskp = m_memberselInitTaskp;
                         UASSERT_OBJ(initTaskp, classp, "No randomize() in class");
                     } else {
-                        initTaskp = VN_AS(m_memberMap.findMember(classp, "new"), NodeFTask);
+                        // Static fields can belong to an unrelated class. Register
+                        // them on the solver's object, not that field's constructor.
+                        AstNodeModule* const initClassp = varp->lifetime().isStatic()
+                                                              ? VN_AS(m_genp->user2p(), NodeModule)
+                                                              : classp;
+                        initTaskp = VN_AS(m_memberMap.findMember(initClassp, "new"), NodeFTask);
                         UASSERT_OBJ(initTaskp, classp, "No new() in class");
                     }
                 }
@@ -3668,11 +3690,29 @@ class RandomizeVisitor final : public VNVisitor {
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, std::set<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    std::map<AstConstraint*, std::set<AstVar*>>
+        m_constraintSizeArrays;  // Includes inherited tasks
+    std::set<const AstConstraint*> m_globalConstraints;  // Ownership survives AST lowering
     std::map<AstClass*, AstVar*>
         m_staticConstraintModeVars;  // Static constraint mode vars per class
     std::map<AstClass*, AstVar*> m_staticRandModeVars;  // Static rand mode vars per class
     std::map<AstClass*, std::pair<bool, bool>>
         m_prePostWrap;  // Per-handle-type pre/post virtual wrapper presence
+    struct CheckpointFunction final {
+        AstClass* classp;
+        AstFunc* funcp;
+        AstNode* afterPrep;
+        AstNode* beforePostp;
+        AstVar* resultp;
+    };
+    std::vector<CheckpointFunction> m_checkpointFunctions;
+    std::map<AstClass*, AstTask*> m_checkpointTasks;
+    std::set<AstVar*> m_randcStateVars;
+    AstCDType* m_checkpointDtypep = nullptr;
+    std::map<AstNodeFTask*, AstVar*> m_nestedRandomizeArgs;
+    std::set<AstNodeFTaskRef*> m_nestedRandomizeCalls;
+    std::map<AstClass*, bool> m_hierarchyRandClassMembers;
+    V3UniqueNames m_randArrayUniqueNames{"__Vrandarr"};
 
     // METHODS
     // Check if two nodes are semantically equivalent (not pointer equality):
@@ -4232,21 +4272,21 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* const newp
             = new AstVar{varp->fileline(), VVarType::MEMBER, varp->name() + "__Vrandc", newdtp};
         newp->isInternal(true);
+        m_randcStateVars.insert(newp);
         classp->addStmtsp(newp);
         UINFO(9, "created " << varp);
         return newp;
     }
     AstNodeStmt* createArrayForeachLoop(FileLine* const fl, AstNodeDType* const dtypep,
                                         AstNodeExpr* exprp, AstVar* const outputVarp) {
-        V3UniqueNames uniqueNames{"__Vrandarr"};
         AstNodeDType* tempDTypep = dtypep;
         AstVar* randLoopIndxp = nullptr;
         auto createLoopIndex = [&](AstNodeDType* tempDTypep) {
             if (VN_IS(tempDTypep, AssocArrayDType)) {
-                return new AstVar{fl, VVarType::VAR, uniqueNames.get(""),
+                return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
                                   VN_AS(tempDTypep, AssocArrayDType)->keyDTypep()};
             }
-            return new AstVar{fl, VVarType::VAR, uniqueNames.get(""),
+            return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
                               dtypep->findBasicDType(VBasicDTypeKwd::UINT32)};
         };
         AstNodeExpr* tempElementp = nullptr;
@@ -4323,6 +4363,7 @@ class RandomizeVisitor final : public VNVisitor {
             AstMethodCall* const callp = new AstMethodCall{fl, exprp, "randomize"};
             callp->taskp(memberFuncp);
             callp->dtypeFrom(memberFuncp);
+            m_nestedRandomizeCalls.insert(callp);
             AstAssign* const assignp = new AstAssign{
                 fl, new AstVarRef{fl, outputVarp, VAccess::WRITE},
                 new AstAnd{fl, new AstVarRef{fl, outputVarp, VAccess::READ}, callp}};
@@ -4380,6 +4421,198 @@ class RandomizeVisitor final : public VNVisitor {
         }
 
         return new AstRandRNG{fl, dtypep};
+    }
+    // V3Task needs generated loop declarations at task scope, including loops
+    // nested under mode/identity guards or inside aggregate-member traversal.
+    static void lowerRandomizeLoops(AstNodeFTask* const taskp, AstNode* const bodyp,
+                                    const string& prefix) {
+        std::vector<AstForeach*> loops;
+        bodyp->foreach([&](AstForeach* const loopp) { loops.push_back(loopp); });
+        for (auto it = loops.rbegin(); it != loops.rend(); ++it) V3Begin::convertToWhile(*it);
+        std::vector<AstVar*> locals;
+        bodyp->foreach([&](AstVar* const varp) {
+            if (!varp->isIO() && !varp->isFuncReturn()) locals.push_back(varp);
+        });
+        V3UniqueNames names{prefix};
+        for (AstVar* const varp : locals) {
+            varp->name(names.get(""));
+            varp->funcLocal(true);
+            AstNode* const firstp = taskp->stmtsp();
+            if (varp != firstp) firstp->addHereThisAsNext(varp->unlinkFrBack());
+        }
+    }
+    AstCDType* checkpointDtypep(FileLine* const fl) {
+        if (!m_checkpointDtypep) {
+            m_checkpointDtypep = new AstCDType{fl, "VlRandomizeTxn"};
+            v3Global.rootp()->typeTablep()->addTypesp(m_checkpointDtypep);
+        }
+        return m_checkpointDtypep;
+    }
+    AstCMethodHard* checkpointMethodp(AstVar* const txnp, VCMethod method,
+                                      AstNodeExpr* const argp) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            txnp->fileline(), new AstVarRef{txnp->fileline(), txnp, VAccess::READWRITE}, method,
+            argp};
+        if (method == VCMethod::RANDOMIZE_TXN_ENTER)
+            callp->dtypeSetBit();
+        else
+            callp->dtypeSetVoid();
+        return callp;
+    }
+    AstNode* checkpointValuep(AstNodeExpr* const valuep, AstVar* const txnp,
+                              bool saveStorage = true) {
+        FileLine* const fl = valuep->fileline();
+        AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
+        if (AstClassRefDType* const classDtp = VN_CAST(dtypep, ClassRefDType)) {
+            AstTask* const taskp = getCreateCheckpointTask(classDtp->classp());
+            AstMethodCall* const callp = new AstMethodCall{fl, valuep, taskp->name()};
+            callp->taskp(taskp);
+            callp->dtypeSetVoid();
+            callp->addArgsp(new AstArg{fl, "", new AstVarRef{fl, txnp, VAccess::READWRITE}});
+            return new AstIf{
+                fl, new AstNeq{fl, valuep->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
+                callp->makeStmt()};
+        }
+        AstNode* stmtsp
+            = saveStorage
+                  ? checkpointMethodp(txnp, VCMethod::RANDOMIZE_TXN_SAVE, valuep)->makeStmt()
+                  : nullptr;
+        // An enclosing aggregate snapshot already owns this storage. Saving its
+        // elements separately would retain references invalidated by a resize.
+        // Objects reached through handles still need independent field snapshots.
+        if (!saveStorage) pushDeletep(valuep);
+        if (!hasRandClassType(dtypep)) return stmtsp;
+        if (AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            for (AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (!hasRandClassType(memberp->subDTypep())) continue;
+                AstStructSel* const selp
+                    = new AstStructSel{fl, valuep->cloneTree(false), memberp->name()};
+                selp->dtypep(memberp->subDTypep());
+                stmtsp = AstNode::addNextNull(stmtsp, checkpointValuep(selp, txnp, false));
+            }
+            return stmtsp;
+        }
+        // Saving a container preserves its shape and keeps handles, but the objects
+        // they name need their own field snapshots. Iterate only existing elements.
+        AstVar* const indexp = new AstVar{fl, VVarType::BLOCKTEMP, "__VcheckpointIndex",
+                                          VN_IS(dtypep, AssocArrayDType)
+                                              ? VN_AS(dtypep, AssocArrayDType)->keyDTypep()
+                                              : dtypep->findBasicDType(VBasicDTypeKwd::INT)};
+        indexp->funcLocal(true);
+        indexp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstVarRef* const indexRefp = new AstVarRef{fl, indexp, VAccess::READ};
+        AstNodeExpr* elementp = nullptr;
+        if (AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            elementp = new AstArraySel{
+                fl, valuep->cloneTree(false),
+                new AstSub{fl, indexRefp, new AstConst{fl, static_cast<uint32_t>(arrayp->lo())}}};
+        } else if (VN_IS(dtypep, AssocArrayDType)) {
+            elementp = new AstAssocSel{fl, valuep->cloneTree(false), indexRefp};
+        } else {
+            elementp = new AstCMethodHard{fl, valuep->cloneTree(false), VCMethod::ARRAY_AT_WRITE,
+                                          indexRefp};
+        }
+        elementp->dtypep(dtypep->subDTypep());
+        AstNode* const bodyp = checkpointValuep(elementp, txnp, false);
+        return AstNode::addNextNull(
+            stmtsp,
+            new AstForeach{fl, new AstForeachHeader{fl, valuep->cloneTree(false), indexp}, bodyp});
+    }
+    AstTask* getCreateCheckpointTask(AstClass* const classp) {
+        const auto found = m_checkpointTasks.find(classp);
+        if (found != m_checkpointTasks.end()) return found->second;
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, "__VrandCheckpoint", nullptr};
+        taskp->classMethod(true);
+        taskp->isVirtual(true);
+        classp->addMembersp(taskp);
+        m_memberMap.insert(classp, taskp);
+        m_checkpointTasks.emplace(classp, taskp);  // Before recursing into rand objects
+        AstVar* const txnp = new AstVar{fl, VVarType::VAR, "__Vtxn", checkpointDtypep(fl)};
+        txnp->direction(VDirection::REF);
+        txnp->funcLocal(true);
+        txnp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        taskp->addStmtsp(txnp);
+        AstClassRefDType* const thisDtp = new AstClassRefDType{fl, classp, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(thisDtp);
+        AstIf* const oncep = new AstIf{fl, checkpointMethodp(txnp, VCMethod::RANDOMIZE_TXN_ENTER,
+                                                             new AstThisRef{fl, thisDtp})};
+        taskp->addStmtsp(oncep);
+        classp->foreachMember([&](AstClass* const ownerp, AstVar* const varp) {
+            if (!varp->rand().isRandomizable() && !m_randcStateVars.count(varp)) return;
+            oncep->addThensp(
+                checkpointValuep(new AstVarRef{fl, ownerp, varp, VAccess::READWRITE}, txnp));
+            if (AstVar* const sizep = VN_CAST(varp->user4p(), Var)) {
+                oncep->addThensp(
+                    checkpointMethodp(txnp, VCMethod::RANDOMIZE_TXN_SAVE,
+                                      new AstVarRef{fl, VN_AS(sizep->user2p(), NodeModule), sizep,
+                                                    VAccess::READWRITE})
+                        ->makeStmt());
+            }
+        });
+        if (AstVar* const genp = getRandomGenerator(classp)) {
+            AstCMethodHard* const savep = new AstCMethodHard{
+                fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_SAVE_STATE, new AstVarRef{fl, txnp, VAccess::READWRITE}};
+            savep->dtypeSetVoid();
+            oncep->addThensp(savep->makeStmt());
+        }
+        lowerRandomizeLoops(taskp, oncep, "__Vcheckpoint");
+        return taskp;
+    }
+    void implementCheckpoints(AstNetlist* const netlistp) {
+        for (const CheckpointFunction& function : m_checkpointFunctions) {
+            FileLine* const fl = function.funcp->fileline();
+            AstVar* const txnp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vtxn", checkpointDtypep(fl)};
+            txnp->funcLocal(true);
+            txnp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstClassRefDType* const thisDtp = new AstClassRefDType{fl, function.classp, nullptr};
+            netlistp->typeTablep()->addTypesp(thisDtp);
+            AstTask* const taskp = getCreateCheckpointTask(function.classp);
+            AstMethodCall* const savep
+                = new AstMethodCall{fl, new AstThisRef{fl, thisDtp}, taskp->name()};
+            savep->taskp(taskp);
+            savep->dtypeSetVoid();
+            savep->addArgsp(new AstArg{fl, "", new AstVarRef{fl, txnp, VAccess::READWRITE}});
+            txnp->AstNode::addNext(savep->makeStmt());
+            if (function.afterPrep)
+                function.afterPrep->addNextHere(txnp);
+            else
+                function.funcp->stmtsp()->addHereThisAsNext(txnp);
+            function.beforePostp->addNextHere(
+                checkpointMethodp(txnp, VCMethod::RANDOMIZE_TXN_FINISH,
+                                  new AstVarRef{fl, function.resultp, VAccess::READ})
+                    ->makeStmt());
+        }
+        // A snapshot through a base handle must include the dynamic type's random
+        // fields. Populate overrides after all randc state variables have been made.
+        std::vector<AstClass*> classes;
+        netlistp->foreach([&](AstClass* const classp) { classes.push_back(classp); });
+        for (AstClass* const classp : classes) {
+            for (AstClass* basep = classp; basep;
+                 basep = basep->extendsp() ? basep->extendsp()->classp() : nullptr) {
+                if (m_checkpointTasks.count(basep)) {
+                    getCreateCheckpointTask(classp);
+                    break;
+                }
+            }
+        }
+    }
+    static void guardPostCallbacks(AstNode* const anchorp, AstVar* const resultp,
+                                   AstVar* const nestedp = nullptr) {
+        AstNode* const postsp = anchorp->nextp();
+        if (!postsp) return;
+        postsp->unlinkFrBackWithNext();
+        FileLine* const fl = anchorp->fileline();
+        AstNodeExpr* condp
+            = new AstNeq{fl, new AstVarRef{fl, resultp, VAccess::READ}, new AstConst{fl, 0}};
+        if (nestedp) {
+            condp = new AstLogAnd{fl, condp,
+                                  new AstLogNot{fl, new AstVarRef{fl, nestedp, VAccess::READ}}};
+        }
+        anchorp->addNextHere(new AstIf{fl, condp, postsp});
     }
     // Find pre_randomize/post_randomize task in class hierarchy (walks extendsp chain)
     AstTask* findPrePostTask(AstClass* classp, const string& name) {
@@ -4463,15 +4696,27 @@ class RandomizeVisitor final : public VNVisitor {
     bool classHasRandClassMembers(AstClass* classp) {
         return classp->existsMember([](const AstClass*, const AstVar* varp) {
             if (!varp->rand().isRandomizable()) return false;
-            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            return VN_IS(dtypep, ClassRefDType);
+            return hasRandClassType(varp->dtypep());
         });
+    }
+    bool hierarchyHasRandClassMembers(AstClass* const classp) {
+        const auto found = m_hierarchyRandClassMembers.find(classp);
+        if (found != m_hierarchyRandClassMembers.end()) return found->second;
+        bool has = classHasRandClassMembers(classp);
+        v3Global.rootp()->foreach([&](AstClass* const derivedp) {
+            if (AstClass::isClassExtendedFrom(derivedp, classp)
+                && classHasRandClassMembers(derivedp))
+                has = true;
+        });
+        m_hierarchyRandClassMembers.emplace(classp, has);
+        return has;
     }
     // True if this class owns a global constraint: a member-select chain rooted
     // at a rand class-typed handle reaching into a sub-object.
-    bool classOwnsGlobalConstraint(const AstClass* classp) const {
-        return classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
-            bool owns = false;
+    bool classOwnsGlobalConstraint(AstClass* const classp) {
+        bool ownsAny = false;
+        classp->foreachMember([&](const AstClass*, const AstConstraint* constrp) {
+            bool owns = m_globalConstraints.count(constrp);
             constrp->foreach([&](const AstMemberSel* memberSelp) {
                 const AstNode* rootp = memberSelp->fromp();
                 while (const AstMemberSel* const sp = VN_CAST(rootp, MemberSel))
@@ -4480,8 +4725,10 @@ class RandomizeVisitor final : public VNVisitor {
                     if (VN_IS(refp->varp()->dtypep()->skipRefp(), ClassRefDType)) owns = true;
                 }
             });
-            return owns;
+            if (owns) m_globalConstraints.insert(constrp);
+            ownsAny |= owns;
         });
+        return ownsAny;
     }
     // Get or create __VrandCb_pre/__VrandCb_post task for nested callbacks
     AstTask* getCreateNestedCallbackTask(AstClass* classp, const string& suffix) {
@@ -4490,21 +4737,56 @@ class RandomizeVisitor final : public VNVisitor {
         if (taskp) return taskp;
         taskp = new AstTask{classp->fileline(), name, nullptr};
         taskp->classMethod(true);
+        taskp->isVirtual(true);
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
         return taskp;
     }
-    // Populate nested callback task body: calls pre/post_randomize on nested rand class members
-    void populateNestedCallbackTask(AstTask* const callbackTaskp, AstClass* const classp,
-                                    const string& cbName) {
-        FileLine* const fl = classp->fileline();
-        classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
-            if (!memberVarp->rand().isRandomizable()) return;
-            const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
+    AstNodeStmt* nestedCallbackValuep(AstNodeExpr* const valuep, AstClass* const classp,
+                                      const string& cbName) {
+        FileLine* const fl = valuep->fileline();
+        AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
+        if (AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            AstNodeStmt* stmtsp = nullptr;
+            for (AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (!hasRandClassType(memberp->subDTypep())) continue;
+                AstStructSel* const selp
+                    = new AstStructSel{fl, valuep->cloneTree(false), memberp->name()};
+                selp->dtypep(memberp->subDTypep());
+                stmtsp = AstNode::addNextNull(stmtsp, nestedCallbackValuep(selp, classp, cbName));
+            }
+            VL_DO_DANGLING(pushDeletep(valuep), valuep);
+            return stmtsp;
+        } else if (dtypep->isNonPackedArray()) {
+            AstVar* const indexp = new AstVar{fl, VVarType::BLOCKTEMP, "__VcallbackIndex",
+                                              VN_IS(dtypep, AssocArrayDType)
+                                                  ? VN_AS(dtypep, AssocArrayDType)->keyDTypep()
+                                                  : dtypep->findBasicDType(VBasicDTypeKwd::INT)};
+            indexp->funcLocal(true);
+            indexp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstVarRef* const refp = new AstVarRef{fl, indexp, VAccess::READ};
+            AstNodeExpr* elementp;
+            if (AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+                elementp = new AstArraySel{
+                    fl, valuep->cloneTree(false),
+                    new AstSub{fl, refp, new AstConst{fl, static_cast<uint32_t>(arrayp->lo())}}};
+            } else if (VN_IS(dtypep, AssocArrayDType)) {
+                elementp = new AstAssocSel{fl, valuep->cloneTree(false), refp};
+            } else {
+                elementp = new AstCMethodHard{fl, valuep->cloneTree(false),
+                                              VCMethod::ARRAY_AT_WRITE, refp};
+            }
+            elementp->dtypep(dtypep->subDTypep());
+            AstNode* const bodyp = nestedCallbackValuep(elementp, classp, cbName);
+            return new AstForeach{fl, new AstForeachHeader{fl, valuep, indexp}, bodyp};
+        } else {
             const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
-            if (!classRefp) return;
+            if (!classRefp || classRefp->classp() == classp) {
+                VL_DO_DANGLING(pushDeletep(valuep), valuep);
+                return nullptr;
+            }
             AstClass* const memberClassp = classRefp->classp();
-            if (memberClassp == classp) return;  // Avoid self-reference
 
             // Force-visit member class if not yet processed
             if (memberClassp->user1()) {
@@ -4515,38 +4797,50 @@ class RandomizeVisitor final : public VNVisitor {
             AstNode* stmtsp = nullptr;
 
             // 1. Call member.pre/post_randomize() if exists in hierarchy
-            if (AstTask* const userFuncp = findPrePostTask(memberClassp, cbName)) {
-                AstMethodCall* const callp = new AstMethodCall{
-                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE}, cbName};
+            const auto wrappers = buildPrePostVirtualWrappers(memberClassp);
+            if (cbName == "pre_randomize" ? wrappers.first : wrappers.second) {
+                AstTask* const userFuncp = getCreatePrePostCallback(memberClassp, cbName);
+                AstMethodCall* const callp
+                    = new AstMethodCall{fl, valuep->cloneTree(false), userFuncp->name()};
                 callp->taskp(userFuncp);
                 callp->dtypeSetVoid();
                 stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
             }
 
             // 2. Call member.__VrandCb_pre/post() for deeper recursion
-            if (classHasRandClassMembers(memberClassp)) {
+            if (hierarchyHasRandClassMembers(memberClassp)) {
                 const string suffix = (cbName == "pre_randomize") ? "pre" : "post";
                 AstTask* const nestedTaskp = getCreateNestedCallbackTask(memberClassp, suffix);
-                AstMethodCall* const recurseCallp = new AstMethodCall{
-                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE},
-                    nestedTaskp->name()};
+                AstMethodCall* const recurseCallp
+                    = new AstMethodCall{fl, valuep->cloneTree(false), nestedTaskp->name()};
                 recurseCallp->taskp(nestedTaskp);
                 recurseCallp->dtypeSetVoid();
                 stmtsp = AstNode::addNext(stmtsp, recurseCallp->makeStmt());
             }
 
-            if (!stmtsp) return;
+            if (!stmtsp) {
+                VL_DO_DANGLING(pushDeletep(valuep), valuep);
+                return nullptr;
+            }
 
             // Wrap in null check
-            AstIf* const nullCheckp = new AstIf{
-                fl,
-                new AstNeq{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
-                           new AstConst{fl, AstConst::Null{}}},
-                stmtsp};
-
-            // Wrap in rand_mode check
-            callbackTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, nullCheckp));
+            return new AstIf{fl, new AstNeq{fl, valuep, new AstConst{fl, AstConst::Null{}}},
+                             stmtsp};
+        }
+    }
+    // Pre callbacks precede the parent solve, including objects held in arrays.
+    // Internal child solves do not repeat callbacks or publish premature posts.
+    void populateNestedCallbackTask(AstTask* const callbackTaskp, AstClass* const classp,
+                                    const string& cbName) {
+        FileLine* const fl = classp->fileline();
+        classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
+            if (!memberVarp->rand().isRandomizable()) return;
+            if (!hasRandClassType(memberVarp->dtypep())) return;
+            AstNodeStmt* const stmtp = nestedCallbackValuep(
+                new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE}, classp, cbName);
+            if (stmtp) callbackTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, stmtp));
         });
+        lowerRandomizeLoops(callbackTaskp, callbackTaskp, "__Vcallback");
     }
     AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint", nullptr};
@@ -4784,6 +5078,7 @@ class RandomizeVisitor final : public VNVisitor {
                                 "randomize"};
                 callp->taskp(memberFuncp);
                 callp->dtypeFrom(memberFuncp);
+                if (!memberVarp->globalConstrained()) m_nestedRandomizeCalls.insert(callp);
                 AstVarRef* const basicFvarRefReadp = basicFvarRefp->cloneTree(false);
                 basicFvarRefReadp->access(VAccess::READ);
                 AstIf* const assignIfNotNullp = new AstIf{
@@ -4797,11 +5092,13 @@ class RandomizeVisitor final : public VNVisitor {
                 AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep);
                 AstVarRef* const refp
                     = new AstVarRef{memberVarp->fileline(), classp, memberVarp, VAccess::WRITE};
-                AstNodeStmt* const stmtp = newRandStmtsp(fl, refp, randcVarp, basicFvarp);
+                AstNodeStmt* stmtp = newRandStmtsp(fl, refp, randcVarp, basicFvarp);
+                if (hasRandClassType(dtypep)) stmtp = wrapIfRandMode(nodep, memberVarp, stmtp);
                 if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
                 basicRandomizep->addStmtsp(new AstBegin{fl, "", stmtp, false});
             }
         });
+        lowerRandomizeLoops(basicRandomizep, basicRandomizep, "__Vrandlocal");
     }
 
     // Creates a lvalue reference to the randomize mode var. Called by visit(AstNodeFTaskRef*)
@@ -5624,9 +5921,23 @@ class RandomizeVisitor final : public VNVisitor {
             populateNestedCallbackTask(preTaskp, nodep, "pre_randomize");
             randomizep->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
         }
+        AstVar* const nestedp
+            = new AstVar{fl, VVarType::VAR, "__Vnested", randomizep->findBitDType()};
+        nestedp->direction(VDirection::INPUT);
+        nestedp->funcLocal(true);
+        nestedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        m_nestedRandomizeArgs.emplace(randomizep, nestedp);
+        AstNode* const prep = randomizep->stmtsp();
+        if (prep) prep->unlinkFrBackWithNext();
+        randomizep->addStmtsp(nestedp);
+        if (prep) {
+            randomizep->addStmtsp(
+                new AstIf{fl, new AstLogNot{fl, new AstVarRef{fl, nestedp, VAccess::READ}}, prep});
+        }
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
+        AstNode* const afterPrep = randomizep->stmtsp() ? randomizep->stmtsp()->lastp() : nullptr;
         AstNodeExpr* beginValp = nullptr;
         AstVar* genp = getRandomGenerator(nodep);
         if (genp) {
@@ -5651,10 +5962,13 @@ class RandomizeVisitor final : public VNVisitor {
                 if (constrp->itemsp()) {
                     lowerDistConstraints(taskp, constrp->itemsp(), randModeVarp);
                 }
-                std::set<AstVar*>& sizeArrays = m_sizeConstrainedArrays[classp];
+                std::set<AstVar*>& sizeArrays = m_constraintSizeArrays[constrp];
                 ConstraintExprVisitor{classp,        m_memberMap, constrp->itemsp(),
                                       nullptr,       genp,        randModeVarp,
                                       m_writtenVars, randomizep,  &sizeArrays};
+                // An inherited task has already consumed its constraint AST.
+                // Retain its size-phase requirements when reusing that task.
+                m_sizeConstrainedArrays[nodep].insert(sizeArrays.begin(), sizeArrays.end());
                 if (constrp->itemsp()) {
                     taskp->addStmtsp(wrapIfConstraintMode(
                         nodep, constrp, constrp->itemsp()->unlinkFrBackWithNext()));
@@ -5919,8 +6233,18 @@ class RandomizeVisitor final : public VNVisitor {
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
         AstVarRef* const fvarRefp = new AstVarRef{fl, fvarp, VAccess::WRITE};
-        randomizep->addStmtsp(new AstAssign{
-            fl, fvarRefp, basicFirst ? new AstFuncRef{fl, basicRandomizep} : beginValp});
+        AstAssign* const firstAssignp = new AstAssign{
+            fl, fvarRefp, basicFirst ? new AstFuncRef{fl, basicRandomizep} : beginValp};
+        if (basicFirst) {
+            // The size and element solver calls above are statements, not part
+            // of beginValp. Basic randomization must precede both solver phases.
+            if (afterPrep)
+                afterPrep->addNextHere(firstAssignp);
+            else
+                randomizep->stmtsp()->addHereThisAsNext(firstAssignp);
+        } else {
+            randomizep->addStmtsp(firstAssignp);
+        }
 
         const auto sizeArraysIt = m_sizeConstrainedArrays.find(nodep);
         const bool needsSizePhase
@@ -5933,7 +6257,8 @@ class RandomizeVisitor final : public VNVisitor {
             if (AstTask* const resizeAllTaskp
                 = VN_AS(m_memberMap.findMember(nodep, "__Vresize_constrained_arrays"), Task)) {
                 AstTaskRef* const resizeTaskRefp = new AstTaskRef{fl, resizeAllTaskp};
-                randomizep->addStmtsp(resizeTaskRefp->makeStmt());
+                randomizep->addStmtsp(new AstIf{fl, new AstVarRef{fl, fvarp, VAccess::READ},
+                                                resizeTaskRefp->makeStmt()});
             }
         };
         if (!basicFirst) emitResizeFallback();
@@ -5944,10 +6269,14 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeExpr* const secondHalfp
             = basicFirst ? beginValp : new AstFuncRef{fl, basicRandomizep};
         randomizep->addStmtsp(new AstAssign{fl, fvarRefp->cloneTree(false),
-                                            new AstAnd{fl, fvarRefReadp, secondHalfp}});
+                                            new AstLogAnd{fl, fvarRefReadp, secondHalfp}});
 
         if (basicFirst) emitResizeFallback();
 
+        AstNode* const beforePostp = randomizep->stmtsp()->lastp();
+        if (needsSizePhase || classHasRandClassMembers(nodep)) {
+            m_checkpointFunctions.push_back({nodep, randomizep, afterPrep, beforePostp, fvarp});
+        }
         // Call nested post_randomize on rand class-type members (IEEE 18.4.1)
         if (classHasRandClassMembers(nodep)) {
             AstTask* const postTaskp = getCreateNestedCallbackTask(nodep, "post");
@@ -5956,6 +6285,7 @@ class RandomizeVisitor final : public VNVisitor {
         }
 
         addPrePostCall(nodep, randomizep, "post_randomize");
+        guardPostCallbacks(beforePostp, fvarp, nestedp);
         nodep->user1(false);
     }
     void visit(AstRandCase* nodep) override {
@@ -6260,6 +6590,8 @@ class RandomizeVisitor final : public VNVisitor {
         }
 
         // Detach the expression and prepare variable copies
+        AstNode* const afterPrep
+            = randomizeFuncp->stmtsp() ? randomizeFuncp->stmtsp()->lastp() : nullptr;
         const CaptureVisitor captured{withp->exprp(), m_modp, classp};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
@@ -6385,7 +6717,8 @@ class RandomizeVisitor final : public VNVisitor {
                 AstClass* const varClassp = VN_AS(arrVarp->user2p(), Class);
                 AstVar* const sizeVarp = createOrGetSizeVar(varClassp, arrVarp, fl,
                                                             methodp->findIntDType(), wasCreated);
-                if (inlineSizePins.find(arrVarp) == inlineSizePins.end()) {
+                const bool firstSizeUse = inlineSizePins.find(arrVarp) == inlineSizePins.end();
+                if (firstSizeUse) {
                     // Size variables reached through sub-objects need their
                     // full member path, matching the name ConstraintExprVisitor
                     // registers with the solver
@@ -6401,7 +6734,9 @@ class RandomizeVisitor final : public VNVisitor {
                 // arrVarp and sizeVarp may live in a base class when the
                 // array is inherited; route VarRefs through their declaring
                 // class so V3Scope can resolve them.
-                if (wasCreated) {
+                // Each inline call needs its own resize/rebuild phase, even if another
+                // call (or a class constraint) already created the shared size variable.
+                if (firstSizeUse) {
                     AstNodeExpr* const resizeVarRefp = buildMemberSelExprp(rootExprp, arrVarp);
                     AstNodeExpr* const sizeExprp = buildMemberSelExprp(rootExprp, sizeVarp);
                     // Append size >= 0 constraint so ConstraintExprVisitor processes it
@@ -6603,6 +6938,8 @@ class RandomizeVisitor final : public VNVisitor {
                                       new AstVarRef{fl, finalOkVarp, VAccess::READ}}}});
         }
 
+        AstNode* const beforePostp = randomizeFuncp->stmtsp()->lastp();
+        m_checkpointFunctions.push_back({classp, randomizeFuncp, afterPrep, beforePostp, retVarp});
         // Call nested post_randomize on rand class-type members (IEEE 18.4.1)
         if (classHasRandClassMembers(classp)) {
             AstTask* const postTaskp = getCreateNestedCallbackTask(classp, "post");
@@ -6617,6 +6954,7 @@ class RandomizeVisitor final : public VNVisitor {
         } else {
             addPrePostCall(classp, randomizeFuncp, "post_randomize");
         }
+        guardPostCallbacks(beforePostp, retVarp);
 
         // Replace the node with a call to that function
         nodep->name(randomizeFuncp->name());
@@ -6707,6 +7045,18 @@ public:
         });
 
         iterate(nodep);
+        implementCheckpoints(nodep);
+        // Only compiler-generated child calls share the parent's callback phase.
+        // A user's randomize() inside pre_randomize() remains an independent call.
+        nodep->foreach([&](AstNodeFTaskRef* const callp) {
+            if (!m_nestedRandomizeArgs.count(callp->taskp())) return;
+            callp->name("__Vrandomize");
+            callp->addArgsp(new AstArg{
+                callp->fileline(), "",
+                new AstConst{callp->fileline(), AstConst::WidthedValue{}, 1,
+                             static_cast<uint32_t>(m_nestedRandomizeCalls.count(callp))}});
+        });
+        for (const auto& entry : m_nestedRandomizeArgs) entry.first->name("__Vrandomize");
         nodep->foreach([&](AstConstraint* constrp) {
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
