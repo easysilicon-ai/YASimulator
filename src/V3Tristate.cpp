@@ -1443,6 +1443,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
 
     void addToAssignmentList(AstAssignW* nodep) {
+        // A constant in one A/B plane does not imply a constant logical driver:
+        // in particular A=0 can denote either zero or Z. Preserve both halves for
+        // scoped four-state resolution instead of pruning them independently.
+        if (nodep->fourstateNetDriverId()) return;
         if (AstVarRef* const varRefp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (varRefp->varp()->isNet()) {
                 m_assigns[varRefp->varp()].push_back(nodep);
@@ -2596,7 +2600,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_tgraph.setTristate(nodep);
             }
 
-            if (nodep->isPulldown() || nodep->isPullup()) {
+            // V3Fourstate already materialized the implicit logical pull. The A/B
+            // planes retain declaration flags but must not acquire two more pulls.
+            if ((nodep->isPulldown() || nodep->isPullup()) && !nodep->fourstateComplementp()
+                && !nodep->isFourstateComplement()) {
                 AstNode* const newp = new AstPull{
                     nodep->fileline(), new AstVarRef{nodep->fileline(), nodep, VAccess::WRITE},
                     nodep->isPullup()};

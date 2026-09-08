@@ -20,11 +20,13 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <map>
 #include <utility>
 #include <vector>
 
 class AstNetlist;
 class AstNodeExpr;
+class AstVarScope;
 
 //============================================================================
 
@@ -33,7 +35,9 @@ public:
     static void fourstateAll(AstNetlist* nodep) VL_MT_DISABLED;
     static std::pair<AstNodeExpr*, AstNodeExpr*> newResolvedTriDrivers(
         std::vector<std::pair<AstNodeExpr*, AstNodeExpr*>> drivers) VL_MT_DISABLED;
-    static void resolveScopedNetDrivers(AstNetlist* nodep) VL_MT_DISABLED;
+    static void resolveScopedNetDrivers(AstNetlist* nodep,
+                                        const std::map<const AstVarScope*, AstVarScope*>& aliases)
+        VL_MT_DISABLED;
 };
 
 #endif  // Guard

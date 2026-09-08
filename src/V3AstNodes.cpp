@@ -3058,6 +3058,12 @@ void AstNodeArrayDType::dumpJson(std::ostream& str) const {
 void AstNodeAssign::dump(std::ostream& str) const {
     this->AstNode::dump(str);
     if (timingControlp()) str << " [TIMING=" << nodeAddr(timingControlp()) << "]";
+    if (fourstateNetDriverId()) {
+        str << " [4STATE_DRIVER=" << fourstateNetDriverId() << ":"
+            << static_cast<unsigned>(fourstateNetDriverPlane())
+            << " strength=" << fourstateStrength0().ascii() << "/" << fourstateStrength1().ascii()
+            << "]";
+    }
 }
 string AstPackArrayDType::prettyDTypeName(bool full) const {
     std::ostringstream os;
