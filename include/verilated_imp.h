@@ -219,8 +219,76 @@ protected:
         std::weak_ptr<VlProcess> process;
         VlAssertionBinaryAttemptRef binaryAttemptp;
     };
-    std::unordered_map<VlProcess*, AssertionProcess>
-        m_assertProcesses VL_GUARDED_BY(m_assertProcessMutex);
+    // Keep the auxiliary attempt counts inside the registry so no erase path (including
+    // expired weak references and replacement registrations) can bypass their maintenance.
+    // Callers hold m_assertProcessMutex; iterators expose read-only records.
+    class AssertionProcesses final {
+        using ProcessMap = std::unordered_map<VlProcess*, AssertionProcess>;
+        using AttemptCounts
+            = std::unordered_map<const VlAssertionState*, std::unordered_map<QData, size_t>>;
+        ProcessMap m_processes;
+        AttemptCounts m_attemptCounts;
+
+        void addAttempt(const AssertionProcess& entry) {
+            if (entry.statep && entry.exactAttempt) {
+                ++m_attemptCounts[entry.statep][entry.startTime];
+            }
+        }
+        void removeAttempt(const AssertionProcess& entry) {
+            if (!entry.statep || !entry.exactAttempt) return;
+            const auto stateIt = m_attemptCounts.find(entry.statep);
+            assert(stateIt != m_attemptCounts.end());
+            const auto timeIt = stateIt->second.find(entry.startTime);
+            assert(timeIt != stateIt->second.end() && timeIt->second);
+            if (--timeIt->second == 0) stateIt->second.erase(timeIt);
+            if (stateIt->second.empty()) m_attemptCounts.erase(stateIt);
+        }
+        void checkCounts() const {
+#ifdef VL_DEBUG
+            // Retain the original scan as a debug-only oracle, never as production work.
+            AttemptCounts expected;
+            for (const auto& pair : m_processes) {
+                const AssertionProcess& entry = pair.second;
+                if (entry.statep && entry.exactAttempt) ++expected[entry.statep][entry.startTime];
+            }
+            assert(expected == m_attemptCounts);
+#endif
+        }
+
+    public:
+        using const_iterator = ProcessMap::const_iterator;
+        const_iterator begin() const { return m_processes.begin(); }
+        const_iterator end() const { return m_processes.end(); }
+        const_iterator find(VlProcess* processp) const { return m_processes.find(processp); }
+        void insertOrAssign(VlProcess* processp, AssertionProcess entry) {
+            const auto it = m_processes.find(processp);
+            if (it != m_processes.end()) {
+                removeAttempt(it->second);
+                it->second = std::move(entry);
+                addAttempt(it->second);
+            } else {
+                addAttempt(entry);
+                m_processes.emplace(processp, std::move(entry));
+            }
+            checkCounts();
+        }
+        const_iterator erase(const_iterator it) {
+            removeAttempt(it->second);
+            const auto next = m_processes.erase(it);
+            checkCounts();
+            return next;
+        }
+        bool hasExactAttempt(const VlAssertionState* statep, QData startTime) const {
+            const auto stateIt = m_attemptCounts.find(statep);
+            return stateIt != m_attemptCounts.end() && stateIt->second.count(startTime);
+        }
+        void binaryAttempt(VlProcess* processp, const VlAssertionBinaryAttemptRef& attemptp) {
+            const auto it = m_processes.find(processp);
+            assert(it != m_processes.end());
+            it->second.binaryAttemptp = attemptp;
+        }
+    };
+    AssertionProcesses m_assertProcesses VL_GUARDED_BY(m_assertProcessMutex);
     mutable VerilatedMutex m_assertStepMutex;  // Protect m_assertSteps
     struct AssertionStep final {
         bool enabled = false;
