@@ -843,12 +843,73 @@ function(_verilator_find_systemc)
         )
 
         if(SYSTEMC_INCLUDEDIR AND SYSTEMC_LIBRARY)
+            # Manual paths must not discard the selected library's usage
+            # requirements (for example SystemC 3's C++17 requirement).
+            # Only use package metadata when it names that same library.
+            get_filename_component(
+                _systemc_libdir
+                "${SYSTEMC_LIBRARY}"
+                DIRECTORY
+            )
+            find_package(
+                SystemCLanguage
+                QUIET
+                PATHS "${_systemc_libdir}/cmake/SystemCLanguage"
+                NO_DEFAULT_PATH
+            )
+            set(_systemc_link "${SYSTEMC_LIBRARY}")
+            if(TARGET SystemC::systemc)
+                get_filename_component(
+                    _systemc_selected
+                    "${SYSTEMC_LIBRARY}"
+                    REALPATH
+                )
+                get_target_property(
+                    _systemc_configs
+                    SystemC::systemc
+                    IMPORTED_CONFIGURATIONS
+                )
+                set(_systemc_locations IMPORTED_LOCATION)
+                set(_systemc_match FALSE)
+                set(_systemc_mismatch FALSE)
+                foreach(_systemc_config IN LISTS _systemc_configs)
+                    string(TOUPPER "${_systemc_config}" _systemc_config)
+                    list(
+                        APPEND _systemc_locations
+                        "IMPORTED_LOCATION_${_systemc_config}"
+                    )
+                endforeach()
+                foreach(_systemc_location IN LISTS _systemc_locations)
+                    get_target_property(
+                        _systemc_file
+                        SystemC::systemc
+                        ${_systemc_location}
+                    )
+                    if(_systemc_file)
+                        get_filename_component(
+                            _systemc_file
+                            "${_systemc_file}"
+                            REALPATH
+                        )
+                        if(_systemc_file STREQUAL _systemc_selected)
+                            set(_systemc_match TRUE)
+                        else()
+                            set(_systemc_mismatch TRUE)
+                        endif()
+                    endif()
+                endforeach()
+                # Do not let a build configuration switch an explicitly chosen
+                # library to a different binary from the same package.
+                if(_systemc_match AND NOT _systemc_mismatch)
+                    set(_systemc_link SystemC::systemc)
+                endif()
+            endif()
             add_library(Verilator::systemc INTERFACE IMPORTED)
             set_target_properties(
                 Verilator::systemc
                 PROPERTIES
                     INTERFACE_INCLUDE_DIRECTORIES "${SYSTEMC_INCLUDEDIR}"
-                    INTERFACE_LINK_LIBRARIES "${SYSTEMC_LIBRARY}"
+                    INTERFACE_LINK_LIBRARIES "${_systemc_link}"
             )
             return()
         endif()
