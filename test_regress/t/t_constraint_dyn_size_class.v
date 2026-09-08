@@ -92,7 +92,10 @@ module t;
     indep = new;
     ext0 = new;
     ext1 = new;
-    repeat (10) begin
+    for (int iteration = 0; iteration < 10; ++iteration) begin
+      // Exercise both sides of the conditional constraint. This non-rand
+      // handle's array may legally be empty; val1 is unconstrained then.
+      indep.sc.ssc.subArr = new[iteration[0] ? 0 : 2];
       randomize_result = ext0.randomize();
       `checkd(randomize_result, 1);
       randomize_result = ext0.randomize();
@@ -101,7 +104,9 @@ module t;
       `checkd(randomize_result, 1);
 
       `checkh(indep.val0 inside {ext0.arr}, 1);
-      `checkh(indep.val1, 'hDEADBEEF);
+      if (indep.sc.ssc.subArr.size() > 0) begin
+        `checkh(indep.val1, 'hDEADBEEF);
+      end
       `checkh(indep.val2, 'hCAFEBABE);
 
       `check_range(ext0.arr.size(), 5, 10);
