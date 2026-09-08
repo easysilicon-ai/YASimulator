@@ -3618,8 +3618,11 @@ void VerilatedContext::assertProcessRegister(VerilatedAssertType_t type,
                                              const VlProcessRef& processp) VL_MT_SAFE {
     if (!processp) return;
     const VerilatedLockGuard lock{m_impdatap->m_assertProcessMutex};
-    VerilatedContextImpData::AssertionProcess& entry
-        = m_impdatap->m_assertProcesses[processp.get()];
+    const auto previous = m_impdatap->m_assertProcesses.find(processp.get());
+    VerilatedContextImpData::AssertionProcess entry
+        = previous == m_impdatap->m_assertProcesses.end()
+              ? VerilatedContextImpData::AssertionProcess{}
+              : previous->second;
     entry.mask = assertOnMask(type, directive);
     entry.statep = statep;
     entry.startTime = attemptp ? attemptp->startTime() : 0;
@@ -3634,6 +3637,7 @@ void VerilatedContext::assertProcessRegister(VerilatedAssertType_t type,
         }
     }
     entry.process = processp;
+    m_impdatap->m_assertProcesses.insertOrAssign(processp.get(), std::move(entry));
 }
 VlAssertionBinaryAttemptRef VerilatedContext::assertionBinaryStart(VlAssertionState* statep,
                                                                    const VlProcessRef& processp,
@@ -3654,7 +3658,7 @@ VlAssertionBinaryAttemptRef VerilatedContext::assertionBinaryStart(VlAssertionSt
         attemptp->m_exactAttempt = true;
     }
     assert(!statep->m_exactAttemptEvents || attemptp->m_exactAttempt);
-    it->second.binaryAttemptp = attemptp;
+    m_impdatap->m_assertProcesses.binaryAttempt(processp.get(), attemptp);
     return attemptp;
 }
 uint32_t VerilatedContext::assertionBinaryChild(const VlAssertionBinaryAttemptRef& rootp,
@@ -3867,14 +3871,7 @@ void VerilatedContext::assertProcessUnregister(VlProcess* processp) VL_MT_SAFE {
         exactAttempt = found->second.exactAttempt;
         m_impdatap->m_assertProcesses.erase(found);
         if (statep && exactAttempt) {
-            lastProcess = true;
-            for (const auto& pair : m_impdatap->m_assertProcesses) {
-                const VerilatedContextImpData::AssertionProcess& entry = pair.second;
-                if (entry.statep == statep && entry.exactAttempt && entry.startTime == startTime) {
-                    lastProcess = false;
-                    break;
-                }
-            }
+            lastProcess = !m_impdatap->m_assertProcesses.hasExactAttempt(statep, startTime);
         }
     }
     // A canceled process has no assertion outcome node to retire its VPI step reservation.  The
