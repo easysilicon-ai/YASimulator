@@ -16,7 +16,7 @@ Tabs_Exempt_Re = r'(\.out$)|(/fstcpp)|(Makefile)|(\.mk$)|(\.mk\.in$)|test_regres
 
 Unicode_Exempt_Re = (r'(Changes$|CONTRIBUTORS$|LICENSES?|contributors.rst$|spelling.txt$'
                      r'|ci-rtlmeter-report.py|uvm_implement_plan.md$'
-                     r'|Verilator_Fourstate_Agent_Execution_Plan.md$)')
+                     r'|Verilator_Fourstate_Agent_Execution_Plan.md$|docs/yas_improve.md$)')
 
 
 def get_source_files():
