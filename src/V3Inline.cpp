@@ -33,6 +33,7 @@
 #include "V3Inst.h"
 #include "V3Stats.h"
 
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -746,7 +747,8 @@ void connectPort(AstNodeModule* modp, AstVar* nodep, AstNodeExpr* pinExprp) {
 }
 
 // Inline 'cellp' into 'modp'. 'last' indicatest this is tha last instance of the inlined module
-void inlineCell(AstNodeModule* modp, AstCell* cellp, bool last, InlineModGraph& graph) {
+void inlineCell(AstNodeModule* modp, AstCell* cellp, bool last, InlineModGraph& graph,
+                uint32_t& driverId) {
     UINFO(5, " Inline Cell  " << cellp);
     UINFO(5, " into Module  " << modp);
 
@@ -765,6 +767,18 @@ void inlineCell(AstNodeModule* modp, AstCell* cellp, bool last, InlineModGraph& 
     // The module we will yank the contents out of and put into 'modp'
     AstNodeModule* const inlinedp = last ? cellp->modp()->unlinkFrBack()  //
                                          : cellp->modp()->cloneTree(false);
+    if (!last && driverId) {
+        // Cloned instances can alias the same destination in the same scope.
+        // Preserve each A/B pair, but give the clone its own driver identity.
+        std::unordered_map<uint32_t, uint32_t> clonedIds;
+        inlinedp->foreach([&](AstAssignW* const assignp) {
+            const uint32_t oldId = assignp->fourstateNetDriverId();
+            if (!oldId) return;
+            const auto found = clonedIds.emplace(oldId, 0);
+            if (found.second) found.first->second = ++driverId;
+            assignp->fourstateNetDriverId(found.first->second);
+        });
+    }
 
     // Compute map from original port variables and cells to their clones
     for (AstNode *ap = cellp->modp()->stmtsp(), *bp = inlinedp->stmtsp(); ap || bp;
@@ -828,6 +842,12 @@ void process(AstNetlist* netlistp, InlineModGraph& graph) {
 
     // Number of inlined instances, for statistics
     VDouble0 m_nInlined;
+    uint32_t driverId = 0;
+    if (v3Global.opt.fourstate()) {
+        netlistp->foreach([&](const AstAssignW* const assignp) {
+            driverId = std::max(driverId, assignp->fourstateNetDriverId());
+        });
+    }
 
     // Gather all cells that need to be inlined (this is in topological order)
     std::vector<InlineModCellVertex*> cVtxps;
@@ -866,7 +886,7 @@ void process(AstNetlist* netlistp, InlineModGraph& graph) {
         }
 
         // Do it
-        inlineCell(mVtx.modp(), cellp, last, graph);
+        inlineCell(mVtx.modp(), cellp, last, graph, driverId);
         if (dumpGraphLevel() >= 9) graph.dumpDotFilePrefixed("inlinemod-cell");
     }
 

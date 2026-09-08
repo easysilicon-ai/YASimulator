@@ -77,6 +77,20 @@ class InstVisitor final : public VNVisitor {
                         "Width mismatch, should have been handled in pinReconnectSimple");
             if (nodep->modVarp()->isInout()) {
                 nodep->v3fatalSrc("Unsupported: Verilator is a 2-state simulator");
+            } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef);
+                       v3Global.opt.fourstate() && refp && refp->varp()->isNet()
+                       && nodep->modVarp()->isNet()
+                       && refp->varp()->varType() == nodep->modVarp()->varType()
+                       && (nodep->modVarp()->fourstateComplementp()
+                           || nodep->modVarp()->isFourstateComplement())
+                       && (refp->varp()->fourstateComplementp()
+                           || refp->varp()->isFourstateComplement())) {
+                // A net-to-net port connection is an electrical alias, not a new strong
+                // driver. Retain that identity even when the module is not inlined so the
+                // scoped four-state resolver sees every original driver and its strength.
+                AstVarXRef* const portp = new AstVarXRef{exprp->fileline(), nodep->modVarp(),
+                                                         m_cellp->name(), VAccess::READ};
+                m_cellp->addNextHere(new AstAliasScope{exprp->fileline(), portp, exprp});
             } else if (nodep->modVarp()->isWritable()) {
                 AstNodeExpr* const rhsp = new AstVarXRef{exprp->fileline(), nodep->modVarp(),
                                                          m_cellp->name(), VAccess::READ};

@@ -11,7 +11,7 @@
                                                          : ... note: In instance 't'
    37 |   BitOutput bit_output_const(.value(2'bxz));
       |                                     ^~~~~
-%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:40:31: Unsupported: Conditional expression with four-state condition and non-integral result with --fourstate
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:40:31: Unsupported: Operator: CVTPACKSTRING with --fourstate
                                                          : ... note: In instance 't'
    40 |   assign selected = condition ? "yes" : "no";
       |                               ^
@@ -26,6 +26,10 @@
       |                   ^~~~~~~~~~~~
                         ... For warning description see https://verilator.org/warn/CASTFOURSTATE?v=latest
                         ... Use "/* verilator lint_off CASTFOURSTATE */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:48:38: Unsupported: Conditional expression with four-state condition and non-integral result with --fourstate
+                                                         : ... note: In instance 't'
+   48 |   assign selected_string = condition ? yes_value : no_value;
+      |                                      ^
 %Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:42:42: Unsupported: Four-state multi-driver nets with unequal strengths
                                                          : ... note: In instance 't'
    42 |   assign (strong1, strong0) strength_net = condition ? 1'b1 : 1'bz;

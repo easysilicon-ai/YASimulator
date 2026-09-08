@@ -42,4 +42,8 @@ module t;
   assign (strong1, strong0) strength_net = condition ? 1'b1 : 1'bz;
   assign (weak1, weak0) strength_net = condition ? 1'b0 : 1'bz;
   initial $fflush(fourstate_fd);
+  string yes_value = "yes";
+  string no_value = "no";
+  string selected_string;
+  assign selected_string = condition ? yes_value : no_value;
 endmodule

@@ -505,8 +505,12 @@ class FourstateLogicTypePropagator final : public VNVisitor {
     }
     void visit(AstCond* const nodep) override {
         iterateChildrenSeparately(nodep);
-        // nodep->condp() is omitted since it does not change type of a whole expression
-        setFourstate(nodep, isFourstate(nodep->thenp()) || isFourstate(nodep->elsep()),
+        // An unknown integral condition merges the branches bitwise and can create X
+        // even when both branch expressions are two-state (for example $onehot).
+        setFourstate(nodep,
+                     isFourstate(nodep->thenp()) || isFourstate(nodep->elsep())
+                         || (isFourstate(nodep->condp())
+                             && nodep->dtypep()->skipRefp()->isIntegralOrPacked()),
                      m_fourstateInSubtree);
     }
     void visit(AstCReset* const nodep) override {
@@ -993,6 +997,10 @@ class FourstateVisitor final : public VNVisitor {
                                Reducer_T&& reducer, const bool strengthAware, const bool scoped,
                                uint32_t* const scopedDriverNump = nullptr) {
         if (assignps.size() < 2) return;
+        // Ordinary nets must retain their original drivers until hierarchy aliases have
+        // resolved. A module-local A/B result cannot summarize a mixed-strength subnet:
+        // its effective strength can change when any original driver becomes Z.
+        if (strengthAware && !scoped && VN_IS(assignps[0].first->lhsp(), NodeVarRef)) return;
         const VStrength firstStrength = assignps[0].first->fourstateStrength0();
         bool equalStrengths = firstStrength == assignps[0].first->fourstateStrength1();
         for (size_t i = 1; i < assignps.size() && equalStrengths; ++i) {
@@ -1127,7 +1135,6 @@ class FourstateVisitor final : public VNVisitor {
             FourstateLogicTypePropagator{xzResolverp};
             return;
         }
-
     }
 
     template <typename Reducer_T>
@@ -1396,12 +1403,11 @@ class FourstateVisitor final : public VNVisitor {
             UASSERT_OBJ(m_modp, varp, "Implicit net driver has no enclosing module");
             const bool driveOne
                 = originalVarType == VVarType::TRI1 || originalVarType == VVarType::SUPPLY1;
-            AstAssignW* const assignp = new AstAssignW{
-                varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE},
-                driveOne
-                    ? static_cast<AstConst*>(new AstConst{varp->fileline(), AstConst::BitTrue{}})
-                    : static_cast<AstConst*>(
-                          new AstConst{varp->fileline(), AstConst::BitFalse{}})};
+            AstVarRef* const targetp = new AstVarRef{varp->fileline(), varp, VAccess::WRITE};
+            // Width processing is complete. An implicit pull/supply drives every bit,
+            // not a one-bit constant zero-extended to the net's width.
+            AstAssignW* const assignp
+                = new AstAssignW{varp->fileline(), targetp, createZeroOrOnesp(targetp, driveOne)};
             const VStrength strength
                 = implicitSupply ? VStrength{VStrength::SUPPLY} : VStrength{VStrength::PULL};
             assignp->strengthSpecp(new AstStrengthSpec{varp->fileline(), strength, strength});
@@ -3388,6 +3394,12 @@ class FourstateVisitor final : public VNVisitor {
                     assignWValuep->fourstateStrength1(strengthp->strength1());
                     assignWXzp->fourstateStrength0(strengthp->strength0());
                     assignWXzp->fourstateStrength1(strengthp->strength1());
+                    // The strengths describe a logical A/B driver, not either two-state
+                    // plane in isolation. The scoped resolver consumes the metadata.
+                    VL_DO_DANGLING(pushDeletep(strengthp->unlinkFrBack()), strengthp);
+                    if (AstStrengthSpec* const xzStrengthp = assignWXzp->strengthSpecp()) {
+                        VL_DO_DANGLING(pushDeletep(xzStrengthp->unlinkFrBack()), xzStrengthp);
+                    }
                 }
                 liftPackedAssignWDriver(assignWValuep, assignWXzp);
                 const AssignWTarget conflictTarget = assignWTarget(assignWValuep->lhsp(), lhsVarp);
@@ -4179,9 +4191,7 @@ class FourstateVisitor final : public VNVisitor {
     }
     void visit(AstPull* const nodep) override {
         FileLine* const flp = nodep->fileline();
-        AstConst* const valuep
-            = nodep->direction() ? static_cast<AstConst*>(new AstConst{flp, AstConst::BitTrue{}})
-                                 : static_cast<AstConst*>(new AstConst{flp, AstConst::BitFalse{}});
+        AstConst* const valuep = createZeroOrOnesp(nodep->lhsp(), nodep->direction());
         AstAssignW* const assignp = new AstAssignW{flp, nodep->lhsp()->unlinkFrBack(), valuep};
         AstNodeVarRef* const refp = AstNodeVarRef::varRefLValueRecurse(assignp->lhsp());
         UASSERT_OBJ(refp, assignp, "Pull target has no variable reference");
@@ -4273,7 +4283,9 @@ public:
         for (AstVar* const varp : m_varpsToRemove) varp->unlinkFrBack()->deleteTree();
     }
 
-    static void resolveScopedNetDrivers(AstNetlist* const netlistp) {
+    static void
+    resolveScopedNetDrivers(AstNetlist* const netlistp,
+                            const std::map<const AstVarScope*, AstVarScope*>& aliases) {
         class Collector final : public VNVisitor {
             struct DriverInstance final {
                 const AstScope* scopep = nullptr;
@@ -4292,7 +4304,6 @@ public:
                 std::vector<AstAssignW*> valueps;
                 std::vector<AstAssignW*> xzps;
             };
-            std::map<const AstVar*, AstVar*> m_complementToValue;
             std::map<std::pair<const AstScope*, const AstVar*>, AstVarScope*> m_varScopes;
             std::vector<AstAssignW*> m_assignps;
             uint32_t m_scopedDriverNum = 0;
@@ -4305,12 +4316,6 @@ public:
                 return nullptr;
             }
 
-            void visit(AstVar* const nodep) override {
-                if (AstVar* const complementp = nodep->fourstateComplementp()) {
-                    m_complementToValue.emplace(complementp, nodep);
-                }
-                iterateChildren(nodep);
-            }
             void visit(AstVarScope* const nodep) override {
                 m_varScopes.emplace(std::make_pair(nodep->scopep(), nodep->varp()), nodep);
                 iterateChildren(nodep);
@@ -4322,8 +4327,25 @@ public:
             void visit(AstNode* const nodep) override { iterateChildren(nodep); }
 
         public:
-            explicit Collector(AstNetlist* const netlistp) {
+            explicit Collector(AstNetlist* const netlistp,
+                               const std::map<const AstVarScope*, AstVarScope*>& aliases) {
                 iterate(netlistp);
+
+                // Port reconnection can make an unpaired temporary the canonical alias.
+                // Canonicalize both halves of every original scoped A/B pair before
+                // matching drivers; the surviving AstVar's declaration alone is not enough.
+                const auto canonical = [&](AstVarScope* const vscp) {
+                    const auto it = aliases.find(vscp);
+                    return it == aliases.end() ? vscp : it->second;
+                };
+                std::map<AstVarScope*, AstVarScope*> complementToValue;
+                for (const auto& entry : m_varScopes) {
+                    AstVar* const complementp = entry.first.second->fourstateComplementp();
+                    if (!complementp) continue;
+                    const auto xzIt = m_varScopes.find({entry.first.first, complementp});
+                    if (xzIt == m_varScopes.end()) continue;
+                    complementToValue.emplace(canonical(xzIt->second), canonical(entry.second));
+                }
 
                 std::map<DriverInstance, DriverCopies> pairs;
                 for (AstAssignW* const assignp : m_assignps) {
@@ -4350,12 +4372,9 @@ public:
                             AstVarRef* const xzRefp = VN_CAST(xzp->lhsp(), VarRef);
                             if (!xzRefp || !xzRefp->varScopep()) continue;
                             AstVarScope* const xzVscp = xzRefp->varScopep();
-                            const auto valueIt = m_complementToValue.find(xzVscp->varp());
-                            if (valueIt == m_complementToValue.end()) continue;
-                            const auto scopeIt = m_varScopes.find(
-                                std::make_pair(xzVscp->scopep(), valueIt->second));
-                            if (scopeIt == m_varScopes.end()
-                                || scopeIt->second != valueRefp->varScopep()) {
+                            const auto valueIt = complementToValue.find(xzVscp);
+                            if (valueIt == complementToValue.end()
+                                || valueIt->second != valueRefp->varScopep()) {
                                 continue;
                             }
                             targets[valueRefp->varScopep()].emplace_back(valuep, xzp);
@@ -4387,7 +4406,7 @@ public:
             ~Collector() override = default;
         };
 
-        { Collector{netlistp}; }
+        { Collector{netlistp, aliases}; }
     }
     ~FourstateVisitor() override = default;
 };
@@ -4395,6 +4414,9 @@ public:
 void V3Fourstate::fourstateAll(AstNetlist* netlistp) {
     UINFO(2, __FUNCTION__ << ":");
     { FourstateVisitor{netlistp}; }
+    // Splitting a function return introduces output arguments, changing the purity
+    // of calls that earlier constant folding may already have cached.
+    VIsCached::clearCacheTree();
     v3Global.setFourstateHandled();
     V3Global::dumpCheckGlobalTree("fourstate", 0, dumpTreeEitherLevel() >= 6);
 }
@@ -4404,8 +4426,9 @@ V3Fourstate::newResolvedTriDrivers(std::vector<std::pair<AstNodeExpr*, AstNodeEx
     return FourstateVisitor::newResolvedTriDrivers(std::move(drivers));
 }
 
-void V3Fourstate::resolveScopedNetDrivers(AstNetlist* netlistp) {
+void V3Fourstate::resolveScopedNetDrivers(
+    AstNetlist* netlistp, const std::map<const AstVarScope*, AstVarScope*>& aliases) {
     UINFO(2, __FUNCTION__ << ":");
-    FourstateVisitor::resolveScopedNetDrivers(netlistp);
+    FourstateVisitor::resolveScopedNetDrivers(netlistp, aliases);
     V3Error::abortIfErrors();
 }

@@ -65,6 +65,7 @@
 
 #include "V3LinkDot.h"
 
+#include "V3Fourstate.h"
 #include "V3Global.h"
 #include "V3Graph.h"
 #include "V3LinkDotIfaceCapture.h"
@@ -2854,9 +2855,16 @@ private:
                                                          << " " << symp->nodep());
             lhsSymp = symp;
         }
-        // Remember the alias - can't do it yet because we may have additional symbols to be added,
-        // or maybe an alias of an alias
-        m_statep->insertScopeAlias(LinkDotState::SAMN_IFTOP, lhsSymp, rhsSymp);
+        AstVarScope* const lhsVscp = VN_CAST(lhsSymp->nodep(), VarScope);
+        AstVarScope* const rhsVscp = VN_CAST(rhsSymp->nodep(), VarScope);
+        if (lhsVscp && rhsVscp && lhsVscp->varp()->isNet() && rhsVscp->varp()->isNet()) {
+            // Net port aliases must merge storage/driver identity, not just symbol lookup.
+            // This also handles chains of non-inlined four-state net ports.
+            setAliasVarScope(lhsVscp, rhsVscp);
+        } else {
+            // Remember the interface alias - additional symbols or aliases may follow.
+            m_statep->insertScopeAlias(LinkDotState::SAMN_IFTOP, lhsSymp, rhsSymp);
+        }
         // We have stored the link, we don't need these any more
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
     }
@@ -6578,6 +6586,17 @@ void V3LinkDot::linkDotGuts(AstNetlist* rootp, VLinkDotStep step) {
     state.dumpSelf("linkdot-preresolve");
     const LinkDotResolveVisitor visitor{rootp, &state};
     state.dumpSelf("linkdot-done");
+    if (step == LDS_SCOPED && v3Global.opt.fourstate()) {
+        // Resolve electrical drivers while the scope alias relation is still owned
+        // by LinkDotState. Pass it explicitly rather than reading another pass's
+        // scratch fields from the four-state resolver.
+        std::map<const AstVarScope*, AstVarScope*> aliases;
+        rootp->foreach([&](AstVarScope* const vscp) {
+            AstVarScope* const canonicalp = LinkDotScopeVisitor::getAliasVarScopep(vscp);
+            if (canonicalp != vscp) aliases.emplace(vscp, canonicalp);
+        });
+        V3Fourstate::resolveScopedNetDrivers(rootp, aliases);
+    }
 }
 
 void V3LinkDot::linkDotPrimary(AstNetlist* nodep) {
