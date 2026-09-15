@@ -1117,6 +1117,10 @@ void processMTaskBodies(AstExecGraph* const execGraphp) {
         addCStmt("Verilated::mtaskId(" + std::to_string(mtaskp->id()) + ");");
         // Add back the body
         funcp->addStmtsp(stmtsp);
+        // A process-backed coroutine can suspend while leaving its process in thread-local
+        // context.  The process may then be destroyed by the evaluation thread before this
+        // worker runs another mtask, so do not retain that context across mtask boundaries.
+        addCStmt("VlProcess::currentp(nullptr);");
         // Flush message queue
         addCStmt("Verilated::endOfThreadMTask(vlSymsp->__Vm_evalMsgQp);");
         // Profiling mtaskEnd

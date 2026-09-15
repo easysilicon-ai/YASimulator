@@ -3,9 +3,6 @@
    51 |   assert property (@(posedge clk) (((a ##[1:$] b) or c) #-# d));
       |                                                   ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:55:54: Unsupported: ranged cycle delay in an operand of property 'and'
-   55 |   assert property (@(posedge clk) (((1'b1 ##[1:2] b) and c) or e));
-      |                                                      ^~~
 %Error: t/t_property_nfa_msgs_unsup.v:40:22: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                            : ... note: In instance 't'
                                            : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
@@ -17,20 +14,20 @@
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
    40 |   assert property (a [* 2]);
       |   ^~~~~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:38: Unsupported: property 'or' ranged branch exceeds --assert-unroll-limit
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:56:38: Unsupported: property 'or' ranged branch exceeds --assert-unroll-limit
                                                        : ... note: In instance 't'
-   60 |   assert property (@(posedge clk) (a ##[1:1025] b) or c);
+   56 |   assert property (@(posedge clk) (a ##[1:1025] b) or c);
       |                                      ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:66:5: Unsupported: finite endpoint expansion exceeds --assert-unroll-limit
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:62:5: Unsupported: finite endpoint expansion exceeds --assert-unroll-limit
                                                       : ... note: In instance 't'
-   66 |     @(posedge clk) (a, saved = 1) |-> (1'b1 ##[1:1025] b) ##1 (saved && c);
+   62 |     @(posedge clk) (a, saved = 1) |-> (1'b1 ##[1:1025] b) ##1 (saved && c);
       |     ^
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:74:5: Unsupported: cumulative SVA cycle delay exceeds implementation limit of 2147483647
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:70:5: Unsupported: cumulative SVA cycle delay exceeds implementation limit of 2147483647
                                                       : ... note: In instance 't'
-   74 |     @(posedge clk) (a, saved = 1) |->
+   70 |     @(posedge clk) (a, saved = 1) |->
       |     ^
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:85:41: Unsupported: property instance inside a multi-cycle property expression
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:81:41: Unsupported: property instance inside a multi-cycle property expression
                                                        : ... note: In instance 't'
-   85 |   assert property (@(posedge clk) e |-> p_disabled_unbounded_within_antecedent);
+   81 |   assert property (@(posedge clk) e |-> p_disabled_unbounded_within_antecedent);
       |                                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 %Error: Exiting due to

@@ -2687,7 +2687,7 @@ class VlTest:
         if VlTest._cached_cfg_cxxflags_std is None:
             mkf = VlTest._file_contents_static(os.environ['VERILATOR_ROOT'] +
                                                "/include/verilated.mk")
-            match = re.search(r'^CFG_CXXFLAGS_STD\s*=\s*(.*)$', mkf, re.MULTILINE)
+            match = re.search(r'^CFG_CXXFLAGS_STD[ \t]*=[ \t]*(.*)$', mkf, re.MULTILINE)
             VlTest._cached_cfg_cxxflags_std = match.group(1).strip() if match else ""
         return VlTest._cached_cfg_cxxflags_std
 

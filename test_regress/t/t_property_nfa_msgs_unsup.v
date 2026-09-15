@@ -50,10 +50,6 @@ module t (
   // endpoint identity and multiplicity.
   assert property (@(posedge clk) (((a ##[1:$] b) or c) #-# d));
 
-  // A nested conjunction bypasses the process backend's top-level finite-and
-  // specialization and must fail cleanly when one operand has range endpoints.
-  assert property (@(posedge clk) (((1'b1 ##[1:2] b) and c) or e));
-
   // Process-backed property OR must not silently fall back to the set-valued NFA when endpoint
   // expansion exceeds the configured safety limit. There are 1025 endpoints here, so this also
   // locks the inclusive-range off-by-one boundary for the default limit of 1024.

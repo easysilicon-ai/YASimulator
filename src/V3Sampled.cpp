@@ -106,6 +106,13 @@ class SampledVisitor final : public VNVisitor {
     }
     void visit(AstVarRef* nodep) override {
         iterateChildren(nodep);
+        // Constant-pool entries cannot change between sampling and evaluation.  In particular,
+        // sampling one must not create a backing variable in the synthetic constant-pool module,
+        // whose variables are required to have constant initializers.
+        if (m_inSampled && nodep->varp()->constPoolEntry()) {
+            nodep->user1SetOnce();
+            return;
+        }
         // A dynamic-scope handle is part of the coroutine frame itself.  Keep that handle in
         // the expression while sampling any ordinary design values around it; attempting to
         // create module-level sampled storage for a task-local handle emits an inaccessible
