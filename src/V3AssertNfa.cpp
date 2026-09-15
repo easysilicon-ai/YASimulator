@@ -84,6 +84,8 @@ public:
     bool m_isAndCombiner = false;
     SvaStateVertex* m_andLhsTermp = nullptr;  // LHS sub-NFA terminal vertex
     SvaStateVertex* m_andRhsTermp = nullptr;  // RHS sub-NFA terminal vertex
+    std::vector<SvaStateVertex*> m_andLhsMidSources;  // LHS ranged-delay early endpoints
+    std::vector<SvaStateVertex*> m_andRhsMidSources;  // RHS ranged-delay early endpoints
     AstNodeExpr* m_andLhsCondp = nullptr;  // OWNED; LHS final condition (may be nullptr)
     AstNodeExpr* m_andRhsCondp = nullptr;  // OWNED; RHS final condition (may be nullptr)
     // Reject sink for SAnd rejectOnFail wiring; not a state-signal source
@@ -1430,20 +1432,12 @@ class SvaNfaBuilder final {
             freeUnlinkedCondp(rhs.finalCondp);
             return {entryVtxp, condp, {}};
         }
-        // Range-delay mid-window sources in either sub-branch would need
-        // to be folded into the latch's match-now signal, which the
-        // current combiner does not support.
-        if (!lhs.midSources.empty() || !rhs.midSources.empty()) {
-            flp->v3warn(E_UNSUPPORTED,
-                        "Unsupported: ranged cycle delay in an operand of property 'and'");
-            freeUnlinkedCondp(lhs.finalCondp);
-            freeUnlinkedCondp(rhs.finalCondp);
-            return BuildResult::failWithError();
-        }
         SvaStateVertex* const combVtxp = scopedCreateVertex();
         combVtxp->m_isAndCombiner = true;
         combVtxp->m_andLhsTermp = lhs.termVertexp;
         combVtxp->m_andRhsTermp = rhs.termVertexp;
+        combVtxp->m_andLhsMidSources = lhs.midSources;
+        combVtxp->m_andRhsMidSources = rhs.midSources;
         if (lhs.finalCondp) combVtxp->m_andLhsCondp = lhs.finalCondp->cloneTreePure(false);
         if (rhs.finalCondp) combVtxp->m_andRhsCondp = rhs.finalCondp->cloneTreePure(false);
         if (lhs.termVertexp->m_isUnbounded || rhs.termVertexp->m_isUnbounded) {
@@ -2174,6 +2168,19 @@ class SvaNfaLowering final {
         if (!ap) return bp;
         return new AstLogOr{flp, ap, bp};
     }
+    static AstNodeExpr* buildAndOperandMatchNow(FileLine* const flp, SvaStateVertex* const termp,
+                                                const std::vector<SvaStateVertex*>& midSources,
+                                                AstNodeExpr* const condp) {
+        UASSERT_OBJ(termp->datap()->stateSigp, termp, "AndCombiner terminal missing stateSigp");
+        AstNodeExpr* resultp = buildMatchNow(flp, termp->datap()->stateSigp, condp);
+        for (SvaStateVertex* const sourcep : midSources) {
+            UASSERT_OBJ(sourcep->datap()->stateSigp, sourcep,
+                        "AndCombiner ranged endpoint missing stateSigp");
+            resultp
+                = orExprs(flp, resultp, buildMatchNow(flp, sourcep->datap()->stateSigp, condp));
+        }
+        return resultp;
+    }
     static AstNodeExpr* addThreadFailCountp(FileLine* const flp,
                                             AstNodeExpr* const totalThreadFailCountp,
                                             AstNodeExpr* const contributionp,
@@ -2423,10 +2430,10 @@ class SvaNfaLowering final {
                 new AstConst{c.flp, AstConst::BitFalse{}}};
             clearLp->addNext(clearRp);
 
-            AstNodeExpr* const matchLNowp
-                = buildMatchNow(c.flp, c.vtx[l]->datap()->stateSigp, avp->m_andLhsCondp);
-            AstNodeExpr* const matchRNowp
-                = buildMatchNow(c.flp, c.vtx[r]->datap()->stateSigp, avp->m_andRhsCondp);
+            AstNodeExpr* const matchLNowp = buildAndOperandMatchNow(
+                c.flp, c.vtx[l], avp->m_andLhsMidSources, avp->m_andLhsCondp);
+            AstNodeExpr* const matchRNowp = buildAndOperandMatchNow(
+                c.flp, c.vtx[r], avp->m_andRhsMidSources, avp->m_andRhsCondp);
             AstNodeExpr* gateLp = matchLNowp;
             AstNodeExpr* gateRp = matchRNowp;
             if (c.disableExprp) {
@@ -2715,11 +2722,22 @@ class SvaNfaLowering final {
                             "AndCombiner vertex missing LHS/RHS terminal");
                 const int l = c.vtx[i]->m_andLhsTermp->color();
                 const int r = c.vtx[i]->m_andRhsTermp->color();
-                if (!c.vtx[l]->datap()->stateSigp || !c.vtx[r]->datap()->stateSigp) continue;
-                AstNodeExpr* const matchLp
-                    = buildMatchNow(c.flp, c.vtx[l]->datap()->stateSigp, c.vtx[i]->m_andLhsCondp);
-                AstNodeExpr* const matchRp
-                    = buildMatchNow(c.flp, c.vtx[r]->datap()->stateSigp, c.vtx[i]->m_andRhsCondp);
+                const auto sourcesResolved = [](SvaStateVertex* const termp,
+                                                const std::vector<SvaStateVertex*>& sources) {
+                    if (!termp->datap()->stateSigp) return false;
+                    for (SvaStateVertex* const sourcep : sources) {
+                        if (!sourcep->datap()->stateSigp) return false;
+                    }
+                    return true;
+                };
+                if (!sourcesResolved(c.vtx[l], c.vtx[i]->m_andLhsMidSources)
+                    || !sourcesResolved(c.vtx[r], c.vtx[i]->m_andRhsMidSources)) {
+                    continue;
+                }
+                AstNodeExpr* const matchLp = buildAndOperandMatchNow(
+                    c.flp, c.vtx[l], c.vtx[i]->m_andLhsMidSources, c.vtx[i]->m_andLhsCondp);
+                AstNodeExpr* const matchRp = buildAndOperandMatchNow(
+                    c.flp, c.vtx[r], c.vtx[i]->m_andRhsMidSources, c.vtx[i]->m_andRhsCondp);
                 AstNodeExpr* const doneLOrp = new AstLogOr{
                     c.flp, new AstVarRef{c.flp, c.vtx[i]->datap()->doneLVarp, VAccess::READ},
                     matchLp};
@@ -3201,6 +3219,31 @@ public:
 
 //######################################################################
 // Top-level visitor
+
+// Remove a nested sequence clock when it repeats the clock inherited from its context.
+class SameClockNormalizer final : public VNVisitor {
+    AstSenItem* m_clockp = nullptr;
+
+    void visit(AstSClocked* nodep) override {
+        if (m_clockp && m_clockp->sameTree(nodep->sensesp())) {
+            AstNodeExpr* const bodyp = nodep->exprp()->unlinkFrBack();
+            nodep->replaceWith(bodyp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(bodyp);
+            return;
+        }
+        VL_RESTORER(m_clockp);
+        m_clockp = nodep->sensesp();
+        iterate(nodep->exprp());
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    SameClockNormalizer(AstNodeExpr* nodep, AstSenItem* clockp)
+        : m_clockp{clockp} {
+        iterate(nodep);
+    }
+};
 
 class AssertNfaVisitor final : public VNVisitor {
     // STATE
@@ -5603,6 +5646,9 @@ class AssertNfaVisitor final : public VNVisitor {
             AstNodeExpr* const bodyp = clockedp->exprp()->unlinkFrBack();
             clockedp->replaceWith(bodyp);
             VL_DO_DANGLING(pushDeletep(clockedp), clockedp);
+        }
+        if (specp->sensesp()) {
+            SameClockNormalizer{VN_AS(specp->propp(), NodeExpr), specp->sensesp()};
         }
         // A clocking event elsewhere denotes a clock handoff.  Leave the tree intact for
         // V3AssertPre's per-attempt multiclock process lowering instead of partially lowering

@@ -4853,7 +4853,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     AstRefDType* const refp = new AstRefDType{nodep->fileline(), nodep->name()};
                     // Don't check if typedef is to a <type T>::<reference> as might not be
                     // resolved yet
-                    if (m_ds.m_dotPos == DP_NONE) checkDeclOrder(nodep, defp);
+                    if (m_ds.m_dotPos == DP_NONE && !foundp->imported()) {
+                        checkDeclOrder(nodep, defp);
+                    }
                     refp->typedefp(defp);
 
                     V3LinkDotIfaceCapture::captureTypedefContext(
@@ -6283,8 +6285,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     = foundp ? VN_CAST(foundp->nodep(), Typedef) : nullptr) {
                     // Don't check if typedef is to a <type T>::<reference> as might not be
                     // resolved yet
-                    if (!nodep->classOrPackagep() && !defp->isUnderClass())
+                    if (!nodep->classOrPackagep() && !foundp->imported()
+                        && !defp->isUnderClass()) {
                         checkDeclOrder(nodep, defp);
+                    }
                     nodep->typedefp(defp);
                     nodep->classOrPackagep(foundp->classOrPackagep());
                     // class capture: capture typedef references inside parameterized classes
@@ -6324,7 +6328,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                            = foundp ? VN_CAST(foundp->nodep(), Class) : nullptr) {
                     // Don't check if typedef is to a <type T>::<reference> as might not be
                     // resolved yet
-                    if (!nodep->classOrPackagep()) checkDeclOrder(nodep, defp);
+                    if (!nodep->classOrPackagep() && !foundp->imported()) {
+                        checkDeclOrder(nodep, defp);
+                    }
                     AstPin* const paramsp = nodep->paramsp();
                     if (paramsp) paramsp->unlinkFrBackWithNext();
                     AstClassRefDType* const newp
