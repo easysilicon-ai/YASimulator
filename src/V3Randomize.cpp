@@ -792,6 +792,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
     std::set<std::string> m_inlineWrittenVars;  // Per-instance tracking for inline constraints
+    std::set<std::string> m_uniformNestedRefs;  // Refs consumed while folding nested constraints
     std::set<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size+element constraints
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
@@ -2820,6 +2821,144 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
+        if (m_wantSingle) {
+            nodep->exprp()->foreach(
+                [&](const AstNodeVarRef* vrefp) { m_uniformNestedRefs.insert(vrefp->name()); });
+        }
+        AstNode* uniformStmtsp = nullptr;
+        if (!m_wantSingle) {
+            std::set<std::string> referencedNames = std::move(m_uniformNestedRefs);
+            m_uniformNestedRefs.clear();
+            AstVarRef* domainVarp = nullptr;
+            int popcount = -1;
+            std::vector<uint64_t> finiteValues;
+            if (!nodep->isSoft()) {
+                if (AstEq* const eqp = VN_CAST(nodep->exprp(), Eq)) {
+                    AstNodeExpr* countArgp = nullptr;
+                    AstCountBits* countp = VN_CAST(eqp->lhsp(), CountBits);
+                    AstCountOnes* onesp = VN_CAST(eqp->lhsp(), CountOnes);
+                    AstConst* valuep = VN_CAST(eqp->rhsp(), Const);
+                    if ((!countp && !onesp) || !valuep) {
+                        countp = VN_CAST(eqp->rhsp(), CountBits);
+                        onesp = VN_CAST(eqp->rhsp(), CountOnes);
+                        valuep = VN_CAST(eqp->lhsp(), Const);
+                    }
+                    bool countsOnes = false;
+                    if (onesp) {
+                        countArgp = onesp->lhsp();
+                        countsOnes = true;
+                    } else if (countp && countp->controlCount() == 1) {
+                        const AstConst* const controlp = VN_CAST(countp->controlp(0), Const);
+                        if (controlp && !controlp->num().isFourState()
+                            && controlp->toUQuad() == 1) {
+                            countArgp = countp->lhsp();
+                            countsOnes = true;
+                        }
+                    }
+                    if (countsOnes && valuep && !valuep->num().isFourState()) {
+                        AstVarRef* const varp = VN_CAST(countArgp, VarRef);
+                        const uint64_t value = valuep->toUQuad();
+                        if (varp && varp->width() <= 64
+                            && value <= static_cast<uint64_t>(varp->width())) {
+                            domainVarp = varp;
+                            popcount = static_cast<int>(value);
+                        }
+                    }
+                }
+            }
+
+            AstVarRef* finiteVarp = nullptr;
+            if (!nodep->isSoft()) {
+                if (AstInside* const insidep = VN_CAST(nodep->exprp(), Inside)) {
+                    finiteVarp = VN_CAST(insidep->exprp(), VarRef);
+                    if (!finiteVarp || finiteVarp->width() > 64) {
+                        finiteVarp = nullptr;
+                    } else {
+                        for (AstNodeExpr* itemp = insidep->itemsp(); itemp;
+                             itemp = VN_CAST(itemp->nextp(), NodeExpr)) {
+                            const AstConst* const valuep = VN_CAST(itemp, Const);
+                            if (!valuep || valuep->num().isFourState()) {
+                                finiteVarp = nullptr;
+                                finiteValues.clear();
+                                break;
+                            }
+                            finiteValues.push_back(valuep->toUQuad());
+                        }
+                        if (finiteValues.empty()) finiteVarp = nullptr;
+                    }
+                }
+                if (!finiteVarp) {
+                    finiteValues.clear();
+                    std::function<bool(AstNodeExpr*)> collectInsideValues
+                        = [&](AstNodeExpr* exprp) {
+                              if (AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
+                                  return collectInsideValues(orp->lhsp())
+                                         && collectInsideValues(orp->rhsp());
+                              }
+                              AstEqWild* const eqp = VN_CAST(exprp, EqWild);
+                              if (!eqp) return false;
+                              AstVarRef* varp = VN_CAST(eqp->lhsp(), VarRef);
+                              AstConst* valuep = VN_CAST(eqp->rhsp(), Const);
+                              if (!varp || !valuep) {
+                                  varp = VN_CAST(eqp->rhsp(), VarRef);
+                                  valuep = VN_CAST(eqp->lhsp(), Const);
+                              }
+                              if (!varp || !valuep || valuep->num().isFourState()
+                                  || varp->width() > 64) {
+                                  return false;
+                              }
+                              if (finiteVarp && finiteVarp->name() != varp->name()) return false;
+                              finiteVarp = varp;
+                              finiteValues.push_back(valuep->toUQuad());
+                              return true;
+                          };
+                    if (!collectInsideValues(nodep->exprp()) || finiteValues.empty()) {
+                        finiteVarp = nullptr;
+                        finiteValues.clear();
+                    }
+                }
+            }
+
+            AstNodeModule* const genModp = VN_AS(m_genp->user2p(), NodeModule);
+            if (domainVarp) {
+                FileLine* const fl = nodep->fileline();
+                AstCMethodHard* const callp = new AstCMethodHard{
+                    fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE},
+                    VCMethod::RANDOMIZER_UNIFORM_POPCOUNT};
+                callp->dtypeSetVoid();
+                callp->addPinsp(new AstConst{fl, AstConst::String{}, domainVarp->name()});
+                callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(domainVarp->width())});
+                callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(popcount)});
+                uniformStmtsp = callp->makeStmt();
+            } else if (finiteVarp) {
+                FileLine* const fl = nodep->fileline();
+                bool first = true;
+                for (const uint64_t value : finiteValues) {
+                    AstCMethodHard* const callp = new AstCMethodHard{
+                        fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE},
+                        VCMethod::RANDOMIZER_UNIFORM_VALUE};
+                    callp->dtypeSetVoid();
+                    callp->addPinsp(new AstConst{fl, AstConst::String{}, finiteVarp->name()});
+                    callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(finiteVarp->width())});
+                    callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, value});
+                    callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(first)});
+                    uniformStmtsp = AstNode::addNext(uniformStmtsp, callp->makeStmt());
+                    first = false;
+                }
+            } else {
+                nodep->exprp()->foreach(
+                    [&](const AstNodeVarRef* vrefp) { referencedNames.insert(vrefp->name()); });
+            }
+            for (const std::string& name : referencedNames) {
+                FileLine* const fl = nodep->fileline();
+                AstCMethodHard* const callp = new AstCMethodHard{
+                    fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE},
+                    VCMethod::RANDOMIZER_BLOCK_UNIFORM,
+                    new AstConst{fl, AstConst::String{}, name}};
+                callp->dtypeSetVoid();
+                uniformStmtsp = AstNode::addNext(uniformStmtsp, callp->makeStmt());
+            }
+        }
         // IEEE 1800-2023 18.5.1: A bare expression used as a constraint is
         // implicitly treated as "expr != 0" when wider than 1 bit.
         // Must wrap before iterateChildren, which converts to SMT format.
@@ -2869,6 +3008,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
+        if (uniformStmtsp) nodep->addHereThisAsNext(uniformStmtsp);
         nodep->replaceWith(callp->makeStmt());
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
@@ -6040,9 +6180,11 @@ class RandomizeVisitor final : public VNVisitor {
                 AstNodeModule* const genModp = VN_AS(genp->user2p(), NodeModule);
                 // Emit enum range hard constraint for a single variable
                 const auto emitEnumConstraint = [&](const std::string& smtName,
-                                                    AstEnumDType* const enumDtp) {
+                                                    AstEnumDType* const enumDtp,
+                                                    bool uniformEligible) {
                     const int width = enumDtp->width();
                     std::string constraint = "(__Vbv (or";
+                    bool first = true;
                     for (AstEnumItem* itemp = enumDtp->itemsp(); itemp;
                          itemp = VN_AS(itemp->nextp(), EnumItem)) {
                         const AstConst* const vconstp = VN_AS(itemp->valuep(), Const);
@@ -6056,6 +6198,23 @@ class RandomizeVisitor final : public VNVisitor {
                         new AstCExpr{fl, AstCExpr::Pure{}, "\"" + constraint + "\""}};
                     callp->dtypeSetVoid();
                     randomizep->addStmtsp(callp->makeStmt());
+                    if (!uniformEligible || width > 64) return;
+                    for (AstEnumItem* itemp = enumDtp->itemsp(); itemp;
+                         itemp = VN_AS(itemp->nextp(), EnumItem)) {
+                        const AstConst* const vconstp = VN_AS(itemp->valuep(), Const);
+                        if (vconstp->num().isFourState()) continue;
+                        AstCMethodHard* const uniformp = new AstCMethodHard{
+                            fl, new AstVarRef{fl, genModp, genp, VAccess::READWRITE},
+                            VCMethod::RANDOMIZER_UNIFORM_VALUE};
+                        uniformp->dtypeSetVoid();
+                        uniformp->addPinsp(new AstConst{fl, AstConst::String{}, smtName});
+                        uniformp->addPinsp(new AstConst{fl, static_cast<uint32_t>(width)});
+                        uniformp->addPinsp(
+                            new AstConst{fl, AstConst::Unsized64{}, vconstp->toUQuad()});
+                        uniformp->addPinsp(new AstConst{fl, static_cast<uint32_t>(first)});
+                        randomizep->addStmtsp(uniformp->makeStmt());
+                        first = false;
+                    }
                 };
                 // Recursively emit enum constraints for sub-object members
                 std::function<void(AstClass*, const std::string&)> addSubObjEnumConstraints
@@ -6068,7 +6227,7 @@ class RandomizeVisitor final : public VNVisitor {
                               if (enumDtp) {
                                   // Do not emit when enum isn't constrained
                                   if (!subVarp->user3()) return;
-                                  emitEnumConstraint(smtName, enumDtp);
+                                  emitEnumConstraint(smtName, enumDtp, false);
                                   return;
                               }
                               if (!subVarp->globalConstrained()) return;
@@ -6084,7 +6243,7 @@ class RandomizeVisitor final : public VNVisitor {
                     if (memberVarp->user3()) {
                         AstEnumDType* const enumDtp
                             = VN_CAST(memberVarp->dtypep()->skipRefToEnump(), EnumDType);
-                        if (enumDtp) emitEnumConstraint(memberVarp->name(), enumDtp);
+                        if (enumDtp) emitEnumConstraint(memberVarp->name(), enumDtp, true);
                     }
                     // Enum members inside globalConstrained sub-objects
                     if (memberVarp->globalConstrained()) {

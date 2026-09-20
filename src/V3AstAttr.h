@@ -896,6 +896,7 @@ public:
         FORK_JOIN,
         FORK_ON_KILL,
         RANDOMIZER_BASIC_STD_RANDOMIZATION,
+        RANDOMIZER_BLOCK_UNIFORM,
         RANDOMIZER_CLEARCONSTRAINTS,
         RANDOMIZER_CLEARALL,
         RANDOMIZER_DISABLE_SOFT,
@@ -904,6 +905,8 @@ public:
         RANDOMIZER_UNIQUE,
         RANDOMIZER_MARK_RANDC,
         RANDOMIZER_SOLVE_BEFORE,
+        RANDOMIZER_UNIFORM_POPCOUNT,
+        RANDOMIZER_UNIFORM_VALUE,
         RANDOMIZER_PIN_VAR,
         RANDOMIZER_SAVE_STATE,
         RANDOMIZER_WRITE_VAR,
@@ -1059,6 +1062,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {FORK_JOIN, "join", false}, \
            {FORK_ON_KILL, "onKill", false}, \
            {RANDOMIZER_BASIC_STD_RANDOMIZATION, "basicStdRandomization", false}, \
+           {RANDOMIZER_BLOCK_UNIFORM, "blockUniform", false}, \
            {RANDOMIZER_CLEARCONSTRAINTS, "clearConstraints", false}, \
            {RANDOMIZER_CLEARALL, "clearAll", false}, \
            {RANDOMIZER_DISABLE_SOFT, "disable_soft", false}, \
@@ -1067,6 +1071,8 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {RANDOMIZER_UNIQUE, "rand_unique", false}, \
            {RANDOMIZER_MARK_RANDC, "markRandc", false}, \
            {RANDOMIZER_SOLVE_BEFORE, "solveBefore", false}, \
+           {RANDOMIZER_UNIFORM_POPCOUNT, "uniformPopcount", false}, \
+           {RANDOMIZER_UNIFORM_VALUE, "uniformValue", false}, \
            {RANDOMIZER_PIN_VAR, "pin_var", false}, \
            {RANDOMIZER_SAVE_STATE, "saveState", false}, \
            {RANDOMIZER_WRITE_VAR, "write_var", false}, \
