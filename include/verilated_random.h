@@ -279,6 +279,15 @@ public:
 //=============================================================================
 // Object holding constraints and variable references.
 class VlRandomizer VL_NOT_FINAL {
+    struct UniformDomain final {
+        enum class Kind : uint8_t { ENUM_VALUES, POPCOUNT };
+
+        Kind m_kind = Kind::ENUM_VALUES;
+        int m_width = 0;
+        int m_count = 0;
+        std::vector<uint64_t> m_values;
+    };
+
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     std::vector<std::string>
@@ -307,6 +316,9 @@ class VlRandomizer VL_NOT_FINAL {
         m_flatSelects;  // Concrete array select expression -> scalar SMT name
     std::map<std::string, std::pair<std::string, std::string>>
         m_scalarMasks;  // Scalar name -> (raw SMT name, random XOR mask)
+    std::map<std::string, UniformDomain> m_uniformDomains;  // Compiler-described finite domains
+    std::set<std::string> m_uniformBlocked;  // Vars used by additional constraints
+    std::map<std::string, uint64_t> m_uniformPins;  // Uniform candidates checked by SMT
     std::map<std::string, size_t> m_diversityElement;  // Next array element to diversify
     std::map<std::string, std::vector<std::string>>
         m_diversityValues;  // Values used to reject an unchanged diversity model
@@ -335,12 +347,14 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::string> buildUniqueExprs() const;
     void prepareFlatArrays(const std::vector<std::string>& extras);
     void prepareScalarMasks(VlRNG& rngr);
+    void prepareUniformPins(VlRNG& rngr);
     void captureDiversityValues();
     bool hasArrayVars() const;
     std::string rewriteConstraint(const std::string& constraint) const;
     const char* solverLogic() const;
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
+    void emitUniformPins(std::ostream& os) const;
     void emitGetValues(std::ostream& os, const VlRandomVar& var) const;
     void emitRandomExtract(std::ostream& os, const VlRandomVar& var, int bit) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
@@ -764,6 +778,9 @@ public:
               const char* source = "");
     void soft(std::string&& constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
+    void blockUniform(const std::string& name) { m_uniformBlocked.insert(name); }
+    void uniformPopcount(const std::string& name, int width, int count);
+    void uniformValue(const std::string& name, int width, uint64_t value, bool first);
     void pin_var(const char* name, int width, uint64_t value) {
         // Skip variables not registered with the solver, e.g. a size variable
         // only referenced from a runtime-evaluated conditional constraint

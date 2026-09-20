@@ -537,6 +537,7 @@ bool VlRandomizer::nextRandomize(VlRNG& rngr, bool checkOnly) {
     const std::vector<std::string> uniqueExprs = buildUniqueExprs();
     prepareFlatArrays(uniqueExprs);
     prepareScalarMasks(rngr);
+    prepareUniformPins(rngr);
     captureDiversityValues();
 
     // Randc exclusion-based cycling: exclude previously used values per randc var.
@@ -557,6 +558,17 @@ bool VlRandomizer::nextRandomize(VlRNG& rngr, bool checkOnly) {
     } else {
         result = nextFlat(rngr, uniqueExprs);
     }
+    // A candidate is only an optimization hint. If it conflicts with anything
+    // the compiler conservatively missed, retry the original unpinned problem.
+    if (!result && !m_uniformPins.empty()) {
+        m_uniformPins.clear();
+        if (!m_checkOnly && !m_solveBefore.empty()) {
+            result = nextPhased(rngr, uniqueExprs);
+        } else {
+            result = nextFlat(rngr, uniqueExprs);
+        }
+    }
+    m_uniformPins.clear();
     m_checkOnly = false;
     return result;
 }
@@ -727,6 +739,65 @@ void VlRandomizer::prepareScalarMasks(VlRNG& rngr) {
     }
 }
 
+static uint64_t uniformBelow(VlRNG& rngr, uint64_t bound) {
+    assert(bound > 0);
+    const uint64_t threshold = -bound % bound;
+    uint64_t value;
+    do { value = VL_RANDOM_RNG_Q(rngr); } while (value < threshold);
+    return value % bound;
+}
+
+void VlRandomizer::prepareUniformPins(VlRNG& rngr) {
+    m_uniformPins.clear();
+    if (m_checkOnly) return;
+
+    for (const auto& entry : m_uniformDomains) {
+        const std::string& name = entry.first;
+        const UniformDomain& domain = entry.second;
+        const auto varIt = m_vars.find(name);
+        if (varIt == m_vars.end() || varIt->second->dimension() != 0
+            || varIt->second->width() != domain.m_width || m_uniformBlocked.count(name)
+            || m_randcVarNames.count(name) || m_disabledVars.count(name)) {
+            continue;
+        }
+        bool ordered = false;
+        for (const auto& relation : m_solveBefore) {
+            if (relation.first == name || relation.second == name) {
+                ordered = true;
+                break;
+            }
+        }
+        if (ordered) continue;
+
+        const VlRandomVar& var = *varIt->second;
+        if (!var.randModeIdxNone()) {
+            const VlQueue<CData>* const modep
+                = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
+            if (modep && !modep->at(var.randModeIdx())) continue;
+        }
+
+        uint64_t candidate = 0;
+        if (domain.m_kind == UniformDomain::Kind::ENUM_VALUES) {
+            if (domain.m_values.empty()) continue;
+            candidate = domain.m_values[uniformBelow(rngr, domain.m_values.size())];
+        } else {
+            if (domain.m_count < 0 || domain.m_count > domain.m_width) continue;
+            std::vector<int> positions;
+            positions.reserve(domain.m_width);
+            for (int bit = 0; bit < domain.m_width; ++bit) positions.push_back(bit);
+            for (int selected = 0; selected < domain.m_count; ++selected) {
+                const size_t pick
+                    = static_cast<size_t>(selected)
+                      + uniformBelow(rngr, static_cast<uint64_t>(domain.m_width - selected));
+                std::swap(positions[static_cast<size_t>(selected)], positions[pick]);
+                candidate |= uint64_t{1} << positions[static_cast<size_t>(selected)];
+            }
+        }
+        if (domain.m_width < 64) candidate &= (uint64_t{1} << domain.m_width) - 1;
+        m_uniformPins.emplace(name, candidate);
+    }
+}
+
 void VlRandomizer::captureDiversityValues() {
     m_diversityValues.clear();
     for (const auto& varEntry : m_vars) {
@@ -814,6 +885,13 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
     }
 }
 
+void VlRandomizer::emitUniformPins(std::ostream& os) const {
+    for (const auto& pin : m_uniformPins) {
+        os << "(assert (= " << pin.first << " (_ bv" << pin.second << ' '
+           << m_vars.at(pin.first)->width() << ")))\n";
+    }
+}
+
 void VlRandomizer::emitGetValues(std::ostream& os, const VlRandomVar& var) const {
     const auto flatIt = m_flatArrayElements.find(var.name());
     if (flatIt == m_flatArrayElements.end()) {
@@ -877,6 +955,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueE
         emitDefines(os);
         emitDeclares(os, m_checkOnly);
         emitAsserts(os, uniqueExprs, false);
+        emitUniformPins(os);
 
         // randc exclusions vs. a pinned current value would make every check
         // trivially UNSAT after the first cycle.
@@ -888,6 +967,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, const std::vector<std::string>& uniqueE
 
         if (!sat) {
             os << "(reset)\n";
+            if (!m_uniformPins.empty()) return false;
             // If randc vars have used values, this may be cycle exhaustion - retry
             if (hasRandc && !m_randcUsedValues.empty() && attempt == 0) {
                 m_randcUsedValues.clear();
@@ -929,7 +1009,9 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, std::iostream& os) {
 void VlRandomizer::solveDiversityScalar(VlRNG& rngr, std::iostream& os) {
     std::vector<const VlRandomVar*> vars;
     for (const auto& var : m_vars) {
-        if (var.second->dimension() == 0) vars.push_back(var.second.get());
+        if (var.second->dimension() == 0 && !m_uniformPins.count(var.first)) {
+            vars.push_back(var.second.get());
+        }
     }
     if (vars.empty()) return;
 
@@ -960,7 +1042,7 @@ void VlRandomizer::solveDiversityXor(VlRNG& rngr, std::iostream& os) {
     std::vector<const VlRandomVar*> scalarVars;
     std::vector<const VlRandomVar*> arrayVars;
     for (const auto& var : m_vars) {
-        if (var.second->dimension() == 0) {
+        if (var.second->dimension() == 0 && !m_uniformPins.count(var.first)) {
             scalarVars.push_back(var.second.get());
         } else if (var.second->totalWidth() > 0) {
             arrayVars.push_back(var.second.get());
@@ -1270,6 +1352,9 @@ void VlRandomizer::clearConstraints() {
     m_solveBefore.clear();
     m_softConstraints.clear();
     m_unique_arrays.clear();  // Re-registered by constraint setup
+    m_uniformDomains.clear();
+    m_uniformBlocked.clear();
+    m_uniformPins.clear();
     // Keep m_vars for class member randomization
 }
 
@@ -1283,6 +1368,47 @@ void VlRandomizer::clearAll() {
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHash = 0;
+    m_uniformDomains.clear();
+    m_uniformBlocked.clear();
+    m_uniformPins.clear();
+}
+
+void VlRandomizer::uniformPopcount(const std::string& name, int width, int count) {
+    if (width <= 0 || width > 64 || count < 0 || count > width) return;
+    const auto found = m_uniformDomains.find(name);
+    if (found != m_uniformDomains.end()
+        && (found->second.m_kind != UniformDomain::Kind::POPCOUNT || found->second.m_width != width
+            || found->second.m_count != count)) {
+        m_uniformBlocked.insert(name);
+        return;
+    }
+    UniformDomain& domain = m_uniformDomains[name];
+    domain.m_kind = UniformDomain::Kind::POPCOUNT;
+    domain.m_width = width;
+    domain.m_count = count;
+}
+
+void VlRandomizer::uniformValue(const std::string& name, int width, uint64_t value, bool first) {
+    if (width <= 0 || width > 64) return;
+    const auto found = m_uniformDomains.find(name);
+    if (first && found != m_uniformDomains.end()) {
+        m_uniformBlocked.insert(name);
+        return;
+    }
+    if (found != m_uniformDomains.end()
+        && (found->second.m_kind != UniformDomain::Kind::ENUM_VALUES
+            || found->second.m_width != width)) {
+        m_uniformBlocked.insert(name);
+        return;
+    }
+    UniformDomain& domain = m_uniformDomains[name];
+    domain.m_kind = UniformDomain::Kind::ENUM_VALUES;
+    domain.m_width = width;
+    if (width < 64) value &= (uint64_t{1} << width) - 1;
+    if (std::find(domain.m_values.begin(), domain.m_values.end(), value)
+        == domain.m_values.end()) {
+        domain.m_values.push_back(value);
+    }
 }
 
 void VlRandomizer::markRandc(const char* name) { m_randcVarNames.insert(name); }
@@ -1352,6 +1478,7 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, const std::vector<std::string>& uniqu
     if (layers.size() <= 1) return nextFlat(rngr, uniqueExprs);
 
     if (solvePhases(rngr, layers, uniqueExprs)) return true;
+    if (!m_uniformPins.empty()) return false;
     // Retry once with the randc cycle cleared, as nextFlat does
     if (m_randcUsedValues.empty()) return false;
     m_randcUsedValues.clear();
@@ -1378,6 +1505,7 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, const std::vector<std::vector<std::s
             os << "(assert (= " << entry.first << " " << entry.second << "))\n";
         }
         emitAsserts(os, uniqueExprs, false);
+        emitUniformPins(os);
 
         // Randc: exclude previously used values
         emitRandcExclusions(os);
