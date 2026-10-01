@@ -35,8 +35,10 @@ associated programs.
    of all runs of the C++ compiler. For example, "ccache" or "sccache". If
    using :command:`distcc` or :command:`icecc`/:command:`icecream`, they
    would generally be run under :command:`ccache`; see the documentation
-   for those programs. If OBJCACHE is not set, and at configure time ccache
-   was present, ccache will be used as a default.
+   for those programs. If OBJCACHE is not set, ccache is used by default when
+   it is found either at configure time or in ``PATH`` when building YVS or a
+   model.
+   Set ``OBJCACHE=`` explicitly to disable this automatic selection.
 
 .. option:: SYSTEMC
 

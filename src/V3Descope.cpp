@@ -82,7 +82,16 @@ class DescopeVisitor final : public VNVisitor {
     VSelfPointerText scopeVlSyms(const AstScope* scopep) {
         auto& ret = m_scopeToSelf[scopep];
         if (ret.vlSymsPtr.isEmpty()) {
-            ret.vlSymsPtr = VSelfPointerText{VSelfPointerText::VlSyms(), scopep->nameDotless()};
+            const bool indirect = v3Global.opt.outputGroupsStable()
+                                  && VN_IS(scopep->modp(), ClassPackage);
+            if (indirect) {
+                ret.vlSymsPtr = VSelfPointerText{
+                    VSelfPointerText::VlSymsAccessor{},
+                    EmitCUtil::classPackageAccessorName(scopep->modp())};
+            } else {
+                ret.vlSymsPtr
+                    = VSelfPointerText{VSelfPointerText::VlSyms(), scopep->nameDotless()};
+            }
         }
         return ret.vlSymsPtr;
     }

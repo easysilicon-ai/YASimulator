@@ -40,6 +40,8 @@ class CUseVisitor final : public VNVisitorConst {
 
     // MEMBERS
     AstNodeModule* const m_modp;  // Current module
+    const std::map<const AstCFunc*, const AstNodeModule*>& m_funcOwners;
+    const std::map<const AstVar*, const AstNodeModule*>& m_varOwners;
     std::map<std::string, std::pair<FileLine*, VUseType>> m_didUse;  // What we already used
 
     // METHODS
@@ -49,20 +51,53 @@ class CUseVisitor final : public VNVisitorConst {
             e.first->second.second = e.first->second.second | useType;
         }
     }
+    void addClassRefUse(const AstNode* nodep, const AstClassRefDType* dtypep) {
+        addNewUse(nodep, VUseType::INT_FWD_CLASS, dtypep->classp()->name());
+        if (const AstClassPackage* const packagep = dtypep->classp()->classOrPackagep()) {
+            addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
+        }
+    }
 
     // VISITORS
-    void visit(AstClassRefDType* nodep) override {
-        addNewUse(nodep, VUseType::INT_FWD_CLASS, nodep->classp()->name());
-    }
+    void visit(AstClassRefDType* nodep) override { addClassRefUse(nodep, nodep); }
     void visit(AstCFunc* nodep) override {
         if (nodep->user1SetOnce()) return;
         iterateAndNextConstNull(nodep->argsp());
         iterateAndNextConstNull(nodep->stmtsp());
     }
-    void visit(AstCCall* /*nodep*/) override {}
+    void visit(AstNodeCCall* nodep) override {
+        const AstCFunc* const funcp = nodep->funcp();
+        const auto ownerIt = m_funcOwners.find(funcp);
+        if (ownerIt != m_funcOwners.end()) {
+            const AstNodeModule* const ownerp = ownerIt->second;
+            const AstClassPackage* packagep = VN_CAST(ownerp, ClassPackage);
+            if (const AstClass* const classp = VN_CAST(ownerp, Class)) {
+                packagep = classp->classOrPackagep();
+            }
+            if (packagep) addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
+        }
+        for (const AstNode* argp = funcp->argsp(); argp; argp = argp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(argp, Var)) iterateConst(varp->dtypep());
+        }
+        if (nodep->dtypep()) iterateConst(nodep->dtypep());
+        iterateChildrenConst(nodep);
+    }
     void visit(AstCReturn* nodep) override {
         UASSERT_OBJ(!nodep->user1SetOnce(), nodep, "Visited same return twice");
         iterateConst(nodep->lhsp()->dtypep());
+    }
+    void visit(AstVarRef* nodep) override {
+        const auto ownerIt = m_varOwners.find(nodep->varp());
+        if (ownerIt != m_varOwners.end()) {
+            const AstNodeModule* const ownerp = ownerIt->second;
+            const AstClassPackage* packagep = VN_CAST(ownerp, ClassPackage);
+            if (const AstClass* const classp = VN_CAST(ownerp, Class)) {
+                packagep = classp->classOrPackagep();
+            }
+            if (packagep) addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
+        }
+        if (nodep->dtypep()) iterateConst(nodep->dtypep());
+        iterateChildrenConst(nodep);
     }
     void visit(AstNodeDType* nodep) override {
         if (nodep->user1SetOnce()) return;  // Process once
@@ -76,7 +111,7 @@ class CUseVisitor final : public VNVisitorConst {
             iterateChildrenConst(stypep);
         } else if (const AstClassRefDType* const classp
                    = VN_CAST(nodep->skipRefp(), ClassRefDType)) {
-            addNewUse(nodep, VUseType::INT_FWD_CLASS, classp->name());
+            addClassRefUse(nodep, classp);
         }
     }
     void visit(AstNode* nodep) override {
@@ -86,15 +121,23 @@ class CUseVisitor final : public VNVisitorConst {
     }
     void visit(AstCell* nodep) override {
         if (nodep->user1SetOnce()) return;  // Process once
-        // Currently no IMP_INCLUDE because we include __Syms which has them all
+        if (v3Global.opt.outputGroupsStable() && VN_IS(nodep->modp(), ClassPackage)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
         addNewUse(nodep, VUseType::INT_FWD_CLASS, nodep->modp()->name());
+        addNewUse(nodep, VUseType::IMP_INCLUDE, nodep->modp()->name());
         iterateChildrenConst(nodep);
     }
 
 public:
     // CONSTRUCTORS
-    explicit CUseVisitor(AstNodeModule* modp)
-        : m_modp{modp} {
+    CUseVisitor(AstNodeModule* modp,
+                const std::map<const AstCFunc*, const AstNodeModule*>& funcOwners,
+                const std::map<const AstVar*, const AstNodeModule*>& varOwners)
+        : m_modp{modp}
+        , m_funcOwners{funcOwners}
+        , m_varOwners{varOwners} {
         iterateConst(modp);
 
         for (const auto& used : m_didUse) {
@@ -112,12 +155,21 @@ public:
 
 void V3CUse::cUseAll() {
     UINFO(2, __FUNCTION__ << ":");
+    std::map<const AstCFunc*, const AstNodeModule*> funcOwners;
+    std::map<const AstVar*, const AstNodeModule*> varOwners;
+    for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            if (const AstCFunc* const funcp = VN_CAST(nodep, CFunc)) funcOwners.emplace(funcp, modp);
+            if (const AstVar* const varp = VN_CAST(nodep, Var)) varOwners.emplace(varp, modp);
+        }
+    }
     // Call visitor separately for each module, so visitor state is cleared
     for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
          modp = VN_AS(modp->nextp(), NodeModule)) {
         // Insert under this module; someday we should e.g. make Ast
         // for each output file and put under that
-        CUseVisitor{modp};
+        CUseVisitor{modp, funcOwners, varOwners};
     }
     V3Global::dumpCheckGlobalTree("cuse", 0, dumpTreeEitherLevel() >= 3);
 }

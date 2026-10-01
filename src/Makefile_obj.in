@@ -43,6 +43,11 @@ LFLAGS = -d
 PYTHON3 = @PYTHON3@
 YACC = @YACC@
 OBJCACHE ?= @OBJCACHE@
+ifeq ($(strip $(OBJCACHE)),)
+  ifneq ($(shell command -v ccache 2>/dev/null),)
+    OBJCACHE := ccache
+  endif
+endif
 
 prefix = @prefix@
 

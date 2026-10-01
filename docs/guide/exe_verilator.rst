@@ -1321,6 +1321,45 @@ Summary:
    to the value from :vlopt:`--build-jobs`, or from :vlopt:`-j`, or zero in
    that priority.
 
+.. option:: --output-groups-stable
+
+   With :vlopt:`--output-groups`, preserve generated C++ file assignments from
+   the previous invocation in the same :vlopt:`--Mdir`. The first invocation
+   uses the normal complexity-balanced groups and records their assignments;
+   subsequent invocations keep existing files in those groups and place new
+   files in the least-loaded group. This limits unity-build invalidation while
+   retaining balanced clean-build performance, particularly for class-heavy
+   UVM builds. Generated files whose contents did not change keep their
+   timestamps, allowing the native build system to reuse their object files.
+   Parameterized-class specialization names are also made independent of
+   elaboration order, so adding an unrelated specialization does not rename
+   existing generated files.
+
+   The default is disabled. This option has an effect only when
+   ``--output-groups`` is positive. Keep the same :vlopt:`--Mdir` between
+   builds; removing that directory intentionally discards the assignments and
+   rebalances all groups. For incremental builds it can be useful to select
+   more groups than compiler jobs; 32 to 128 groups is a reasonable starting
+   range for a large UVM environment, trading compiler startup overhead in a
+   clean build for smaller recompiles after a local change.
+
+   Class-package instances use stable internal accessors, so adding a class or
+   changing a class layout does not alter the model-wide precompiled header.
+   As these instances are implementation details, stable mode does not expose
+   them as C++ cell-pointer members on the generated top and root classes.
+   Changes to non-class module declarations can still invalidate the
+   precompiled header and rebuild dependent groups.
+
+   When ``ccache`` is the object cache, stable mode also stores generated
+   precompiled-header binaries in a content-addressed cache. A dependency scan
+   validates an entry before reuse, avoiding PCH recompilation on a hit. The
+   shared PCH binary also permits unchanged generated objects to get direct
+   cache hits when a new :vlopt:`--Mdir` is used. The default cache is
+   ``verilator-pch`` under the configured ccache directory and is limited to
+   2048 MiB. Set the make variable ``VM_PCH_CACHE`` to another directory, or
+   to an empty value to disable this behavior. Set
+   ``VM_PCH_CACHE_MAX_MIB`` to change the limit.
+
 .. option:: --output-split <statements>
 
    Enables splitting the output .cpp files into multiple outputs. When a
@@ -1330,8 +1369,8 @@ Summary:
    1 by default in the generated makefiles, making parallel compilation
    possible. Using :vlopt:`--output-split` should have only a trivial
    impact on model performance. But can greatly improve C++ compilation
-   speed. The use of "ccache" (set for you if present at configure time) is
-   also more effective with this option.
+   speed. The use of "ccache" (set for you if present when configuring YVS or
+   building the model) is also more effective with this option.
 
    This option is on by default with a value of 20000. To disable, pass with a
    value of 0.

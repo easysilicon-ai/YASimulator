@@ -134,6 +134,11 @@ class EmitCModel final : public EmitCFunc {
              "// Otherwise the application code can consider these internals.\n");
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
+                // Class-package instances are internal implementation details in stable mode.
+                if (v3Global.opt.outputGroupsStable()
+                    && VN_IS(cellp->modp(), ClassPackage)) {
+                    continue;
+                }
                 putns(cellp, EmitCUtil::prefixNameProtect(cellp->modp()) + "* const "
                                  + cellp->nameProtect() + ";\n");
             }
@@ -299,6 +304,10 @@ class EmitCModel final : public EmitCFunc {
         // Setup cell pointers
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
+                if (v3Global.opt.outputGroupsStable()
+                    && VN_IS(cellp->modp(), ClassPackage)) {
+                    continue;
+                }
                 const string protName = cellp->nameProtect();
                 puts("    , ");
                 putns(cellp, protName + "{vlSymsp->TOP." + protName + "}\n");

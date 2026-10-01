@@ -23,6 +23,17 @@ class Foo #(
   endfunction
 endclass
 
+`ifdef ADD_OUTPUT_GROUP_CLASS
+class AppendedOutputGroupClass;
+`ifdef ADD_OUTPUT_GROUP_CLASS_FIELD
+  int added_field;
+`endif
+  function int value;
+    return 1;
+  endfunction
+endclass
+`endif
+
 module t (
     input clk
 );

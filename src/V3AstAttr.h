@@ -1881,6 +1881,9 @@ public:
     class VlSyms {};  // for creator type-overload selection
     VSelfPointerText(VlSyms, const string& field)
         : m_strp{std::make_shared<const string>("(&vlSymsp->" + field + ')')} {}
+    class VlSymsAccessor {};  // for creator type-overload selection
+    VSelfPointerText(VlSymsAccessor, const string& accessor)
+        : m_strp{std::make_shared<const string>(accessor + "(vlSymsp)")} {}
 
     // METHODS
     bool isEmpty() const { return m_strp == s_emptyp; }
@@ -2070,7 +2073,8 @@ public:
     enum en : uint8_t {
         // Enum values are compared with <, so order matters
         INT_FWD_CLASS = 1 << 0,  // Interface (.h) needs a forward class declaration
-        INT_INCLUDE = 1 << 1,  // Interface (.h) needs an include
+        INT_INCLUDE = 1 << 1,    // Interface (.h) needs an include
+        IMP_INCLUDE = 1 << 2,    // Implementation (.cpp) needs an include
     };
     enum en m_e;
     VUseType()
@@ -2083,7 +2087,9 @@ public:
     constexpr operator en() const { return m_e; }
     bool containsAny(VUseType other) const { return m_e & other.m_e; }
     const char* ascii() const {
-        static const char* const names[] = {"INT_FWD", "INT_INC", "INT_FWD_INC"};
+        static const char* const names[] = {
+            "INT_FWD",         "INT_INC",     "INT_FWD_INC", "IMP_INC",
+            "INT_FWD_IMP_INC", "INT_IMP_INC", "INT_FWD_INT_IMP_INC"};
         return names[m_e - 1];
     }
 };

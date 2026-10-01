@@ -64,6 +64,12 @@ class EmitCHeader final : public EmitCConstInit {
         bool first = true;
         for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
+                // Stable builds keep class-package instances behind accessors so adding a class
+                // does not change this model-wide header.
+                if (v3Global.opt.outputGroupsStable()
+                    && VN_IS(cellp->modp(), ClassPackage)) {
+                    continue;
+                }
                 decorateFirst(first, "// CELLS\n");
                 putns(cellp, EmitCUtil::prefixNameProtect(cellp->modp()) + "* "
                                  + cellp->nameProtect() + ";\n");
@@ -707,6 +713,12 @@ class EmitCHeader final : public EmitCConstInit {
         if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
             // Put the non-static class implementation in same h file for speed
             emitAll(packagep->classp());
+            if (v3Global.opt.outputGroupsStable()) {
+                const std::string packageName = EmitCUtil::prefixNameProtect(packagep);
+                puts("\n" + packageName + "* "
+                     + EmitCUtil::classPackageAccessorName(packagep) + "("
+                     + EmitCUtil::symClassName() + "* vlSymsp);\n");
+            }
         }
 
         ofp()->putsEndGuard();

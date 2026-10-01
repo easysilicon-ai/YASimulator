@@ -120,6 +120,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
 
     // METHODS
     void emitSymHdr();
+    void emitClassStoreHdr();
     void emitSymImpPreamble();
     void emitVarTables();
     void emitScopeHier(std::vector<std::string>& stmts, bool destroy);
@@ -136,6 +137,24 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         if (stmt.empty()) return 0;
         if (VString::startsWith(stmt, "/")) return 0;
         return static_cast<size_t>(AstNode::INSTR_COUNT_SYM);
+    }
+
+    static bool indirectClassPackage(const AstNodeModule* modp) {
+        return v3Global.opt.outputGroupsStable() && VN_IS(modp, ClassPackage);
+    }
+    static std::string scopeMemberName(const AstScope* scopep) {
+        return VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+    }
+    static std::string scopeRef(const AstScope* scopep) {
+        const std::string name = scopeMemberName(scopep);
+        return indirectClassPackage(scopep->modp())
+                   ? "(*__VclassStorep->" + name + "p)"
+                   : name;
+    }
+    static std::string scopeAddress(const AstScope* scopep) {
+        const std::string name = scopeMemberName(scopep);
+        return indirectClassPackage(scopep->modp()) ? "__VclassStorep->" + name + "p"
+                                                    : "&(" + name + ")";
     }
 
     static void nameCheck(AstNode* nodep) {
@@ -312,8 +331,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     static std::string insertVarStatement(const ScopeVarData& svd, const AstScope* const scopep,
                                           const AstVar* const varp, const int udim, const int pdim,
                                           const std::string& bounds) {
-        const std::string varName = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect())
-                                    + "." + protect(varp->name());
+        const std::string varName = scopeRef(scopep) + "." + protect(varp->name());
         const std::string vlEnumType = varp->vlEnumType();
         const bool needsEntSize = needsEmittedEntSize(vlEnumType);
 
@@ -343,12 +361,10 @@ class EmitCSyms final : EmitCBaseVisitorConst {
                                         : "";
         appendVarProperties(stmt, vlEnumType, varp->vlEnumDir(), udim, pdim, bounds, entSize);
         if (const AstVar* const xzp = varp->fourstateComplementp()) {
-            const std::string scopeName
-                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            const std::string scopeName = scopeRef(scopep);
             stmt += "->fourStateAb(&(" + scopeName + "." + xzp->nameProtect() + "))";
         } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
-            const std::string scopeName
-                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            const std::string scopeName = scopeRef(scopep);
             stmt += "->fourStateMasks(&(" + scopeName + "."
                     + varp->fourStateUnknownp()->nameProtect() + "), &(" + scopeName + "."
                     + varp->fourStateZp()->nameProtect() + "))";
@@ -435,12 +451,11 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += needsEntSize ? "->varInsertSized(\"" : "->varInsert(\"";
         stmt += V3OutFormatter::quoteNameControls(prettyName) + '"';
         stmt += ", &(";
-        stmt += VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+        stmt += scopeRef(scopep);
         stmt += ".";
         stmt += cName;
         stmt += "), false, ";
-        const std::string varName
-            = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + "." + cName;
+        const std::string varName = scopeRef(scopep) + "." + cName;
         const std::string entSize
             = needsEntSize
                   ? "sizeof(" + varName + ") / " + std::to_string(getUnpackedElements(dtypep))
@@ -500,13 +515,10 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += protect("__Vscopep_" + svd.m_scopeName) + "->forceableVarInsert(\"";
         stmt += V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty)) + '"';
 
-        const std::string varName = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect())
-                                    + "." + protect(varp->name());
+        const std::string varName = scopeRef(scopep) + "." + protect(varp->name());
         const AstVar* const xzp = varp->fourstateComplementp();
         const std::string xzVarName
-            = xzp ? VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + "."
-                        + xzp->nameProtect()
-                  : "";
+            = xzp ? scopeRef(scopep) + "." + xzp->nameProtect() : "";
 
         assert(!varp->isParam());  // Forceable params do not make sense
         stmt += ", &(";
@@ -587,8 +599,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         if (xzp) {
             stmt += "->fourStateAb(&(" + xzVarName + "))";
         } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
-            const std::string scopeName
-                = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+            const std::string scopeName = scopeRef(scopep);
             stmt += "->fourStateMasks(&(" + scopeName + "."
                     + varp->fourStateUnknownp()->nameProtect() + "), &(" + scopeName + "."
                     + varp->fourStateZp()->nameProtect() + "))";
@@ -823,6 +834,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         // Output
         if (!m_dpiHdrOnly) {
             // Must emit implementation first to determine number of splits
+            if (v3Global.opt.outputGroupsStable()) emitClassStoreHdr();
             emitSymImp(nodep);
             emitSymHdr();
         }
@@ -964,7 +976,12 @@ void EmitCSyms::emitSymHdr() {
     for (AstNodeModule *nodep = v3Global.rootp()->modulesp(), *nextp; nodep; nodep = nextp) {
         nextp = VN_AS(nodep->nextp(), NodeModule);
         if (VN_IS(nodep, Class)) continue;  // Class included earlier
-        putns(nodep, "#include \"" + EmitCUtil::prefixNameProtect(nodep) + ".h\"\n");
+        const std::string name = EmitCUtil::prefixNameProtect(nodep);
+        if (indirectClassPackage(nodep)) {
+            continue;
+        } else {
+            putns(nodep, "#include \"" + name + ".h\"\n");
+        }
     }
 
     if (v3Global.dpi()) {
@@ -982,12 +999,18 @@ void EmitCSyms::emitSymHdr() {
     }
 
     puts("\n// SYMS CLASS (contains all model state)\n");
+    if (v3Global.opt.outputGroupsStable()) {
+        puts("class " + EmitCUtil::classStoreClassName() + ";\n");
+    }
     puts("class alignas(VL_CACHE_LINE_BYTES) " + symClassName()
          + " final : public VerilatedSyms {\n");
     ofp()->putsPrivate(false);  // public:
 
     puts("// INTERNAL STATE\n");
     puts(topClassName() + "* const __Vm_modelp;\n");
+    if (v3Global.opt.outputGroupsStable()) {
+        puts(EmitCUtil::classStoreClassName() + "* const __VclassStorep;\n");
+    }
 
     if (v3Global.needTraceDumper()) {
         // __Vm_dumperp is local, otherwise we wouldn't know what design's eval()
@@ -1038,8 +1061,12 @@ void EmitCSyms::emitSymHdr() {
         const AstNodeModule* const modp = itpair.second;
         if (VN_IS(modp, Class)) continue;
         const std::string name = EmitCUtil::prefixNameProtect(modp);
-        ofp()->printf("%-30s ", name.c_str());
-        putns(scopep, VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + ";\n");
+        if (indirectClassPackage(modp)) {
+            continue;
+        } else {
+            ofp()->printf("%-30s ", name.c_str());
+            putns(scopep, scopeMemberName(scopep) + ";\n");
+        }
     }
 
     if (m_coverBins) {
@@ -1114,11 +1141,46 @@ void EmitCSyms::emitSymHdr() {
     closeOutputFile();
 }
 
+void EmitCSyms::emitClassStoreHdr() {
+    // This deliberately changes when class packages are added, while the PCH-visible Syms
+    // header only contains an opaque pointer to it. Only the Syms implementation then rebuilds.
+    openNewOutputHeaderFile(EmitCUtil::classStoreClassName(),
+                            "Private class-package pointer storage");
+    ofp()->putsGuard();
+    puts("\n");
+    for (const ScopeModPair& itpair : m_scopes) {
+        const AstNodeModule* const modp = itpair.second;
+        if (!indirectClassPackage(modp)) continue;
+        putns(modp, "class " + EmitCUtil::prefixNameProtect(modp) + ";\n");
+    }
+    puts("\nclass " + EmitCUtil::classStoreClassName() + " final {\n");
+    puts("  public:\n");
+    for (const ScopeModPair& itpair : m_scopes) {
+        const AstScope* const scopep = itpair.first;
+        const AstNodeModule* const modp = itpair.second;
+        if (!indirectClassPackage(modp)) continue;
+        putns(scopep, "    " + EmitCUtil::prefixNameProtect(modp) + "* "
+                          + scopeMemberName(scopep) + "p = nullptr;\n");
+    }
+    puts("};\n");
+    ofp()->putsEndGuard();
+    closeOutputFile();
+}
+
 void EmitCSyms::emitSymImpPreamble() {
     puts("\n");
 
     // Includes
     puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+    if (v3Global.opt.outputGroupsStable()) {
+        puts("#include \"" + EmitCUtil::classStoreClassName() + ".h\"\n");
+        for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (VN_IS(modp, ClassPackage)) {
+                puts("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
+            }
+        }
+    }
     puts("\n");
     // Declarations for DPI Export implementation functions
     bool needsNewLine = false;
@@ -1235,7 +1297,13 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
         if (modp->isTop()) continue;
         const std::string name = V3OutFormatter::quoteNameControls(
             VIdProtect::protectWordsIf(scopep->prettyName(), scopep->protect()));
-        add(protect(scopep->nameDotless()) + ".ctor(this, \"" + name + "\");");
+        if (indirectClassPackage(modp)) {
+            const std::string member = "__VclassStorep->" + scopeMemberName(scopep) + "p";
+            add(member + " = new " + EmitCUtil::prefixNameProtect(modp) + ";");
+            add(member + "->ctor(this, \"" + name + "\");");
+        } else {
+            add(scopeRef(scopep) + ".ctor(this, \"" + name + "\");");
+        }
     }
 
     if (v3Global.opt.profPgo()) {
@@ -1270,6 +1338,7 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
         const AstNodeModule* const modp = i.second;
         const AstScope* const abovep = scopep->aboveScopep();
         if (!abovep) continue;
+        if (indirectClassPackage(modp)) continue;
 
         const std::string protName = VIdProtect::protectWordsIf(scopep->name(), scopep->protect());
         std::string stmt;
@@ -1277,12 +1346,12 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
             // ClassPackage modules seem to be a bit out of place, so hard code...
             stmt += "TOP";
         } else {
-            stmt += VIdProtect::protectIf(abovep->nameDotless(), abovep->protect());
+            stmt += scopeRef(abovep);
         }
         stmt += ".";
         stmt += protName.substr(protName.rfind('.') + 1);
-        stmt += " = &";
-        stmt += VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + ";";
+        stmt += " = ";
+        stmt += scopeAddress(scopep) + ";";
         add(stmt);
     }
 
@@ -1293,8 +1362,8 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
         // first is used by AstCoverDecl's call to __vlCoverInsert
         const bool first = !modp->user1();
         modp->user1(true);
-        add(VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + "."
-            + protect("__Vconfigure") + "(" + (first ? "true" : "false") + ");");
+        add(scopeRef(scopep) + "." + protect("__Vconfigure") + "("
+            + (first ? "true" : "false") + ");");
     }
 
     // Every scope has the same construction shape, so all fold into one table with no
@@ -1340,8 +1409,7 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
                 stateScopep = it->first;
             }
             const std::string state
-                = VIdProtect::protectIf(stateScopep->nameDotless(), stateScopep->protect()) + "."
-                  + data.stateVarp->nameProtect();
+                = scopeRef(stateScopep) + "." + data.stateVarp->nameProtect();
             const std::string scopep = protect("__Vscopep_" + scopeSymString(data.scope));
             add("_vm_contextp__->assertionVpiRegister(&(" + state + "), " + scopep + ", "
                 + std::to_string(data.assertType) + ", " + std::to_string(data.directive) + ", "
@@ -1470,9 +1538,8 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
 
                 std::string call
                     = protect("__Vscopep_" + scopeName) + "->varsInsertFromTable(" + tableName
-                      + ", " + std::to_string(rowCount) + ", &("
-                      + VIdProtect::protectIf(instScopep->nameDotless(), instScopep->protect())
-                      + "));";
+                      + ", " + std::to_string(rowCount) + ", " + scopeAddress(instScopep)
+                      + ");";
                 add(call);
             }
             for (const std::string& r : residual) add(r);
@@ -1505,7 +1572,11 @@ std::vector<std::string> EmitCSyms::getSymDtorStmts() {
         const AstScope* const scopep = itpair.first;
         const AstNodeModule* const modp = itpair.second;
         if (modp->isTop()) continue;
-        add(protect(scopep->nameDotless()) + ".dtor();");
+        add(scopeRef(scopep) + ".dtor();");
+        if (indirectClassPackage(modp)) {
+            const std::string member = "__VclassStorep->" + scopeMemberName(scopep) + "p";
+            add("VL_DO_CLEAR(delete " + member + ", " + member + " = nullptr);");
+        }
     }
     return stmts;
 }
@@ -1600,6 +1671,9 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
     puts("    : VerilatedSyms{contextp}\n");
     puts("    // Setup internal state of the Syms class\n");
     puts("    , __Vm_modelp{modelp}\n");
+    if (v3Global.opt.outputGroupsStable()) {
+        puts("    , __VclassStorep{new " + EmitCUtil::classStoreClassName() + "}\n");
+    }
     if (v3Global.opt.mtasks()) {
         puts("    , __Vm_threadPoolp{static_cast<VlThreadPool*>(contextp->threadPoolp())}\n");
     }
@@ -1630,7 +1704,21 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         ofp()->putsNoTracking(stmt);
         ofp()->putsNoTracking("\n");
     }
+    if (v3Global.opt.outputGroupsStable()) puts("    delete __VclassStorep;\n");
     puts("}\n");
+
+    if (v3Global.opt.outputGroupsStable()) {
+        for (const ScopeModPair& itpair : m_scopes) {
+            const AstScope* const scopep = itpair.first;
+            const AstNodeModule* const modp = itpair.second;
+            if (!indirectClassPackage(modp)) continue;
+            const std::string packageName = EmitCUtil::prefixNameProtect(modp);
+            puts("\n" + packageName + "* " + EmitCUtil::classPackageAccessorName(modp) + "("
+                 + symClassName() + "* vlSymsp) {\n");
+            puts("    return vlSymsp->__VclassStorep->" + scopeMemberName(scopep) + "p;\n");
+            puts("}\n");
+        }
+    }
 
     // Methods
     if (v3Global.needTraceDumper()) {
@@ -1672,9 +1760,7 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
             puts("// Module instance state\n");
             for (const ScopeModPair& itpair : m_scopes) {
                 const AstScope* const scopep = itpair.first;
-                const std::string scopeName
-                    = VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
-                puts(scopeName + "." + funcname + "(os);\n");
+                puts(scopeRef(scopep) + "." + funcname + "(os);\n");
             }
             puts("}\n");
         }

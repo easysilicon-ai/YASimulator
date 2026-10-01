@@ -24,7 +24,7 @@
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
-// Groups adjacent files in a list, evenly distributing sum of scores
+// Groups generated C++ files using balanced or incrementally stable assignment.
 class EmitGroup final {
 public:
     struct FileOrConcatenatedFilesList final {
@@ -73,15 +73,18 @@ private:
         m_outputFiles;  // Output list of files and group files
     const uint64_t m_totalScore;  // Sum of file scores
     const std::string m_groupFilePrefix;  // Prefix for output group filenames
+    const bool m_stable;  // Preserve bucket assignments between invocations
     std::vector<WorkList> m_workLists;  // Lists of small enough files
     std::unique_ptr<std::ofstream> m_logp;  // Dump file
     std::vector<WorkList*> m_concatenableListsByDescSize;  // Lists sorted by size, descending
+    std::unordered_map<std::string, int> m_stableAssignments;  // Filename to group, or -1
 
     EmitGroup(std::vector<FilenameWithScore> inputFiles, uint64_t totalScore,
-              const std::string& groupFilePrefix)
+              const std::string& groupFilePrefix, bool stable)
         : m_inputFiles{std::move(inputFiles)}
         , m_totalScore{totalScore}
-        , m_groupFilePrefix{groupFilePrefix} {}
+        , m_groupFilePrefix{groupFilePrefix}
+        , m_stable{stable} {}
 
     // Debug logging: prints scores histogram
     void dumpLogScoreHistogram(std::ostream& os) {
@@ -367,30 +370,159 @@ private:
         }
     }
 
-    void assertFilesSame() const {
-        auto ifIt = m_inputFiles.begin();
-        auto ofIt = m_outputFiles.begin();
-        while (ifIt != m_inputFiles.end() && ofIt != m_outputFiles.end()) {
-            if (ofIt->isConcatenatingFile()) {
-                for (const string& ocf : ofIt->m_concatenatedFilenames) {
-                    UASSERT(ifIt != m_inputFiles.end(),
-                            "More output files than input files. First extra file: " << ocf);
-                    UASSERT(ifIt->m_filename == ocf,
-                            "Name mismatch: " << ifIt->m_filename << " != " << ocf);
-                    ++ifIt;
-                }
-                ++ofIt;
-            } else {
-                UASSERT(ifIt->m_filename == ofIt->m_filename,
-                        "Name mismatch: " << ifIt->m_filename << " != " << ofIt->m_filename);
-                ++ifIt;
-                ++ofIt;
+    std::string stableAssignmentsFilename() const {
+        return v3Global.opt.makeDir() + "/" + v3Global.opt.prefix() + "__"
+               + m_groupFilePrefix + "stable.dat";
+    }
+
+    bool loadStableOutputList() {
+        const size_t bucketsNum = static_cast<size_t>(v3Global.opt.outputGroups());
+        const std::unique_ptr<std::ifstream> ifp{
+            V3File::new_ifstream_nodepend(stableAssignmentsFilename())};
+        std::string version;
+        size_t storedBucketsNum = 0;
+        if (!(*ifp >> version >> storedBucketsNum) || version != "verilator-output-groups-v1"
+            || storedBucketsNum != bucketsNum) {
+            return false;
+        }
+
+        std::unordered_map<std::string, int> previousAssignments;
+        int bucket = 0;
+        std::string filename;
+        while (*ifp >> bucket >> filename) {
+            if (bucket < -1 || bucket >= static_cast<int>(bucketsNum)
+                || !previousAssignments.emplace(filename, bucket).second) {
+                return false;
             }
         }
-        UASSERT(ifIt == m_inputFiles.end(),
-                "More input files than input files. First extra file: " << ifIt->m_filename);
-        UASSERT(ofIt == m_outputFiles.end(),
-                "More output files than input files. First extra file: " << ofIt->m_filename);
+        if (!ifp->eof() || previousAssignments.empty()) return false;
+
+        std::vector<std::vector<std::string>> buckets{bucketsNum};
+        std::vector<uint64_t> bucketScores(bucketsNum, 0);
+        std::vector<FilenameWithScore> newFiles;
+        for (const FilenameWithScore& file : m_inputFiles) {
+            const auto assignmentIt = previousAssignments.find(file.m_filename);
+            if (assignmentIt == previousAssignments.end()) {
+                newFiles.push_back(file);
+                continue;
+            }
+            const int previousBucket = assignmentIt->second;
+            m_stableAssignments.emplace(file.m_filename, previousBucket);
+            if (previousBucket == -1) {
+                m_outputFiles.push_back({file.m_filename, {}});
+                continue;
+            }
+            buckets[previousBucket].push_back(file.m_filename);
+            bucketScores[previousBucket] += file.m_score;
+        }
+
+        const uint64_t concatenableFileMaxScore = m_totalScore / bucketsNum / 2;
+        for (const FilenameWithScore& file : newFiles) {
+            if (file.m_score > concatenableFileMaxScore) {
+                m_stableAssignments.emplace(file.m_filename, -1);
+                m_outputFiles.push_back({file.m_filename, {}});
+                continue;
+            }
+            const auto leastLoadedIt
+                = std::min_element(bucketScores.begin(), bucketScores.end());
+            const size_t leastLoaded = leastLoadedIt - bucketScores.begin();
+            m_stableAssignments.emplace(file.m_filename, static_cast<int>(leastLoaded));
+            buckets[leastLoaded].push_back(file.m_filename);
+            bucketScores[leastLoaded] += file.m_score;
+        }
+
+        for (size_t i = 0; i < buckets.size(); ++i) {
+            std::vector<std::string>& files = buckets[i];
+            if (files.empty()) continue;
+            if (files.size() == 1) {
+                m_outputFiles.push_back({std::move(files.front()), {}});
+            } else {
+                m_outputFiles.push_back(
+                    {v3Global.opt.prefix() + "_" + m_groupFilePrefix + std::to_string(i),
+                     std::move(files)});
+            }
+        }
+        return true;
+    }
+
+    void saveStableAssignments() {
+        if (m_stableAssignments.empty()) {
+            const std::string groupPrefix = v3Global.opt.prefix() + "_" + m_groupFilePrefix;
+            for (const FileOrConcatenatedFilesList& output : m_outputFiles) {
+                int bucket = -1;
+                if (output.isConcatenatingFile()) {
+                    for (int i = 0; i < v3Global.opt.outputGroups(); ++i) {
+                        if (output.m_filename == groupPrefix + std::to_string(i)) {
+                            bucket = i;
+                            break;
+                        }
+                    }
+                    UASSERT(bucket >= 0, "Invalid output group name: " << output.m_filename);
+                    for (const std::string& filename : output.m_concatenatedFilenames) {
+                        m_stableAssignments.emplace(filename, bucket);
+                    }
+                } else {
+                    m_stableAssignments.emplace(output.m_filename, -1);
+                }
+            }
+        }
+
+        const std::unique_ptr<std::ofstream> ofp{
+            V3File::new_ofstream_nodepend(stableAssignmentsFilename())};
+        if (ofp->fail()) v3fatal("Can't write file: " << stableAssignmentsFilename());
+        *ofp << "verilator-output-groups-v1 " << v3Global.opt.outputGroups() << '\n';
+        for (const FilenameWithScore& file : m_inputFiles) {
+            const auto assignmentIt = m_stableAssignments.find(file.m_filename);
+            UASSERT(assignmentIt != m_stableAssignments.end(),
+                    "Missing stable assignment for " << file.m_filename);
+            *ofp << assignmentIt->second << ' ' << file.m_filename << '\n';
+        }
+    }
+
+    void assertFilesSame() const {
+        if (!m_stable) {
+            auto ifIt = m_inputFiles.begin();
+            auto ofIt = m_outputFiles.begin();
+            while (ifIt != m_inputFiles.end() && ofIt != m_outputFiles.end()) {
+                if (ofIt->isConcatenatingFile()) {
+                    for (const string& ocf : ofIt->m_concatenatedFilenames) {
+                        UASSERT(ifIt != m_inputFiles.end(),
+                                "More output files than input files. First extra file: " << ocf);
+                        UASSERT(ifIt->m_filename == ocf,
+                                "Name mismatch: " << ifIt->m_filename << " != " << ocf);
+                        ++ifIt;
+                    }
+                    ++ofIt;
+                } else {
+                    UASSERT(ifIt->m_filename == ofIt->m_filename,
+                            "Name mismatch: " << ifIt->m_filename << " != " << ofIt->m_filename);
+                    ++ifIt;
+                    ++ofIt;
+                }
+            }
+            UASSERT(ifIt == m_inputFiles.end(),
+                    "More input files than input files. First extra file: " << ifIt->m_filename);
+            UASSERT(ofIt == m_outputFiles.end(),
+                    "More output files than input files. First extra file: " << ofIt->m_filename);
+            return;
+        }
+
+        std::vector<std::string> inputFiles;
+        std::vector<std::string> outputFiles;
+        inputFiles.reserve(m_inputFiles.size());
+        outputFiles.reserve(m_inputFiles.size());
+        for (const FilenameWithScore& file : m_inputFiles) inputFiles.push_back(file.m_filename);
+        for (const FileOrConcatenatedFilesList& file : m_outputFiles) {
+            if (file.isConcatenatingFile()) {
+                outputFiles.insert(outputFiles.end(), file.m_concatenatedFilenames.begin(),
+                                   file.m_concatenatedFilenames.end());
+            } else {
+                outputFiles.push_back(file.m_filename);
+            }
+        }
+        std::sort(inputFiles.begin(), inputFiles.end());
+        std::sort(outputFiles.begin(), outputFiles.end());
+        UASSERT(inputFiles == outputFiles, "Input and output file lists differ");
     }
 
     void process() {
@@ -402,7 +534,17 @@ private:
         UINFO(5, "Number of buckets: " << totalBucketsNum);
         UASSERT(totalBucketsNum > 0, "More than 0 buckets required");
 
-        if (fallbackNoGrouping(m_inputFiles.size())) return;
+        if (fallbackNoGrouping(m_inputFiles.size())) {
+            assertFilesSame();
+            if (m_stable) saveStableAssignments();
+            return;
+        }
+
+        if (m_stable && loadStableOutputList()) {
+            assertFilesSame();
+            saveStableAssignments();
+            return;
+        }
 
         if (debug() >= 6 || dumpLevel() >= 6) {
             const string filename = v3Global.debugFilename("outputgroup") + ".txt";
@@ -440,7 +582,11 @@ private:
         if (m_logp) dumpWorkLists(*m_logp);
 
         // Check concatenation conditions again using more precise data
-        if (fallbackNoGrouping(concatenableFilesCount)) return;
+        if (fallbackNoGrouping(concatenableFilesCount)) {
+            assertFilesSame();
+            if (m_stable) saveStableAssignments();
+            return;
+        }
 
         std::sort(m_concatenableListsByDescSize.begin(), m_concatenableListsByDescSize.end(),
                   [](const WorkList* ap, const WorkList* bp) {
@@ -458,13 +604,14 @@ private:
 
         if (m_logp) dumpOutputList(*m_logp);
         assertFilesSame();
+        if (m_stable) saveStableAssignments();
     }
 
 public:
     static std::vector<FileOrConcatenatedFilesList>
     singleConcatenatedFilesList(std::vector<FilenameWithScore> inputFiles, uint64_t totalScore,
-                                const std::string& groupFilePrefix) {
-        EmitGroup group{std::move(inputFiles), totalScore, groupFilePrefix};
+                                const std::string& groupFilePrefix, bool stable) {
+        EmitGroup group{std::move(inputFiles), totalScore, groupFilePrefix, stable};
         group.process();
         return group.m_outputFiles;
     }
@@ -521,9 +668,11 @@ public:
             }
 
             vmClassesSlowList = EmitGroup::singleConcatenatedFilesList(
-                std::move(slowFiles), slowTotalScore, "vm_classes_Slow_");
+                std::move(slowFiles), slowTotalScore, "vm_classes_Slow_",
+                v3Global.opt.outputGroupsStable());
             vmClassesFastList = EmitGroup::singleConcatenatedFilesList(
-                std::move(fastFiles), fastTotalScore, "vm_classes_");
+                std::move(fastFiles), fastTotalScore, "vm_classes_",
+                v3Global.opt.outputGroupsStable());
         }
 
         // Generate the makefile
@@ -547,6 +696,8 @@ public:
         of.putSet("VM_COVERAGE", v3Global.opt.coverage() ? "1" : "0");
         of.puts("# Parallel builds?  0/1 (from --output-split)\n");
         of.putSet("VM_PARALLEL_BUILDS", v3Global.useParallelBuild() ? "1" : "0");
+        of.puts("# Stable output groups?  0/1 (from --output-groups-stable)\n");
+        of.putSet("VM_OUTPUT_GROUPS_STABLE", v3Global.opt.outputGroupsStable() ? "1" : "0");
         of.puts("# Tracing output mode?  0/1 (from --trace-fst/--trace-saif/--trace-vcd)\n");
         of.putSet("VM_TRACE", v3Global.opt.trace() ? "1" : "0");
         of.puts("# Tracing output mode in FST format?  0/1 (from --trace-fst)\n");
