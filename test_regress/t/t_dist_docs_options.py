@@ -181,7 +181,8 @@ for opt in sorted(both.keys()):
         summ = Sums[opt]
         is_in.append("summary " + summ)
     else:
-        if not re.match(r'-f', opt):
+        # Long --filter-* options are not the short compiler -f options.
+        if not re.match(r'-f', opt) or opt.startswith('-filter-'):
             not_in.append("ARGUMENT SUMMARY in bin/verilator or bin/verilator_coverage")
 
     doc = None

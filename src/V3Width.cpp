@@ -266,6 +266,7 @@ class WidthVisitor final : public VNVisitor {
     // STATE
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
+    V3UniqueNames m_foreachHelperNames{"__VforeachWidth"};
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     V3TaskConnectState m_taskConnectState;  // State to cache V3Task::taskConnects
     WidthVP* m_vup = nullptr;  // Current node state
@@ -280,6 +281,7 @@ class WidthVisitor final : public VNVisitor {
     const AstEnumItem* m_enumItemp = nullptr;  // Current enum item
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     AstClass* m_cgClassp = nullptr;  // Current covergroup class
+    AstNodeExpr* m_coverExprp = nullptr;  // Current coverpoint expression for bin filters
     AstNodeModule* m_modep = nullptr;  // Current module
     const AstConstraint* m_constraintp = nullptr;  // Current constraint
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
@@ -1746,8 +1748,7 @@ class WidthVisitor final : public VNVisitor {
         const AstNodeExpr* disjunctionp = nodep;
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
             const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
-            const AstNodeExpr* const antecedentp
-                = holderp ? holderp->resultp() : implp->lhsp();
+            const AstNodeExpr* const antecedentp = holderp ? holderp->resultp() : implp->lhsp();
             if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
                 || antecedentp->exists([](const AstExprStmt*) { return true; })
                 || antecedentp->exists([](const AstSClocked*) { return true; })) {
@@ -1805,8 +1806,7 @@ class WidthVisitor final : public VNVisitor {
     }
 
     static bool isFiniteSequenceIntersect(const AstNodeExpr* const nodep) {
-        const AstSIntersect* const intersectp
-            = VN_CAST(finiteParallelOperand(nodep), SIntersect);
+        const AstSIntersect* const intersectp = VN_CAST(finiteParallelOperand(nodep), SIntersect);
         if (!intersectp) return false;
         bool leftMaterialized = false;
         bool rightMaterialized = false;
@@ -1945,17 +1945,17 @@ class WidthVisitor final : public VNVisitor {
                 return nextp && VN_IS(nextp->ticksp(), Const)
                        && !nextp->propp()->isMultiCycleSva();
             };
-            const bool processLivenessAlways = processContext && !loUnbounded && !hiUnbounded
-                                               && isLivenessOperand(propp);
+            const bool processLivenessAlways
+                = processContext && !loUnbounded && !hiUnbounded && isLivenessOperand(propp);
             const bool processSequenceOrAlways = processContext && !loUnbounded && !hiUnbounded
                                                  && isFiniteSequenceDisjunction(propp);
             const bool processSequenceAndAlways = processContext && !loUnbounded && !hiUnbounded
                                                   && isFiniteSequenceConjunction(propp);
-            const bool processSequenceIntersectAlways
-                = processContext && !loUnbounded && !hiUnbounded
-                  && isFiniteSequenceIntersect(propp);
-            const bool processSequenceWithinAlways = processContext && !loUnbounded && !hiUnbounded
-                                                     && isFiniteSequenceWithin(propp);
+            const bool processSequenceIntersectAlways = processContext && !loUnbounded
+                                                        && !hiUnbounded
+                                                        && isFiniteSequenceIntersect(propp);
+            const bool processSequenceWithinAlways
+                = processContext && !loUnbounded && !hiUnbounded && isFiniteSequenceWithin(propp);
             bool needsFiniteMaterialization = false;
             const bool processMaterializedAlways
                 = processContext && !loUnbounded && !hiUnbounded
@@ -2421,9 +2421,33 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstCgOptionAssign* nodep) override {
         // Extract covergroup option values and store in AstClass before deleting.
-        // m_cgClassp is always set here: AstCgOptionAssign only appears in covergroup
-        // class bodies, and visitClass sets m_cgClassp before iterating children.
-        if (nodep->optionType() == VCoverOptionType::AUTO_BIN_MAX) {
+        // A constructor can be visited through AstNew while widthing a different
+        // class. Use the lexical owner, not the current traversal context.
+        VL_RESTORER(m_cgClassp);
+        m_cgClassp = nullptr;
+        for (AstNode* parentp = nodep->backp(); parentp; parentp = parentp->backp()) {
+            if (AstClass* const classp = VN_CAST(parentp, Class)) {
+                if (classp->isCovergroup()) {
+                    m_cgClassp = classp;
+                    break;
+                }
+            }
+        }
+        UASSERT_OBJ(m_cgClassp, nodep, "Covergroup option has no enclosing covergroup");
+        if (nodep->optionType() == VCoverOptionType::MERGE_INSTANCES && nodep->typeOption()) {
+            if (AstConst* constp = VN_CAST(nodep->valuep(), Const)) {
+                m_cgClassp->cgMergeInstances(constp->toSInt() != 0);
+            } else {
+                nodep->valuep()->v3error("type_option.merge_instances requires a constant");
+            }
+        } else if (nodep->optionType() == VCoverOptionType::GET_INST_COVERAGE
+                   && !nodep->typeOption()) {
+            if (AstConst* constp = VN_CAST(nodep->valuep(), Const)) {
+                m_cgClassp->cgGetInstCoverage(constp->toSInt() != 0);
+            } else {
+                nodep->valuep()->v3error("Unsupported: non-constant option.get_inst_coverage");
+            }
+        } else if (nodep->optionType() == VCoverOptionType::AUTO_BIN_MAX) {
             // By V3Width time, V3Param has already folded any parameter references.
             // If the value is still not a constant, it is a runtime expression - emit error.
             if (AstConst* constp = VN_CAST(nodep->valuep(), Const)) {
@@ -2434,11 +2458,48 @@ class WidthVisitor final : public VNVisitor {
                 nodep->valuep()->v3warn(COVERIGN, "Ignoring unsupported: non-constant "
                                                   "'option.auto_bin_max'; using default value");
             }
+        } else if (nodep->optionType() == VCoverOptionType::PER_INSTANCE) {
+            if (AstConst* constp = VN_CAST(nodep->valuep(), Const)) {
+                m_cgClassp->cgPerInstance(constp->toSInt() != 0);
+            } else {
+                nodep->valuep()->v3warn(COVERIGN, "Ignoring unsupported: non-constant "
+                                                  "'option.per_instance'; using default value");
+            }
+        } else if (nodep->optionType() == VCoverOptionType::AT_LEAST
+                   || nodep->optionType() == VCoverOptionType::WEIGHT
+                   || nodep->optionType() == VCoverOptionType::GOAL) {
+            if (AstConst* constp = VN_CAST(nodep->valuep(), Const)) {
+                if (nodep->optionType() == VCoverOptionType::AT_LEAST) {
+                    m_cgClassp->cgAtLeast(constp->toSInt());
+                } else if (nodep->optionType() == VCoverOptionType::WEIGHT) {
+                    if (nodep->typeOption()) {
+                        m_cgClassp->cgTypeWeight(constp->toSInt());
+                    } else {
+                        m_cgClassp->cgWeight(constp->toSInt());
+                    }
+                } else {
+                    if (nodep->typeOption()) {
+                        m_cgClassp->cgTypeGoal(constp->toSInt());
+                    } else {
+                        m_cgClassp->cgGoal(constp->toSInt());
+                    }
+                }
+            } else {
+                nodep->valuep()->v3warn(COVERIGN, "Ignoring unsupported: non-constant 'option."
+                                                      << nodep->optionType().ascii()
+                                                      << "'; using default value");
+            }
         }
-        // Add more options here as needed (weight, goal, at_least, per_instance, comment)
+        // Add further covergroup options here as they gain runtime support.
 
         // Delete the assignment node (we've extracted the value)
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+    }
+    void visit(AstCoverOption* nodep) override {
+        // Coverpoint and cross option values are self-determined expressions.  In
+        // particular, width comparisons before constant-folding parameterized values.
+        userIterateAndNext(nodep->valuep(), WidthVP{SELF, BOTH}.p());
+        V3Const::constifyEdit(nodep->valuep());
     }
     void visit(AstCoverCross* nodep) override {
         userIterateAndNext(nodep->itemsp(), nullptr);
@@ -2447,10 +2508,12 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->rawBodyp(), nullptr);
     }
     void visit(AstCoverpoint* nodep) override {
+        VL_RESTORER(m_coverExprp);
         // The coverpoint expression is self-determined (IEEE 1800-2023 19.5).  Width it
         // with a context so a bit/part-select (AstSel) is sized here; otherwise it would
         // reach assertAtExpr() with m_vup==null and fail as an internal error.
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        m_coverExprp = nodep->exprp();
         userIterateAndNext(nodep->binsp(), nullptr);
         if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
         userIterateAndNext(nodep->optionsp(), nullptr);
@@ -2463,16 +2526,53 @@ class WidthVisitor final : public VNVisitor {
         // visit(AstInsideRange).
         for (AstNode *nextp, *itemp = nodep->rangesp(); itemp; itemp = nextp) {
             nextp = itemp->nextp();
-            if (VN_IS(itemp, InsideRange)) {
+            if (AstWith* const withp = VN_CAST(itemp, With)) {
+                // Parser-recovery bins without a coverpoint can still carry
+                // a 'with' filter.  They are diagnosed earlier and discarded;
+                // there is no expression type with which to width the item.
+                if (!m_coverExprp) {
+                    VL_DO_DANGLING(withp->unlinkFrBack()->deleteTree(), withp);
+                    continue;
+                }
+                withp->valueArgRefp()->dtypeFrom(m_coverExprp);
+                withp->indexArgRefp()->dtypep(m_coverExprp->findUInt32DType());
+                userIterate(withp, WidthVP{SELF, BOTH}.p());
+            } else if (VN_IS(itemp, CoverSelect)) {
                 userIterate(itemp, nullptr);
-            } else {
+            } else if (VN_IS(itemp, InsideRange)) {
+                userIterate(itemp, nullptr);
+            } else if (VN_IS(itemp, Const)) {
+                // Preserve a wildcard bin's X/Z bits; the standalone-subtree
+                // iterator treats a four-state literal as a foldable root.
                 userIterate(itemp, WidthVP{SELF, BOTH}.p());
-                V3Const::constifyEdit(itemp);  // itemp may change
+            } else {
+                // Widthing may replace the root expression and detach its operands.
+                // Constify the replacement, not the now-empty original node.
+                AstNode* const widthedp
+                    = userIterateSubtreeReturnEdits(itemp, WidthVP{SELF, BOTH}.p());
+                V3Const::constifyEdit(widthedp);
             }
         }
-        userIterateAndNext(nodep->iffp(), nullptr);
-        userIterateAndNext(nodep->arraySizep(), nullptr);
+        if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+        if (AstNodeExpr* const sizep = nodep->arraySizep()) {
+            if (!VN_IS(sizep, Unbounded)) {
+                AstNode* const widthedp
+                    = userIterateSubtreeReturnEdits(sizep, WidthVP{SELF, BOTH}.p());
+                V3Const::constifyEdit(widthedp);
+            }
+        }
         userIterateAndNext(nodep->transp(), nullptr);
+    }
+    void visit(AstCoverSelect* nodep) override {
+        userIterateAndNext(nodep->lhsp(), nullptr);
+        userIterateAndNext(nodep->rhsp(), nullptr);
+        for (AstNode *nextp, *itemp = nodep->rangesp(); itemp; itemp = nextp) {
+            nextp = itemp->nextp();
+            // A cross selection range has no expression dtype to inherit.
+            // Width its bounds independently, like a coverpoint bin range.
+            AstNode* const widthedp = userIterateSubtreeReturnEdits(itemp, nullptr);
+            V3Const::constifyEdit(widthedp);
+        }
     }
     void visit(AstPow* nodep) override {
         // Pow is special, output sign only depends on LHS sign, but
@@ -6883,7 +6983,7 @@ class WidthVisitor final : public VNVisitor {
         AstNode* const bodyp = nodep->bodyp();
         userIterateAndNext(bodyp, nullptr);
         if (AstForeach* const loopp = VN_CAST(nodep, Foreach)) {
-            VL_DO_DANGLING2(V3Begin::convertToWhile(loopp), loopp, nodep);
+            VL_DO_DANGLING2(V3Begin::convertToWhile(loopp, m_foreachHelperNames), loopp, nodep);
             return;
         }
     }
@@ -10856,7 +10956,7 @@ public:
     // CONSTRUCTORS
     WidthVisitor(bool paramsOnly,  // [in] TRUE if we are considering parameters only.
                  bool doGenerate,  // [in] TRUE if we are inside a generate statement and
-        //                           // don't wish to trigger errors
+                 //                           // don't wish to trigger errors
                  bool suppressWarnings = false)
         : m_insideTempNames{"__VInside"}
         , m_paramsOnly{paramsOnly}

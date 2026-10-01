@@ -67,6 +67,37 @@ class ClockVisitor final : public VNVisitor {
 
     // VISITORS
     void visit(AstCoverToggle* nodep) override {
+        if (AstFourstateExpr* const origFourp = VN_CAST(nodep->origp(), FourstateExpr)) {
+            AstFourstateExpr* const changeFourp = VN_AS(nodep->changep(), FourstateExpr);
+            FileLine* const flp = nodep->fileline();
+            AstCoverInc* const incp = nodep->incp()->unlinkFrBack();
+            AstNodeExpr* const valueOrigp = origFourp->valuep()->unlinkFrBack();
+            AstNodeExpr* const xzOrigp = origFourp->xzp()->unlinkFrBack();
+            AstNodeExpr* const valueChangeWrp = changeFourp->valuep()->unlinkFrBack();
+            AstNodeExpr* const xzChangeWrp = changeFourp->xzp()->unlinkFrBack();
+            AstNodeExpr* const valueChangeRdp
+                = ConvertWriteRefsToRead::main(valueChangeWrp->cloneTree(false));
+            AstNodeExpr* const xzChangeRdp
+                = ConvertWriteRefsToRead::main(xzChangeWrp->cloneTree(false));
+            AstNodeExpr* const changedp
+                = new AstOr{flp, new AstXor{flp, valueOrigp->cloneTree(false), valueChangeRdp},
+                            new AstXor{flp, xzOrigp->cloneTree(false), xzChangeRdp}};
+
+            // The toggle helper counts each changed bit once.  Synthesize its old value from the
+            // union of value- and X/Z-plane changes, using the value plane for the direction.
+            incp->toggleExprp(valueOrigp->cloneTree(false));
+            incp->toggleCovExprp(
+                new AstXor{flp, valueOrigp->cloneTree(false), changedp->cloneTree(false)});
+            AstNodeExpr* const zp = new AstConst{flp, AstConst::DTyped{}, valueOrigp->dtypep()};
+            AstIf* const newp = new AstIf{flp, new AstNeq{flp, zp, changedp}, incp};
+            newp->addThensp(new AstAssign{flp, valueChangeWrp, valueOrigp});
+            newp->addThensp(new AstAssign{flp, xzChangeWrp, xzOrigp});
+            pushDeletep(nodep->origp()->unlinkFrBack());
+            pushDeletep(nodep->changep()->unlinkFrBack());
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
         // UINFOTREE(1, nodep, "", "ct");
         // COVERTOGGLE(INC, ORIG, CHANGE) ->
         //   IF(ORIG ^ CHANGE) { INC; CHANGE = ORIG; }

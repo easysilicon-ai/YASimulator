@@ -2016,9 +2016,36 @@ class ParamProcessor final {
             longname = parameterizedHierBlockName(srcModp, paramsp);
             any_overrides = longname != srcModp->name();
         } else {
+            // Named parameter pins retain source order, while positional pins use
+            // declaration order.  Name equivalent specializations identically.
+            std::map<const AstNode*, std::vector<AstPin*>> pinsByFormal;
             for (AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-                cellPinCleanup(nodep, pinp, paramsp, srcModp, longname /*ref*/,
-                               any_overrides /*ref*/);
+                const AstNode* const formalp
+                    = pinp->modVarp() ? static_cast<const AstNode*>(pinp->modVarp())
+                                      : static_cast<const AstNode*>(pinp->modPTypep());
+                UASSERT_OBJ(formalp, pinp, "Unlinked parameter pin");
+                pinsByFormal[formalp].push_back(pinp);
+            }
+            for (AstNode* formalp = srcModp->stmtsp(); formalp; formalp = formalp->nextp()) {
+                const auto it = pinsByFormal.find(formalp);
+                if (it == pinsByFormal.end()) continue;
+                for (AstPin* const pinp : it->second) {
+                    cellPinCleanup(nodep, pinp, paramsp, srcModp, longname /*ref*/,
+                                   any_overrides /*ref*/);
+                }
+                pinsByFormal.erase(it);
+            }
+            // Inherited class parameters and parameters propagated through nested
+            // interface ports need not have declarations directly in srcModp.
+            // Retain source pin order for those while canonicalizing local pins.
+            for (AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                const AstNode* const formalp
+                    = pinp->modVarp() ? static_cast<const AstNode*>(pinp->modVarp())
+                                      : static_cast<const AstNode*>(pinp->modPTypep());
+                if (pinsByFormal.find(formalp) != pinsByFormal.end()) {
+                    cellPinCleanup(nodep, pinp, paramsp, srcModp, longname /*ref*/,
+                                   any_overrides /*ref*/);
+                }
             }
         }
         IfaceRefRefs ifaceRefRefs;
@@ -2308,6 +2335,18 @@ public:
             if (VN_IS(dotp->lhsp(), ClassOrPackageRef)) dotps.push_back(dotp);
         });
         for (auto it = dotps.rbegin(); it != dotps.rend(); ++it) resolveDotToTypedef(*it);
+        // An inherited type parameter in a class specialization is still a
+        // ParseRef here.  Resolve it before constification, which otherwise
+        // diagnoses the type name as a non-constant value expression.
+        AstPin* typePinsp = nullptr;
+        if (AstClassRefDType* const refp = VN_CAST(nodep, ClassRefDType)) {
+            typePinsp = refp->paramsp();
+        } else if (AstClassOrPackageRef* const refp = VN_CAST(nodep, ClassOrPackageRef)) {
+            typePinsp = refp->paramsp();
+        }
+        for (AstPin* pinp = typePinsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            resolveInheritedTypeParamPin(nodep, pinp);
+        }
         // Evaluate all module constants
         V3Const::constifyParamsEdit(nodep);
         // Set name for warnings for when we param propagate the module

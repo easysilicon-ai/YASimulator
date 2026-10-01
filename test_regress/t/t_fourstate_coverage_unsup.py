@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: Reject unvalidated automatic four-state coverage
+# DESCRIPTION: Verilator: Accept four-state toggle coverage
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -11,8 +11,5 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 test.top_filename = 't/t_fourstate_option_unsup.v'
-test.lint(
-    verilator_flags2=['--fourstate', '--coverage-toggle', '-Wno-FUTURE'],
-    fails=True,
-    expect_filename=test.golden_filename)
+test.lint(verilator_flags2=['--fourstate', '--coverage-toggle', '-Wno-FUTURE'])
 test.passes()

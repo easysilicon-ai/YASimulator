@@ -54,6 +54,12 @@ string displayType(const VlcPoint& point) {
     return type.empty() ? "point" : type;
 }
 
+bool includeInSummary(const VlcPoint& point, const VlcOptions& options) {
+    // Both reset tags remain in the data file, but neither contributes to the
+    // default summary percentage unless reset arcs were explicitly requested.
+    return !point.fsmIsReset() || options.includeResetArcs();
+}
+
 bool isCollapsedHier(const string& hier) {
     return hier.find('*') != string::npos || hier.find('?') != string::npos;
 }
@@ -188,7 +194,7 @@ void VlcTop::readCoverage(const string& filename, bool nonfatal) {
                 if (line[secspace] == '\'' && line[secspace + 1] == ' ') break;
             }
             const string point = line.substr(3, secspace - 3);
-            if (!opt.isTypeMatch(point.c_str())) continue;
+            if (!opt.isTypeMatch(point.c_str()) || !opt.isFileMatch(point.c_str())) continue;
 
             const uint64_t hits = std::atoll(line.c_str() + secspace + 1);
             // UINFO(9, "   point '" << point << "'" << " " << hits);
@@ -517,6 +523,7 @@ void VlcTop::printTypeSummary() {
     TypeTally tally;
     for (VlcPoints::ByName::value_type& i : m_points) {
         const VlcPoint& pt = m_points.pointNumber(i.second);
+        if (!includeInSummary(pt, opt)) continue;
         tallyPoint(tally, displayType(pt), pt.count());
     }
     if (tally.empty()) return;
@@ -533,6 +540,7 @@ void VlcTop::printHierarchyReport() {
     bool hasCollapsedHier = false;
     for (VlcPoints::ByName::value_type& i : m_points) {
         const VlcPoint& pt = m_points.pointNumber(i.second);
+        if (!includeInSummary(pt, opt)) continue;
         const string hier = reportHier(pt);
         if (hier.empty()) continue;
         hasHier = true;

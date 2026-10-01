@@ -40,6 +40,13 @@ module t;
     }
   endgroup
 
+  // A fixed count smaller than the value count groups values in source order.
+  covergroup cg3b;
+    cp: coverpoint data {
+      bins grouped[2] = {[4 : 7]};
+    }
+  endgroup
+
   // cg4: array bins with '$' (open range) - '$' resolves to the coverpoint domain max.
   // For 2-bit sel, {[0:$]} == {[0:3]}: one bin per value -> 4 bins (issue #7750).
   covergroup cg4;
@@ -97,6 +104,7 @@ module t;
     cg cg_inst;
     cg2 cg2_inst;
     cg3 cg3_inst;
+    cg3b cg3b_inst;
     cg4 cg4_inst;
     cg5 cg5_inst;
     cg6 cg6_inst;
@@ -107,6 +115,7 @@ module t;
     cg_inst = new();
     cg2_inst = new();
     cg3_inst = new();
+    cg3b_inst = new();
     cg4_inst = new();
     cg5_inst = new();
     cg6_inst = new();
@@ -160,6 +169,16 @@ module t;
     data = 6;
     cg3_inst.sample();
     `checkr(cg3_inst.get_inst_coverage(), 75.0);
+
+    data = 4;
+    cg3b_inst.sample();
+    `checkr(cg3b_inst.get_inst_coverage(), 50.0);
+    data = 5;
+    cg3b_inst.sample();
+    `checkr(cg3b_inst.get_inst_coverage(), 50.0);
+    data = 6;
+    cg3b_inst.sample();
+    `checkr(cg3b_inst.get_inst_coverage(), 100.0);
 
     // Hit cg4 '$' bins ([0:$] == [0:3], 4 bins): cover 3 of 4
     sel = 0;

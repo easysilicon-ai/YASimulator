@@ -164,6 +164,12 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         if (VString::startsWith(out, "TOP.")) out.replace(0, 4, "");
         while ((pos = out.find('.')) != std::string::npos) out.replace(pos, 1, "__");
         while ((pos = out.find("__DOT__")) != std::string::npos) out.replace(pos, 7, "__");
+        // Raw VPI array scopes use '[index]' in the hierarchy.  Keep them
+        // distinct from the already-encoded '__BRA__index__KET__' scopes,
+        // while making the generated C++ symbol a valid identifier.
+        while ((pos = out.find('[')) != std::string::npos) out.replace(pos, 1, "__RAW");
+        while ((pos = out.find(']')) != std::string::npos) out.replace(pos, 1, "__");
+        while ((pos = out.find('-')) != std::string::npos) out.replace(pos, 1, "__MINUS__");
         return out;
     }
 

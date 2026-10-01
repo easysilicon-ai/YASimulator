@@ -967,37 +967,36 @@ string AstVar::cPubArgType(bool named, bool forReturn) const {
     return arg;
 }
 
-class dpiTypesToStringConverter VL_NOT_FINAL{public : virtual string openArray(const AstVar*)
-                                                 const {return "const svOpenArrayHandle";
-}
-virtual string bitLogicVector(const AstVar* /*varp*/, bool isBit) const {
-    return isBit ? "svBitVecVal" : "svLogicVecVal";
-}
-virtual string primitive(const AstVar* varp) const {
-    string type;
-    const VBasicDTypeKwd keyword
-        = varp->fourstateComplementp() ? varp->fourstateOriginalDTypeKwd()
-                                       : varp->basicp()->keyword();
-    if (keyword.isDpiUnsignable() && !varp->basicp()->isSigned()) type = "unsigned ";
-    type += keyword.dpiType();
-    return type;
-}
-string convert(const AstVar* varp) const {
-    if (varp->isDpiOpenArray()) {
-        return openArray(varp);
-    } else if (const AstBasicDType* const basicp = varp->basicp()) {
-        if (basicp->isDpiBitVec() || basicp->isDpiLogicVec()) {
-            const bool isBit = basicp->isDpiBitVec() && !varp->fourstateComplementp();
-            return bitLogicVector(varp, isBit);
-        } else {
-            return primitive(varp);
-        }
-    } else {
-        return "UNKNOWN";
+class dpiTypesToStringConverter VL_NOT_FINAL {
+public:
+    virtual string openArray(const AstVar*) const { return "const svOpenArrayHandle"; }
+    virtual string bitLogicVector(const AstVar* /*varp*/, bool isBit) const {
+        return isBit ? "svBitVecVal" : "svLogicVecVal";
     }
-}
-}
-;
+    virtual string primitive(const AstVar* varp) const {
+        string type;
+        const VBasicDTypeKwd keyword = varp->fourstateComplementp()
+                                           ? varp->fourstateOriginalDTypeKwd()
+                                           : varp->basicp()->keyword();
+        if (keyword.isDpiUnsignable() && !varp->basicp()->isSigned()) type = "unsigned ";
+        type += keyword.dpiType();
+        return type;
+    }
+    string convert(const AstVar* varp) const {
+        if (varp->isDpiOpenArray()) {
+            return openArray(varp);
+        } else if (const AstBasicDType* const basicp = varp->basicp()) {
+            if (basicp->isDpiBitVec() || basicp->isDpiLogicVec()) {
+                const bool isBit = basicp->isDpiBitVec() && !varp->fourstateComplementp();
+                return bitLogicVector(varp, isBit);
+            } else {
+                return primitive(varp);
+            }
+        } else {
+            return "UNKNOWN";
+        }
+    }
+};
 
 string AstVar::dpiArgType(bool named, bool forReturn) const {
     if (forReturn) {
@@ -2318,6 +2317,12 @@ bool AstClass::isClassExtendedFrom(const AstClass* refClassp, const AstClass* ba
 void AstClass::dump(std::ostream& str) const {
     this->AstNodeModule::dump(str);
     if (isCovergroup()) str << " [CG]";
+    if (isCovergroup()) {
+        str << " at_least=" << cgAtLeast() << " weight=" << cgWeight() << " goal=" << cgGoal()
+            << " type_weight=" << cgTypeWeight() << " type_goal=" << cgTypeGoal()
+            << " per_instance=" << cgPerInstance() << " merge_instances=" << cgMergeInstances()
+            << " get_inst_coverage=" << cgGetInstCoverage();
+    }
     if (isExtended()) str << " [EXT]";
     if (isInterfaceClass()) str << " [IFCCLS]";
     if (isVirtual()) str << " [VIRT]";
@@ -2327,6 +2332,16 @@ void AstClass::dump(std::ostream& str) const {
 void AstClass::dumpJson(std::ostream& str) const {
     // dumpJsonNumFunc(str, declTokenNum);  // Not dumped as adding token changes whole file
     dumpJsonBoolFuncIf(str, isCovergroup);
+    if (isCovergroup()) {
+        dumpJsonNum(str, "cgAtLeast", cgAtLeast());
+        dumpJsonNum(str, "cgWeight", cgWeight());
+        dumpJsonNum(str, "cgGoal", cgGoal());
+        dumpJsonNum(str, "cgTypeWeight", cgTypeWeight());
+        dumpJsonNum(str, "cgTypeGoal", cgTypeGoal());
+        dumpJsonBool(str, "cgPerInstance", cgPerInstance());
+        dumpJsonBool(str, "cgMergeInstances", cgMergeInstances());
+        dumpJsonBool(str, "cgGetInstCoverage", cgGetInstCoverage());
+    }
     dumpJsonBoolFuncIf(str, isExtended);
     dumpJsonBoolFuncIf(str, isInterfaceClass);
     dumpJsonBoolFuncIf(str, isVirtual);
@@ -4143,12 +4158,28 @@ void AstCoverBin::dump(std::ostream& str) const {
     this->AstNode::dump(str);
     str << " " << m_type.ascii();
     if (m_isArray) str << "[]";
+    if (m_isWildcard && m_type != VCoverBinsType::BINS_WILDCARD) str << " wildcard";
 }
 
 void AstCoverBin::dumpJson(std::ostream& str) const {
     this->AstNode::dumpJson(str);
     str << ", \"binsType\": \"" << m_type.ascii() << "\"";
     if (m_isArray) str << ", \"isArray\": true";
+    if (m_isWildcard && m_type != VCoverBinsType::BINS_WILDCARD) str << ", \"isWildcard\": true";
+}
+
+void AstCoverSelect::dump(std::ostream& str) const {
+    this->AstNode::dump(str);
+    str << " select=" << static_cast<int>(kind());
+    if (!coverpoint().empty()) str << " cp=" << coverpoint();
+    if (!bin().empty()) str << " bin=" << bin();
+}
+
+void AstCoverSelect::dumpJson(std::ostream& str) const {
+    this->AstNode::dumpJson(str);
+    dumpJsonNum(str, "selectKind", static_cast<int>(kind()));
+    if (!coverpoint().empty()) dumpJsonStr(str, "coverpoint", coverpoint());
+    if (!bin().empty()) dumpJsonStr(str, "bin", bin());
 }
 
 void AstCoverTransItem::dump(std::ostream& str) const {

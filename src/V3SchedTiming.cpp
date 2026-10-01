@@ -437,14 +437,20 @@ class TransformForksVisitor final : public VNVisitor {
                 AstVar* const newvarp
                     = new AstVar{varp->fileline(), VVarType::BLOCKTEMP, varp->name(), varp};
                 newvarp->funcLocal(true);
-                newvarp->direction(passByValue ? VDirection::INPUT : VDirection::REF);
+                // A joined branch shares its caller's locals, including const ref
+                // arguments.  Retain constness when forwarding one of those arguments
+                // into the extracted coroutine; a writable ref cannot bind to it.
+                newvarp->direction(passByValue          ? VDirection::INPUT
+                                   : varp->isConstRef() ? VDirection::CONSTREF
+                                                        : VDirection::REF);
                 funcp->addArgsp(newvarp);
                 AstVarScope* const newvscp
                     = new AstVarScope{newvarp->fileline(), funcp->scopep(), newvarp};
                 funcp->scopep()->addVarsp(newvscp);
                 vscp->user2p(newvscp);
-                callp->addArgsp(new AstVarRef{refp->fileline(), vscp,
-                                              passByValue ? VAccess::READ : VAccess::READWRITE});
+                callp->addArgsp(new AstVarRef{
+                    refp->fileline(), vscp,
+                    (passByValue || varp->isConstRef()) ? VAccess::READ : VAccess::READWRITE});
             }
             AstVarScope* const newvscp = VN_AS(vscp->user2p(), VarScope);
             refp->varScopep(newvscp);
@@ -516,7 +522,9 @@ class TransformForksVisitor final : public VNVisitor {
         newfuncp->isLoose(m_funcp->isLoose());
         newfuncp->slow(m_funcp->slow());
         newfuncp->isConst(m_funcp->isConst());
-        newfuncp->declPrivate(true);
+        // A public parent can be inlined into a free evaluation function. Its
+        // extracted branch must remain callable from that function too.
+        newfuncp->declPrivate(m_funcp->declPrivate());
         // Create the call to the function
         AstCCall* const callp = new AstCCall{flp, newfuncp};
         callp->dtypeSetVoid();

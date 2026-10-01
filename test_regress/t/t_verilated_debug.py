@@ -17,6 +17,12 @@ test.compile(verilator_flags2=['-fno-inline-cfuncs'])
 test.execute()
 
 if not test.vltmt:  # vltmt output may vary between thread exec order
-    test.files_identical(test.obj_dir + "/vlt_sim.log", test.golden_filename, "logfile")
+    normalized_log = test.obj_dir + "/vlt_sim.normalized.log"
+    # A regression object suffix changes only the simulator executable path in Argv.
+    test.file_sed(
+        test.obj_dir + "/vlt_sim.log", normalized_log,
+        lambda data: data.replace("  Argv: " + test.obj_dir + "/" + test.vm_prefix,
+                                  "  Argv: obj_vlt/t_verilated_debug/" + test.vm_prefix))
+    test.files_identical(normalized_log, test.golden_filename, "logfile")
 
 test.passes()

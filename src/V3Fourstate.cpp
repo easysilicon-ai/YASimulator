@@ -3459,22 +3459,16 @@ class FourstateVisitor final : public VNVisitor {
             return;
         }
 
-        // Toggle coverage must observe both bits of the A/B encoding.  Keep both planes tied to
-        // the same source coverage declaration so either a value-plane or an X/Z-plane change
-        // marks the original SystemVerilog bit as toggled.
-        AstCoverToggle* const xzTogglep = nodep->cloneTree(false);
-        pushDeletep(xzTogglep->origp()->unlinkFrBack());
-        pushDeletep(xzTogglep->changep()->unlinkFrBack());
-        xzTogglep->origp(getFourstateExpressionXZ(nodep->origp()));
-        xzTogglep->changep(getFourstateExpressionXZ(nodep->changep()));
-        nodep->addNextHere(xzTogglep);
-
+        // Keep both planes in one toggle so a change to both bits of the A/B encoding counts
+        // only once for the original SystemVerilog bit.
         AstNodeExpr* const valueOrigp = getFourstateExpressionValue(nodep->origp());
+        AstNodeExpr* const xzOrigp = getFourstateExpressionXZ(nodep->origp());
         AstNodeExpr* const valueChangep = getFourstateExpressionValue(nodep->changep());
+        AstNodeExpr* const xzChangep = getFourstateExpressionXZ(nodep->changep());
         pushDeletep(nodep->origp()->unlinkFrBack());
         pushDeletep(nodep->changep()->unlinkFrBack());
-        nodep->origp(valueOrigp);
-        nodep->changep(valueChangep);
+        nodep->origp(new AstFourstateExpr{nodep->fileline(), valueOrigp, xzOrigp});
+        nodep->changep(new AstFourstateExpr{nodep->fileline(), valueChangep, xzChangep});
         iterateChildren(nodep);
     }
     void visit(AstLoopTest* const nodep) override {

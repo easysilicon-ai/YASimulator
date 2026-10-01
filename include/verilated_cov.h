@@ -29,6 +29,7 @@
 
 #include "verilated.h"
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -96,7 +97,8 @@ inline void VL_COV_TOGGLE_CHG_ST_W(const int width, uint32_t* covp, WDataInP new
     for (int i = 0; i < VL_WORDS_I(width); ++i) {
         const EData chgData = newData[i] ^ oldData[i];
         if (chgData) {
-            for (int j = 0; j < width - i * VL_EDATASIZE; ++j) {
+            const int bits = std::min(VL_EDATASIZE, width - i * VL_EDATASIZE);
+            for (int j = 0; j < bits; ++j) {
                 *(covp + (i * VL_EDATASIZE + j) * 2 + ((newData[i] >> j) & 1))
                     += (chgData >> j) & 1;
             }
@@ -129,7 +131,8 @@ inline void VL_COV_TOGGLE_CHG_MT_W(const int width, std::atomic<uint32_t>* covp,
     for (int i = 0; i < VL_WORDS_I(width); ++i) {
         const EData chgData = newData[i] ^ oldData[i];
         if (chgData) {
-            for (int j = 0; j < width - i * VL_EDATASIZE; ++j) {
+            const int bits = std::min(VL_EDATASIZE, width - i * VL_EDATASIZE);
+            for (int j = 0; j < bits; ++j) {
                 if (VL_BITISSET_E(chgData, j)) {
                     (covp + (i * VL_EDATASIZE + j) * 2 + ((newData[i] >> j) & 1))
                         ->fetch_add(1, std::memory_order_relaxed);
@@ -175,6 +178,8 @@ public:
     // _insert1: Remember item pointer with count.  (Not const, as may add zeroing function)
     void _inserti(uint32_t* itemp) VL_MT_SAFE;
     void _inserti(uint64_t* itemp) VL_MT_SAFE;
+    /// Update the hierarchy name of an existing 32-bit counter-backed item.
+    void renameHier(uint32_t* itemp, const std::string& hier) VL_MT_SAFE;
     // _insert2: Set default filename and line number
     void _insertf(const char* filename, int lineno) VL_MT_SAFE;
     // _insert3: Set parameters

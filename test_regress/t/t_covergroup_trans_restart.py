@@ -10,6 +10,8 @@
 import vltest_bootstrap
 import coverage_covergroup_common
 
-test.scenarios('vlt')
+test.scenarios('vlt', 'vltmt')
+if test.vltmt:
+    test.threads = 2
 
 coverage_covergroup_common.run(test)

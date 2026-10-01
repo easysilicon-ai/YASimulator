@@ -66,6 +66,21 @@ run_vlcov(vlcov,
 run_vlcov(vlcov,
           "verilator_coverage --report hierarchy collapsed.dat",
           args=["--report", "hierarchy", collapsed_cov])
+run_vlcov(
+    vlcov,
+    "verilator_coverage --filter-file '*t/soc.v' --report summary collapsed.dat t/t_vlcov_data_e.dat",
+    args=[
+        "--filter-file", "*t/soc.v", "--report", "summary", collapsed_cov, "t/t_vlcov_data_e.dat"
+    ])
+
+filtered_cov = test.obj_dir + "/file-filtered.dat"
+run_vlcov(
+    vlcov,
+    "verilator_coverage --filter-file '*t/soc.v' --write file-filtered.dat collapsed.dat t/t_vlcov_data_e.dat",
+    args=[
+        "--filter-file", "*t/soc.v", "--write", filtered_cov, collapsed_cov, "t/t_vlcov_data_e.dat"
+    ])
+test.files_identical(filtered_cov, collapsed_cov)
 
 test.files_identical(log, test.golden_filename)
 

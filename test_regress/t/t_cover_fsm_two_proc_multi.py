@@ -26,6 +26,8 @@ test.run(cmd=[
          verilator_run=True)
 
 test.files_identical(test.obj_dir + "/annotated/" + test.name + ".v", test.golden_filename)
+test.file_grep(test.obj_dir + "/coverage.dat", r'fsm_arc.*mealy_u\.state_q::S_IDLE->S_SEND.* 1$')
+test.file_grep(test.obj_dir + "/coverage.dat", r'fsm_arc.*mealy_u\.state_q::S_SEND->S_DONE.* 1$')
 test.file_grep_not(test.obj_dir + "/coverage.dat", r"t\.nextstate_sel_off_u\.state_q.*fsm_")
 test.file_grep_not(test.obj_dir + "/coverage.dat", r"t\.caseassigns_off_u\.state_q.*fsm_")
 test.file_grep_not(test.obj_dir + "/coverage.dat", r"t\.seqmix_off_u\.state_q.*fsm_")

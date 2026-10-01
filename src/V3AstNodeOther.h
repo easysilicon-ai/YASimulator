@@ -118,7 +118,7 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     bool m_underGenerate : 1;  // Under generate (for warning)
     bool m_verilogFunction : 1;  // Declared by user as function (versus internal-made)
     bool m_verilogTask : 1;  // Declared by user as task (versus internal-made)
-    bool m_forkTask : 1;  // Compiler-generated task for an asynchronous fork branch
+    bool m_forkTask : 1;  // Task requiring a reentrant frame for asynchronous fork state
     bool m_virtual : 1;  // Virtual method in class
     bool m_needProcess : 1;  // Needs access to VlProcess of the caller
     bool m_isCovergroupSample : 1;  // Covergroup sample() method
@@ -1088,11 +1088,13 @@ public:
         , m_type{type} {}
     // Constructor for transition bins
     AstCoverBin(FileLine* fl, const string& name, AstCoverTransSet* transp,
-                VCoverBinsType type = VCoverBinsType::BINS_TRANSITION, bool isArrayBin = false)
+                VCoverBinsType type = VCoverBinsType::BINS_TRANSITION, bool isArrayBin = false,
+                bool isWildcard = false)
         : ASTGEN_SUPER_CoverBin(fl)
         , m_name{name}
         , m_type{type}
-        , m_isArray{isArrayBin} {
+        , m_isArray{isArrayBin}
+        , m_isWildcard{isWildcard} {
         UASSERT(transp, "AstCoverBin transition constructor requires non-null transp");
         addTransp(transp);
     }
@@ -1121,6 +1123,38 @@ public:
     void dumpJson(std::ostream& str) const override;
     VCoverOptionType optionType() const { return m_type; }
 };
+class AstCoverSelect final : public AstNode {
+    // Cross-bin selection expression. BIN optionally filters a coverpoint's bins by range.
+    // @astgen op1 := lhsp : Optional[AstCoverSelect]
+    // @astgen op2 := rhsp : Optional[AstCoverSelect]
+    // @astgen op3 := rangesp : List[AstNode]
+public:
+    enum class Kind : uint8_t { BIN, AND, OR, NOT };
+
+private:
+    const Kind m_kind;
+    const string m_coverpoint;  // BIN leaf: coverpoint name
+    const string m_bin;  // BIN leaf: optional named bin
+
+public:
+    AstCoverSelect(FileLine* fl, const string& coverpoint, const string& bin)
+        : ASTGEN_SUPER_CoverSelect(fl)
+        , m_kind{Kind::BIN}
+        , m_coverpoint{coverpoint}
+        , m_bin{bin} {}
+    AstCoverSelect(FileLine* fl, Kind kind, AstCoverSelect* lhsp, AstCoverSelect* rhsp = nullptr)
+        : ASTGEN_SUPER_CoverSelect(fl)
+        , m_kind{kind} {
+        this->lhsp(lhsp);
+        this->rhsp(rhsp);
+    }
+    ASTGEN_MEMBERS_AstCoverSelect;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    Kind kind() const { return m_kind; }
+    const string& coverpoint() const { return m_coverpoint; }
+    const string& bin() const { return m_bin; }
+};
 class AstCoverTransItem final : public AstNode {
     // Represents a single transition item: value or value[*N] or value[->N] or value[=N]
     // @astgen op1 := valuesp : List[AstNode]
@@ -1137,6 +1171,7 @@ public:
     ASTGEN_MEMBERS_AstCoverTransItem;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    VTransRepType repType() const { return m_repType; }
 };
 class AstCoverTransSet final : public AstNode {
     // Represents a transition set: value1 => value2 => value3
@@ -3070,6 +3105,14 @@ class AstClass final : public AstNodeModule {
     bool m_printedFrom = false;  // This class is printed from i.e. is used as format arg.
     // Covergroup options (when m_covergroup is true)
     int m_cgAutoBinMax = -1;  // option.auto_bin_max value (-1 = not set, use default 64)
+    int m_cgAtLeast = 1;  // option.at_least inherited by coverpoints and crosses
+    int m_cgWeight = 1;  // option.weight for this covergroup
+    int m_cgGoal = 100;  // option.goal for this covergroup
+    int m_cgTypeWeight = 1;  // type_option.weight for this covergroup
+    int m_cgTypeGoal = 100;  // type_option.goal for this covergroup
+    bool m_cgPerInstance = false;  // option.per_instance controls report identity
+    bool m_cgMergeInstances = false;  // type_option.merge_instances
+    bool m_cgGetInstCoverage = false;  // option.get_inst_coverage
 
 public:
     AstClass(FileLine* fl, const string& name, const string& libname)
@@ -3106,6 +3149,22 @@ public:
     // Covergroup options accessors
     int cgAutoBinMax() const { return m_cgAutoBinMax; }
     void cgAutoBinMax(int value) { m_cgAutoBinMax = value; }
+    int cgAtLeast() const { return m_cgAtLeast; }
+    void cgAtLeast(int value) { m_cgAtLeast = value; }
+    int cgWeight() const { return m_cgWeight; }
+    void cgWeight(int value) { m_cgWeight = value; }
+    int cgGoal() const { return m_cgGoal; }
+    void cgGoal(int value) { m_cgGoal = value; }
+    int cgTypeWeight() const { return m_cgTypeWeight; }
+    void cgTypeWeight(int value) { m_cgTypeWeight = value; }
+    int cgTypeGoal() const { return m_cgTypeGoal; }
+    void cgTypeGoal(int value) { m_cgTypeGoal = value; }
+    bool cgPerInstance() const { return m_cgPerInstance; }
+    void cgPerInstance(bool value) { m_cgPerInstance = value; }
+    bool cgMergeInstances() const { return m_cgMergeInstances; }
+    void cgMergeInstances(bool value) { m_cgMergeInstances = value; }
+    bool cgGetInstCoverage() const { return m_cgGetInstCoverage; }
+    void cgGetInstCoverage(bool value) { m_cgGetInstCoverage = value; }
     // Return true if this class is an extension of base class (SLOW)
     // Accepts nullptrs
     static bool isClassExtendedFrom(const AstClass* refClassp, const AstClass* baseClassp);

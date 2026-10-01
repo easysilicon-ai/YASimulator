@@ -23,13 +23,14 @@
 class AstNetlist;
 class AstNode;
 class AstForeach;
+class V3UniqueNames;
 
 //============================================================================
 
 class V3Begin final {
 public:
     static void debeginAll(AstNetlist* nodep) VL_MT_DISABLED;
-    static AstNode* convertToWhile(AstForeach* nodep) VL_MT_DISABLED;
+    static AstNode* convertToWhile(AstForeach* nodep, V3UniqueNames& helperNames) VL_MT_DISABLED;
 };
 
 #endif  // Guard

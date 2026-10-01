@@ -482,7 +482,14 @@ class Runner:
             os.system("cat " + test.obj_dir + "/*.log")
             print("  ---------- Earlier logfiles above; test was rerunnable = False\n")
         elif process.fail_max_skip:
-            test.skip("Too many test failures; exceeded --fail-max")
+            # This path is outside _read(), whose exception handler normally
+            # catches VtSkipException before _exit() writes the child status.
+            # Catch it here as well so fail-max cancellations are reported as
+            # skips instead of "Child test did not return status" failures.
+            try:
+                test.skip("Too many test failures; exceeded --fail-max")
+            except VtSkipException:
+                pass
         else:
             VtOs.unlink_ok(test._status_filename)
             test._read()
@@ -2546,6 +2553,20 @@ class VlTest:
             #
             l1s = l1o
 
+        if (Args.obj_suffix and fn1.startswith(self.obj_dir + "/") and fn2.endswith('.out')
+                and not fn2.startswith(self.obj_dir + "/")):
+            # Object suffixes isolate regression runs, but are not part of test output semantics.
+            # Normalize only this test's object directory; leave all other paths untouched.
+            unsuffixed_obj_dir = self.obj_dir[:-len(Args.obj_suffix)]
+            normalized = []
+            for index, line in enumerate(l1s):
+                # A continuation under a file:line warning is padded to the source path width.
+                if (index and self.obj_dir in l1s[index - 1] and re.match(r'^ +: \.\.\.', line)
+                        and len(line) - len(line.lstrip(' ')) >= len(Args.obj_suffix)):
+                    line = line[len(Args.obj_suffix):]
+                normalized.append(line.replace(self.obj_dir, unsuffixed_obj_dir))
+            l1s = normalized
+
         if strip_hex:
             l1o = []
             for line in l1s:
@@ -2594,7 +2615,13 @@ class VlTest:
         """Copy a file if updating golden .out files"""
         if 'HARNESS_UPDATE_GOLDEN' in os.environ:  # Update golden files with current
             print("%Warning: HARNESS_UPDATE_GOLDEN set: cp " + fn1 + " " + fn2, file=sys.stderr)
-            shutil.copy(fn1, fn2)
+            if fn2.endswith('.out'):
+                with open(fn1, encoding='utf-8') as source:
+                    output = re.sub(r'\?v=[0-9.]+', '?v=latest', source.read())
+                with open(fn2, 'w', encoding='utf-8') as golden:
+                    golden.write(output)
+            else:
+                shutil.copy(fn1, fn2)
 
     def vcd_identical(self, fn1: str, fn2: str) -> None:
         """Test if two VCD/FST files have logically-identical contents"""
@@ -3020,12 +3047,18 @@ if __name__ == '__main__':
 """)
 
     parser.add_argument('--benchmark', action='store', help='enable benchmarking')
+    parser.add_argument('--build-jobs',
+                        action='store',
+                        default=0,
+                        type=int,
+                        help='parallel build jobs per test (0=automatic)')
     parser.add_argument('--debug', action='store_const', const=9, help='enable debug')
     # --debugi: see _parameter()
     parser.add_argument('--driver-clean', action='store_true', help='clean after test passes')
     parser.add_argument('--fail-max',
                         action='store',
                         default=None,
+                        type=int,
                         help='after specified number of failures, skip remaining tests')
     parser.add_argument('--gdb', action='store_true', help='run Verilator executable with gdb')
     parser.add_argument('--gdbbt',
@@ -3144,6 +3177,10 @@ if __name__ == '__main__':
     else:
         # Speed up single-test makes
         Args.driver_build_jobs_n = calc_jobs()
+    if Args.build_jobs < 0:
+        sys.exit("%Error: --build-jobs must be non-negative")
+    if Args.build_jobs:
+        Args.driver_build_jobs_n = Args.build_jobs
 
     if Capabilities.have_dev_asan and platform.system() == "Darwin":
         # Otherwise asan prints warning that causes mismatch with expected output

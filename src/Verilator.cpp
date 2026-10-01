@@ -834,6 +834,27 @@ static bool verilate(const string& argString) {
     return true;
 }
 
+static string quoteMakeCmdArg(const string& argument) {
+#if defined(_WIN32) || defined(__MINGW32__)
+    string result{"\""};
+    for (const char ch : argument) {
+        if (ch == '"') result += '\\';
+        result += ch;
+    }
+    result += '"';
+#else
+    string result{"'"};
+    for (const char ch : argument) {
+        if (ch == '\'')
+            result += "'\\''";
+        else
+            result += ch;
+    }
+    result += '\'';
+#endif
+    return result;
+}
+
 static string buildMakeCmd(const string& makefile, const string& target) {
     const VStringList& makeFlags = v3Global.opt.makeFlags();
     const int jobs = v3Global.opt.buildJobs();
@@ -841,8 +862,8 @@ static string buildMakeCmd(const string& makefile, const string& target) {
 
     std::ostringstream cmd;
     cmd << v3Global.opt.getenvMAKE();
-    cmd << " -C " << v3Global.opt.makeDir();
-    cmd << " -f " << makefile;
+    cmd << " -C " << quoteMakeCmdArg(v3Global.opt.makeDir());
+    cmd << " -f " << quoteMakeCmdArg(makefile);
     // Unless using make's jobserver, do a -j
     if (v3Global.opt.quietBuild()) cmd << " -s --no-print-directory";
     if (v3Global.opt.getenvMAKEFLAGS().find("-jobserver-auth") == string::npos) {
@@ -874,8 +895,8 @@ static void execBuildJob() {
 
 static void execHierVerilation() {
     UASSERT(v3Global.hierGraphp(), "must be called only when plan exists");
-    const string makefile = v3Global.opt.prefix() + "_hier.mk ";
-    const string target = v3Global.opt.build() ? " hier_build" : " hier_verilation";
+    const string makefile = v3Global.opt.prefix() + "_hier.mk";
+    const string target = v3Global.opt.build() ? "hier_build" : "hier_verilation";
     const string cmdStr = buildMakeCmd(makefile, target);
     V3Os::filesystemFlushBuildDir(v3Global.opt.hierTopDataDir());
     const int exit_code = V3Os::system(cmdStr);

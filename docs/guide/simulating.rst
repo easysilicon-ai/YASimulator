@@ -221,7 +221,49 @@ Covergroup Coverage
 With :vlopt:`--coverage` or :vlopt:`--coverage-user`, Verilator will
 translate covergroup coverage points the user has inserted manually in
 SystemVerilog code into the Verilated model. Verilator supports coverpoints
-with value and transition bins, and cross points.
+with value and transition bins, and cross points. A coverpoint-level
+``iff`` skips disabled samples, including when tracking transition bins.
+Bin-level ``iff`` guards control whether the corresponding bin records a
+sample. Multi-value transition sequences retain overlapping starts;
+consecutive matching windows can increment the same bin on successive
+samples. Unsized transition-bin arrays report each listed transition
+separately. A named transition bin with several matching alternatives
+increments once per sample. Transition-bin arrays containing a multi-value
+or ranged item are currently unsupported and cause a compile error.
+Coverpoint value-bin ``with`` filters apply to both non-array and array
+bins. Values excluded by a filter remain eligible for a ``default`` bin.
+Explicit cross ``bins`` and ``ignore_bins`` may select combinations using
+``binsof``, ``intersect``, and Boolean selection expressions. A cross item
+that names a variable creates an implicit coverpoint for that variable;
+multiple crosses of the same variable share it. Hierarchical cross items
+remain unsupported. An ``iff`` on an explicit cross bin guards that bin's
+hit count without changing which automatic bins the explicit bin replaces.
+Non-constant ``intersect`` values remain unsupported.
+
+Transition-bin repetition is not implemented. Fixed and ranged ``[*]``,
+``[->]``, and ``[=]`` repetitions cause a compile error, including when
+warnings are nonfatal. They are not counted as ordinary transitions or
+silently omitted from coverage.
+
+``get_inst_coverage()`` reports an instance score. By default,
+``get_coverage()`` reports the weighted average of live instances. Setting
+``type_option.merge_instances = 1`` instead combines their bin hits before
+calculating the type score. In that mode, set ``option.get_inst_coverage =
+1`` in the covergroup definition to retain a separate instance score.
+``option.per_instance = 1`` preserves individually named instances in the
+coverage database. ``option.weight`` and ``option.goal`` affect instance
+scoring; ``type_option.goal`` affects the type score. These option meanings
+follow IEEE 1800-2017, Section 19.7.
+
+With :vlopt:`--fourstate`, ordinary covergroup value and transition bins
+distinguish ``0``, ``1``, ``X``, and ``Z``. Wildcard value and transition
+bins use ``X``, ``Z``, and ``?`` as don't-care pattern positions. Line,
+branch, toggle, expression, FSM, user, assertion, and covergroup coverage
+may be enabled together. A direct single-process ``case (state)`` FSM with
+constant state assignments can be covered when ``state`` is four-state,
+including ``X`` and ``Z`` encodings. Other four-state FSM forms remain
+outside the supported extraction subset. Toggle coverage records
+``0``/``1`` arcs, not separate ``X``/``Z`` arcs.
 
 
 .. _fsm coverage:
@@ -232,6 +274,11 @@ FSM Coverage
 With :vlopt:`--coverage` or :vlopt:`--coverage-fsm`, Verilator can
 instrument a conservative subset of FSMs and report both state coverage
 (`fsm_state`) and transition coverage (`fsm_arc`).
+
+A state point counts entries from a different state, not cycles spent in
+that state. For example, a reset that leaves a register at its initial
+state can hit a reset arc without hitting the state point. A zero state
+count therefore does not by itself mean that FSM instrumentation is absent.
 
 This feature is currently experimental and might change in subsequent
 releases. In particular, the native FSM coverage extraction heuristics,
@@ -250,6 +297,11 @@ encodings in these common forms:
   paired with a combinational next-state block using the same supported
   ``case`` or top-level ``if`` / ``else if`` dispatch forms
 
+With :vlopt:`--fourstate`, the direct single-process ``case (state)`` form
+also supports a four-state ``logic`` state register and constant ``X`` or
+``Z`` state encodings. Four-state two-process and conditional-target forms
+are not yet part of this extraction subset.
+
 Scalar state encodings may be wider than 32 bits. This allows sparse state
 encodings, such as high-Hamming-distance enum or localparam values, to be
 preserved in the detected FSM model. Verilator uses the declared enum item
@@ -261,6 +313,13 @@ state branch, or as a top-level conjunction containing exactly one state
 comparison, such as ``(state_q == IDLE) && ready``. Directly traceable
 pre-decoded state aliases, such as ``assign idle_state = (state_q ==
 IDLE)``, may also be used in these guarded predicates.
+
+A recognized ``case`` branch may assign its next state in a one-arm ``if``
+without an explicit ``else``. The unassigned branch holds the current
+state; only an observable change to a different state is reported as a
+transition arc. An explicit self-assignment, such as ``state_d = S_ERR`` in
+an ``S_ERR`` branch, is a self-transition arc and may be counted on
+repeated clock edges. It does not count as a new state entry.
 
 Verilator does not claim broad support for arbitrary predicate
 decomposition, one-hot inference, helper-function next-state recovery,
@@ -305,10 +364,10 @@ resolvable. If reset metadata is incomplete, Verilator warns and may still
 emit FSM state and transition coverage, but reset arcs are omitted.
 
 Reset transitions are included in the collected data either way. By
-default, :command:`verilator_coverage` summarizes reset-only arcs rather
-than printing them alongside non-reset arcs. Use
+default, :command:`verilator_coverage` excludes reset arcs from summary
+percentages and marks them as excluded in annotated output. Use
 :option:`verilator_coverage --include-reset-arcs` to include those arcs in
-the printed summary and annotated output.
+summary totals and remove the exclusion marker from annotated output.
 
 Annotated output produced by :command:`verilator_coverage --annotate` will
 label FSM points with `fsm_state` and `fsm_arc`, and synthetic fallback
@@ -450,7 +509,10 @@ After running all of the tests, execute the :command:`verilator_coverage`
 command, passing arguments pointing to the filenames of all the individual
 coverage files. :command:`verilator_coverage` will read the
 :file:`logs/coverage.dat` file(s), and create an annotated source code
-listing showing code coverage details.
+listing showing code coverage details. If source paths in the coverage file
+are relative, run :command:`verilator_coverage --annotate` from a directory
+where those paths resolve, typically the model's build directory.
+Otherwise, annotation cannot read the source files.
 
 :command:`verilator_coverage` may also be used for test grading, computing
 which tests are important to give full verification coverage on the design.

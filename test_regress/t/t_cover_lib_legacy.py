@@ -7,6 +7,8 @@
 # SPDX-FileCopyrightText: 2024 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import re
+
 import vltest_bootstrap
 
 test.scenarios('vlt')
@@ -19,9 +21,22 @@ test.compile(v_flags2=["--coverage t/t_cover_lib_c.cpp"],
              make_main=False)
 
 test.execute()
-test.files_identical_sorted(test.obj_dir + "/coverage1.dat", "t/t_cover_lib__1.out")
-test.files_identical_sorted(test.obj_dir + "/coverage2.dat", "t/t_cover_lib__2.out")
-test.files_identical_sorted(test.obj_dir + "/coverage3.dat", "t/t_cover_lib__3.out")
-test.files_identical_sorted(test.obj_dir + "/coverage4.dat", "t/t_cover_lib__4.out")
+
+
+def compare_coverage(name, golden):
+    source = test.obj_dir + "/" + name + ".dat"
+    normalized = source + ".normalized"
+    # The object directory may be a symlink, changing only the C++ __FILE__ path.
+    test.file_sed(
+        source, normalized,
+        lambda data: re.sub(r'(?<=\x01f\x02)[^\x01\n]*t/t_cover_lib_c\.cpp(?=\x01l\x02)',
+                            '../../t/t_cover_lib_c.cpp', data))
+    test.files_identical_sorted(normalized, golden)
+
+
+compare_coverage("coverage1", "t/t_cover_lib__1.out")
+compare_coverage("coverage2", "t/t_cover_lib__2.out")
+compare_coverage("coverage3", "t/t_cover_lib__3.out")
+compare_coverage("coverage4", "t/t_cover_lib__4.out")
 
 test.passes()

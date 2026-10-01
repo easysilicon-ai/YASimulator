@@ -182,10 +182,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
 
-    using DerivedSet = std::unordered_set<AstClass*>;
-    using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
+    using DerivedList = std::vector<AstClass*>;
+    using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedList>;
 
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
+    std::vector<const AstClass*> m_baseOrder;  // First-seen order for deterministic propagation
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -264,7 +265,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void markDerived(const AstClass* nodep) {
         const auto it = m_baseToDerivedMap.find(nodep);
         if (it != m_baseToDerivedMap.end()) {
-            for (auto* classp : it->second) {
+            for (AstClass* const classp : it->second) {
                 if (classp->user1() < nodep->user1()) {
                     classp->user1(nodep->user1());
                     markMembers(classp);
@@ -274,8 +275,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void markAllDerived() {
-        for (const auto& p : m_baseToDerivedMap) {
-            if (p.first->user1()) markDerived(p.first);
+        for (const AstClass* const basep : m_baseOrder) {
+            if (basep->user1()) markDerived(basep);
         }
     }
     void setPackageRefs() {
@@ -435,7 +436,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (nodep->extendsp()) {
             // Record derived class for inheritance hierarchy tracking
             const AstClass* const basep = nodep->extendsp()->classp();
-            m_baseToDerivedMap[basep].insert(nodep);
+            const auto result = m_baseToDerivedMap.try_emplace(basep);
+            if (result.second) m_baseOrder.push_back(basep);
+            result.first->second.push_back(nodep);
         }
     }
     void visit(AstNodeStmt* nodep) override {
@@ -655,6 +658,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             handleRandomizeArgument(argp->exprp(), fromVarp, false);
         }
+        // A with-clause also needs rand-mode tracking when randomize() has no
+        // argument list.  This includes rand members inherited from a base class.
+        if (classp && nodep->withp()) classp->user1(IS_RANDOMIZED_INLINE);
         // Re-mark members after the class became inline-randomized above.
         if (classp && classp->user1() == IS_RANDOMIZED_INLINE) markMembers(classp);
     }
@@ -2096,6 +2102,22 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     void visit(AstSel* nodep) override {
         if (editFormat(nodep)) return;
+        if (!VN_IS(nodep->lsbp(), Const)) {
+            // SMT extract indices must be numerals.  A variable-index select is
+            // a logical shift followed by a fixed-width extract instead.
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
+            AstNodeExpr* const indexp = nodep->lsbp()->unlinkFrBack();
+            AstShiftR* const shiftedp = new AstShiftR{fl, fromp, indexp};
+            shiftedp->user1(true);
+            AstSel* const selectedp = new AstSel{fl, shiftedp, 0, nodep->widthConst()};
+            selectedp->dtypeFrom(nodep);
+            selectedp->user1(true);
+            nodep->replaceWith(selectedp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(selectedp);
+            return;
+        }
         VNRelinker handle;
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* const msbp = new AstSFormatF{
@@ -3554,6 +3576,7 @@ class CaptureVisitor final : public VNVisitor {
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
     bool m_staticContext = false;  // True when capturing from a static function context
+    bool m_receiverIsTarget = false;  // Captured 'this' is the randomized object
 
     // METHODS
 
@@ -3670,10 +3693,16 @@ class CaptureVisitor final : public VNVisitor {
         m_ignore.emplace(thisRefp);
         AstMemberSel* const memberSelp
             = new AstMemberSel{nodep->fileline(), thisRefp, nodep->varp()};
-        // Propagate random-dependence marking; forcing it on read-only operands
-        // would route them through the solver write path.
-        if (!m_targetp && nodep->user1()) memberSelp->user1(true);
-        memberSelp->user2p(m_targetp);
+        // Preserve random-dependence through this replacement.  Numeric operators
+        // use the mark before visiting their operands, so dropping it here would
+        // freeze a rand field at its pre-randomize value (notably in shift counts).
+        // A field of a different receiver remains an outer, read-only value.
+        if (nodep->user1() && (!m_targetp || m_receiverIsTarget)) memberSelp->user1(true);
+        // An inherited member belongs to its declaring base class.  When randomizing
+        // 'this', retain that owner so the constraint visitor recognizes the field
+        // as a solver variable.  For a different receiver, it is an outer value.
+        memberSelp->user2p(m_receiverIsTarget ? VN_AS(nodep->varp()->user2p(), NodeModule)
+                                              : m_targetp);
         nodep->replaceWith(memberSelp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         m_ignore.emplace(memberSelp);
@@ -3759,10 +3788,11 @@ class CaptureVisitor final : public VNVisitor {
 
 public:
     explicit CaptureVisitor(AstNode* const nodep, AstNodeModule* callerp, AstClass* const targetp,
-                            bool staticContext = false)
+                            bool staticContext = false, bool receiverIsTarget = false)
         : m_callerp{callerp}
         , m_targetp{targetp}
-        , m_staticContext{staticContext} {
+        , m_staticContext{staticContext}
+        , m_receiverIsTarget{receiverIsTarget} {
         iterateAndNextNull(nodep);
     }
 
@@ -3853,6 +3883,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::set<AstNodeFTaskRef*> m_nestedRandomizeCalls;
     std::map<AstClass*, bool> m_hierarchyRandClassMembers;
     V3UniqueNames m_randArrayUniqueNames{"__Vrandarr"};
+    V3UniqueNames m_foreachHelperNames{"__VforeachRandom"};
 
     // METHODS
     // Check if two nodes are semantically equivalent (not pointer equality):
@@ -3969,9 +4000,9 @@ class RandomizeVisitor final : public VNVisitor {
     AstVar* createStdRandomGenerator(AstNodeModule* const modp) {
         auto it = m_stdMap.find(modp);
         if (it == m_stdMap.end()) {
-            AstVar* const stdgenp
-                = new AstVar{modp->fileline(), VVarType::MEMBER, "stdrand",
-                             modp->findBasicDType(VBasicDTypeKwd::RANDOM_STDGENERATOR)};
+            AstVar* const stdgenp = new AstVar{
+                modp->fileline(), VN_IS(modp, Class) ? VVarType::MEMBER : VVarType::VAR, "stdrand",
+                modp->findBasicDType(VBasicDTypeKwd::RANDOM_STDGENERATOR)};
             stdgenp->fileline()->warnOff(V3ErrorCode::IMPURE, true);
             modp->addStmtsp(stdgenp);
             m_stdMap.emplace(modp, stdgenp);
@@ -4564,11 +4595,12 @@ class RandomizeVisitor final : public VNVisitor {
     }
     // V3Task needs generated loop declarations at task scope, including loops
     // nested under mode/identity guards or inside aggregate-member traversal.
-    static void lowerRandomizeLoops(AstNodeFTask* const taskp, AstNode* const bodyp,
-                                    const string& prefix) {
+    void lowerRandomizeLoops(AstNodeFTask* const taskp, AstNode* const bodyp,
+                             const string& prefix) {
         std::vector<AstForeach*> loops;
         bodyp->foreach([&](AstForeach* const loopp) { loops.push_back(loopp); });
-        for (auto it = loops.rbegin(); it != loops.rend(); ++it) V3Begin::convertToWhile(*it);
+        for (auto it = loops.rbegin(); it != loops.rend(); ++it)
+            V3Begin::convertToWhile(*it, m_foreachHelperNames);
         std::vector<AstVar*> locals;
         bodyp->foreach([&](AstVar* const varp) {
             if (!varp->isIO() && !varp->isFuncReturn()) locals.push_back(varp);
@@ -6598,6 +6630,7 @@ class RandomizeVisitor final : public VNVisitor {
                                             VAccess::WRITE},
                               new AstConst{nodep->fileline(), AstConst::WidthedValue{}, 32, 1}});
             std::unique_ptr<CaptureVisitor> withCapturep;
+            AstNode* enumConstraintsp = nullptr;
             int argn = 0;
             AstWith* const withp = nodep->withp();
             for (const AstArg* argp = nodep->argsp(); argp; argp = VN_AS(argp->nextp(), Arg)) {
@@ -6626,7 +6659,35 @@ class RandomizeVisitor final : public VNVisitor {
                 refvarp->direction(VDirection::REF);
                 refvarp->funcLocal(true);
                 refvarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                refvarp->user2p(m_modp);
                 randomizeFuncp->addStmtsp(refvarp);
+
+                // std::randomize must select a declared enum value, including
+                // when the user supplies no explicit with-clause restriction.
+                if (AstEnumDType* const enumDtp
+                    = VN_CAST(exprp->dtypep()->skipRefToEnump(), EnumDType)) {
+                    AstNodeExpr* validp = nullptr;
+                    for (AstEnumItem* itemp = enumDtp->itemsp(); itemp;
+                         itemp = VN_AS(itemp->nextp(), EnumItem)) {
+                        AstVarRef* const refp
+                            = new AstVarRef{exprp->fileline(), refvarp, VAccess::READ};
+                        refp->user1(true);
+                        AstEq* const equalp
+                            = new AstEq{exprp->fileline(), refp,
+                                        VN_AS(itemp->valuep(), Const)->cloneTree(false)};
+                        equalp->user1(true);
+                        if (validp) {
+                            AstOr* const orp = new AstOr{exprp->fileline(), validp, equalp};
+                            orp->user1(true);
+                            validp = orp;
+                        } else {
+                            validp = equalp;
+                        }
+                    }
+                    UASSERT_OBJ(validp, enumDtp, "Enum without items");
+                    enumConstraintsp = AstNode::addNext(
+                        enumConstraintsp, new AstConstraintExpr{exprp->fileline(), validp});
+                }
 
                 const size_t width = exprp->width();
                 basicMethodp->addPinsp(
@@ -6645,17 +6706,21 @@ class RandomizeVisitor final : public VNVisitor {
                                              VN_AS(randomizeFuncp->fvarp(), Var), VAccess::READ},
                                basicMethodp}});
             }
-            if (withp) {
+            if (withp || enumConstraintsp) {
                 FileLine* const fl = nodep->fileline();
-                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr,
-                                                                inStaticContext);
-                withCapturep->addFunctionArguments(randomizeFuncp);
+                if (withp) {
+                    withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp,
+                                                                    nullptr, inStaticContext);
+                    withCapturep->addFunctionArguments(randomizeFuncp);
+                }
                 // Clear old constraints and variables for std::randomize with clause
                 if (stdrand) {
                     randomizeFuncp->addStmtsp(
                         implementConstraintsClearAll(randomizeFuncp->fileline(), stdrand));
                 }
-                AstNode* const capturedTreep = withp->exprp()->unlinkFrBackWithNext();
+                AstNode* capturedTreep = withp ? withp->exprp()->unlinkFrBackWithNext() : nullptr;
+                if (enumConstraintsp)
+                    capturedTreep = AstNode::addNext(capturedTreep, enumConstraintsp);
                 randomizeFuncp->addStmtsp(capturedTreep);
                 {
                     expandUniqueElementList(capturedTreep);
@@ -6672,7 +6737,7 @@ class RandomizeVisitor final : public VNVisitor {
                 randomizeFuncp->addStmtsp(
                     new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, andExprp});
                 // Remove With nodes as processed
-                VL_DO_DANGLING(withp->unlinkFrBack()->deleteTree(), withp);
+                if (withp) VL_DO_DANGLING(withp->unlinkFrBack()->deleteTree(), withp);
             }
             // Replace the node with a call to that function
             nodep->name(randomizeFuncp->name());
@@ -6751,7 +6816,9 @@ class RandomizeVisitor final : public VNVisitor {
         // Detach the expression and prepare variable copies
         AstNode* const afterPrep
             = randomizeFuncp->stmtsp() ? randomizeFuncp->stmtsp()->lastp() : nullptr;
-        const CaptureVisitor captured{withp->exprp(), m_modp, classp};
+        const AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
+        const bool receiverIsTarget = !methodCallp || VN_IS(methodCallp->fromp(), ThisRef);
+        const CaptureVisitor captured{withp->exprp(), m_modp, classp, false, receiverIsTarget};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
 

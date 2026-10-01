@@ -9,7 +9,7 @@
         
         // verilog_format: off
         `define stop $stop
-        `define checkr(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+        `define checkr(gotv,expv) do if (((gotv) - (expv)) > 0.001 || ((gotv) - (expv)) < -0.001) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
         // verilog_format: on
         
         module t;
@@ -427,8 +427,8 @@
         //  cross: [addr1, write]
               option.per_instance = 1;  // unsupported for cross - expect COVERIGN warning
             }
-            // Non-standard hierarchical reference as a cross item (an implicit coverpoint):
-            // accepted with NONSTD, but implicit coverpoints are unsupported so the whole
+            // Non-standard hierarchical reference as a cross item: unlike a bare
+            // variable, this extension is not yet an implicit coverpoint.  The whole
             // cross is dropped (COVERIGN, suppressed here) - it contributes no bins.
             /* verilator lint_off NONSTD */
             cross_hier: cross cp_addr, s_cfg.m_p;
@@ -444,13 +444,13 @@
 -000001  point: type=covergroup comment= hier=cg_unnamed_cross.cp_c.read
 -000001  point: type=covergroup comment= hier=cg_unnamed_cross.cp_c.write
 %000001     cross cp_a, cp_c;  // no label: reported under the default cross name
--000001  point: type=covergroup comment= hier=cg_unnamed_cross.__cross8.a0_x_read
+-000001  point: type=covergroup comment= hier=cg_unnamed_cross.__cross9.a0_x_read
         //  cross: [a0, read]
--000000  point: type=covergroup comment= hier=cg_unnamed_cross.__cross8.a0_x_write
+-000000  point: type=covergroup comment= hier=cg_unnamed_cross.__cross9.a0_x_write
         //  cross: [a0, write]
--000000  point: type=covergroup comment= hier=cg_unnamed_cross.__cross8.a1_x_read
+-000000  point: type=covergroup comment= hier=cg_unnamed_cross.__cross9.a1_x_read
         //  cross: [a1, read]
--000001  point: type=covergroup comment= hier=cg_unnamed_cross.__cross8.a1_x_write
+-000001  point: type=covergroup comment= hier=cg_unnamed_cross.__cross9.a1_x_write
         //  cross: [a1, write]
           endgroup
         
@@ -540,16 +540,21 @@
           // Crossed coverpoint with a wildcard array bin (wildcard bins wb[] = {2'b0?}): the '0?'
           // wildcard expands to addr values 0 and 1, each its own array element.
           covergroup cg_wild_arr;
-%000004     cp_addr: coverpoint addr {wildcard bins wb[] = {2'b0?};}
--000004  point: type=covergroup comment= hier=cg_wild_arr.cp_addr.wb
+%000002     cp_addr: coverpoint addr {wildcard bins wb[] = {2'b0?};}
+-000002  point: type=covergroup comment= hier=cg_wild_arr.cp_addr.wb[0]
+-000002  point: type=covergroup comment= hier=cg_wild_arr.cp_addr.wb[1]
 %000002     cp_cmd: coverpoint cmd {bins read = {0}; bins write = {1};}
 -000002  point: type=covergroup comment= hier=cg_wild_arr.cp_cmd.read
 -000002  point: type=covergroup comment= hier=cg_wild_arr.cp_cmd.write
-%000002     wa: cross cp_addr, cp_cmd;
--000002  point: type=covergroup comment= hier=cg_wild_arr.wa.wb_x_read
-        //  cross: [wb, read]
--000002  point: type=covergroup comment= hier=cg_wild_arr.wa.wb_x_write
-        //  cross: [wb, write]
+%000001     wa: cross cp_addr, cp_cmd;
+-000001  point: type=covergroup comment= hier=cg_wild_arr.wa.wb[0]_x_read
+        //  cross: [wb[0], read]
+-000001  point: type=covergroup comment= hier=cg_wild_arr.wa.wb[0]_x_write
+        //  cross: [wb[0], write]
+-000001  point: type=covergroup comment= hier=cg_wild_arr.wa.wb[1]_x_read
+        //  cross: [wb[1], read]
+-000001  point: type=covergroup comment= hier=cg_wild_arr.wa.wb[1]_x_write
+        //  cross: [wb[1], write]
           endgroup
         
           // Crossed coverpoint with a non-array wildcard bin (wildcard bins wb = {2'b0?}): single
@@ -570,17 +575,17 @@
           // Crossed coverpoint with a four-state literal in a non-wildcard array bin
           // (bins av[] = {2'b0x}): LRM 1800-2023 19.5.4 permits 4-state values in a bin definition.
           // The hit-list sizing cannot statically analyze a 4-state value, so it falls back to the
-          // safe slot count.  Under Verilator's 2-state simulation the value matches addr=0.
+          // safe slot count.  A non-wildcard X bin must not match a two-state zero.
           covergroup cg_arr_4state;
-%000002     cp_addr: coverpoint addr {bins av[] = {2'b0x};}
--000002  point: type=covergroup comment= hier=cg_arr_4state.cp_addr.av[0]
+%000000     cp_addr: coverpoint addr {bins av[] = {2'b0x};}
+-000000  point: type=covergroup comment= hier=cg_arr_4state.cp_addr.av[0]
 %000001     cp_cmd: coverpoint cmd {bins read = {0}; bins write = {1};}
 -000001  point: type=covergroup comment= hier=cg_arr_4state.cp_cmd.read
 -000001  point: type=covergroup comment= hier=cg_arr_4state.cp_cmd.write
-%000001     a4: cross cp_addr, cp_cmd;
--000001  point: type=covergroup comment= hier=cg_arr_4state.a4.av[0]_x_read
+%000000     a4: cross cp_addr, cp_cmd;
+-000000  point: type=covergroup comment= hier=cg_arr_4state.a4.av[0]_x_read
         //  cross: [av[0], read]
--000001  point: type=covergroup comment= hier=cg_arr_4state.a4.av[0]_x_write
+-000000  point: type=covergroup comment= hier=cg_arr_4state.a4.av[0]_x_write
         //  cross: [av[0], write]
           endgroup
         
@@ -785,7 +790,7 @@
 %000001   initial begin
 -000001  point: type=line comment=block hier=top.t
             // Sample 2-way: hit all 4 combinations
-            // cg2: 2 cp bins + 2 cp bins + 4 cross bins = 8 bins total (flat count)
+            // cg2: covergroup coverage averages the two coverpoints and the cross.
 %000001     addr = 0;
 -000001  point: type=line comment=block hier=top.t
 %000001     cmd = 0;
@@ -796,7 +801,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg2_inst.sample();  // addr0 x read
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg2_inst.get_inst_coverage(), 37.5);  // 3/8: addr0, read, addr0_x_read
+%000001     `checkr(cg2_inst.get_inst_coverage(), 41.666667);  // mean(50, 50, 25)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -810,7 +815,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg2_inst.sample();  // addr1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg2_inst.get_inst_coverage(), 75.0);  // 6/8: all cp bins + 2 cross bins
+%000001     `checkr(cg2_inst.get_inst_coverage(), 83.333333);  // mean(100, 100, 50)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -824,7 +829,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg2_inst.sample();  // addr0 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg2_inst.get_inst_coverage(), 87.5);  // 7/8: 3 cross bins hit
+%000001     `checkr(cg2_inst.get_inst_coverage(), 91.666667);  // mean(100, 100, 75)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -900,7 +905,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg4_inst.sample();
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg4_inst.get_inst_coverage(), 37.5);  // 9/24: all cp bins + 2 cross bins
+%000001     `checkr(cg4_inst.get_inst_coverage(), 72.5);  // mean(100, 100, 50, 100, 12.5)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -924,7 +929,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg4_inst.sample();
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg4_inst.get_inst_coverage(), 50.0);  // 12/24: all cp bins + 4 cross bins
+%000001     `checkr(cg4_inst.get_inst_coverage(), 85.0);  // mean(100, 100, 100, 100, 25)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -960,7 +965,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_ignore_inst.sample();  // a0 x read
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 37.5);  // 3/8
+%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 41.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -970,7 +975,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_ignore_inst.sample();  // a1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 75.0);  // 6/8
+%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 83.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -980,7 +985,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_ignore_inst.sample();  // a0 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 87.5);  // 7/8
+%000001     `checkr(cg_ignore_inst.get_inst_coverage(), 91.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1013,7 +1018,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_range_inst.sample();  // lo_range x read
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_range_inst.get_inst_coverage(), 37.5);  // 3/8
+%000001     `checkr(cg_range_inst.get_inst_coverage(), 41.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1023,7 +1028,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_range_inst.sample();  // hi_range x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_range_inst.get_inst_coverage(), 75.0);  // 6/8
+%000001     `checkr(cg_range_inst.get_inst_coverage(), 83.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1033,7 +1038,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_range_inst.sample();  // lo_range x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_range_inst.get_inst_coverage(), 87.5);  // 7/8
+%000001     `checkr(cg_range_inst.get_inst_coverage(), 91.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1048,8 +1053,7 @@
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
         
-            // Sample cg_at_least (option.at_least in cross body; Verilator uses at_least=1 for bins)
-            // cg_at_least: 2+2+4=8 bins; 2 cross bins hit (count=1, at_least effectively 1) -> 6/8=75%
+            // Cross bins each need three hits; no cross bin reaches the threshold.
 %000001     addr = 0;
 -000001  point: type=line comment=block hier=top.t
 %000001     cmd = 0;
@@ -1062,13 +1066,12 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_at_least_inst.sample();  // addr1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_at_least_inst.get_inst_coverage(), 75.0);
+%000001     `checkr(cg_at_least_inst.get_inst_coverage(), 66.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
         
-            // Sample cg_goal (option.goal in cross body; does not affect hit counting)
-            // cg_goal: 2+2+4=8 bins; 2 cross bins hit -> 6/8=75%
+            // Half the cross bins are hit; goal=90 rescales its score to 55.56%.
 %000001     addr = 0;
 -000001  point: type=line comment=block hier=top.t
 %000001     cmd = 0;
@@ -1081,7 +1084,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_goal_inst.sample();  // addr1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_goal_inst.get_inst_coverage(), 75.0);
+%000001     `checkr(cg_goal_inst.get_inst_coverage(), 85.185185);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1100,7 +1103,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_unsup_cross_opt_inst.sample();  // addr1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_unsup_cross_opt_inst.get_inst_coverage(), 75.0);
+%000001     `checkr(cg_unsup_cross_opt_inst.get_inst_coverage(), 83.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1119,7 +1122,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_unnamed_cross_inst.sample();  // a1 x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_unnamed_cross_inst.get_inst_coverage(), 75.0);
+%000001     `checkr(cg_unnamed_cross_inst.get_inst_coverage(), 83.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1129,7 +1132,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     cg_mixed_inst.sample();  // addr0, read, solo normal, ab(addr0_x_read)
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_mixed_inst.get_inst_coverage(), 40.0);  // 4/10
+%000001     `checkr(cg_mixed_inst.get_inst_coverage(), 43.75);  // mean(50, 50, 50, 25)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1214,13 +1217,12 @@
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
         
-            // Sample cg_arr_4state: 4-state literal bin {2'b0x} matches addr=0 (2-state sim); cross 1x2
-            // cg_arr_4state: 1+2+2=5 bins; sample both cmd values -> 100%
+            // Sample cg_arr_4state: X does not match a two-state zero with case equality.
 %000001     addr = 0; cmd = 0; cg_arr_4state_inst.sample();
 -000001  point: type=line comment=block hier=top.t
 %000001     addr = 0; cmd = 1; cg_arr_4state_inst.sample();
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_arr_4state_inst.get_inst_coverage(), 100.0);  // 5/5
+%000001     `checkr(cg_arr_4state_inst.get_inst_coverage(), 33.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1278,7 +1280,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     addr = 1; cmd = 1; cg_inv_inst.sample();  // write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_inv_inst.get_inst_coverage(), 40.0);  // 2/5: read + write only
+%000001     `checkr(cg_inv_inst.get_inst_coverage(), 33.333333);  // mean(0, 100, 0)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1303,7 +1305,7 @@
 -000001  point: type=line comment=block hier=top.t
 %000001     state = 0; val = 6; cg_trans_inst.sample();  // prev=1,cur=0: no t01; v6 (no cross)
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_trans_inst.get_inst_coverage(), 80.0);  // 4/5: t01_x_v6 not hit
+%000001     `checkr(cg_trans_inst.get_inst_coverage(), 83.333333);  // mean(100, 100, 50)
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
@@ -1312,19 +1314,19 @@
             // cg_be: 2+2+4=8 bins; endianness must not change results (mirror of cg_range)
 %000001     be_addr = 0; be_cmd = 0; cg_be_inst.sample();  // lo x read
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_be_inst.get_inst_coverage(), 37.5);  // 3/8
+%000001     `checkr(cg_be_inst.get_inst_coverage(), 41.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
 %000001     be_addr = 2; be_cmd = 1; cg_be_inst.sample();  // hi x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_be_inst.get_inst_coverage(), 75.0);  // 6/8
+%000001     `checkr(cg_be_inst.get_inst_coverage(), 83.333333);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t
 %000001     be_addr = 1; be_cmd = 1; cg_be_inst.sample();  // lo x write
 -000001  point: type=line comment=block hier=top.t
-%000001     `checkr(cg_be_inst.get_inst_coverage(), 87.5);  // 7/8
+%000001     `checkr(cg_be_inst.get_inst_coverage(), 91.666667);
 -000001  point: type=line comment=block hier=top.t
 -000000  point: type=line comment=block hier=top.t
 -000001  point: type=line comment=else hier=top.t

@@ -319,6 +319,15 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     void (*m_foreverDeleterp)(void*) = nullptr;  // Destructor for m_foreverCorop
     VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
 
+    std::vector<VlProcessRef> childrenSnapshot() const {
+        std::vector<VlProcessRef> children;
+        children.reserve(m_children.size());
+        for (VlProcess* const childp : m_children) {
+            children.emplace_back(childp->shared_from_this());
+        }
+        return children;
+    }
+
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
 
@@ -373,9 +382,9 @@ public:
         disableFork();
     }
     void disableFork() {
-        // childp->disable() may resume coroutines and mutate m_children
-        const std::set<VlProcess*> children = m_children;
-        for (VlProcess* childp : children) childp->disable();
+        // Disabling one child may destroy another; keep every child alive until visited.
+        const std::vector<VlProcessRef> children = childrenSnapshot();
+        for (const VlProcessRef& childp : children) childp->disable();
     }
     void flushDeferredAssertions();
     void forkSyncOnKill(VlForkSyncState* forkSyncp);

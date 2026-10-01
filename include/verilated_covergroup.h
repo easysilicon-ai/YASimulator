@@ -35,6 +35,8 @@
 #include "verilated_cov_model.h"
 
 #include <cstdint>
+#include <initializer_list>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -97,7 +99,14 @@ class VlCoverpoint VL_NOT_FINAL : public VlCoverpointIf {
 protected:
     // MEMBERS (protected so VlCoverpointT::incrementBin can update them)
     std::string m_hier;  // "covergroup.coverpoint"
+    VerilatedCovContext* m_covcontextp = nullptr;  // Registered coverage database, if any
+    bool m_perInstance = false;  // Report this instance separately
     uint32_t m_atLeast = 1;  // option.at_least (coverpoint-wide)
+    uint32_t m_weight = 1;  // option.weight
+    uint32_t m_goal = 100;  // option.goal
+    const uint32_t* m_atLeastp = nullptr;  // Mutable coverpoint option, when exposed to SV
+    const uint32_t* m_weightp = nullptr;
+    const uint32_t* m_goalp = nullptr;
     uint32_t m_total = 0;  // bins across all sets
     uint32_t m_normal = 0;  // Normal bins (coverage denominator)
     uint32_t m_nextBase = 0;  // running append cursor
@@ -123,6 +132,16 @@ public:
     // METHODS
     // ---- configuration (from generated constructor) ----
     void init(const char* hier, uint32_t atLeast, uint32_t nBins);
+    void setScoring(uint32_t weight, uint32_t goal) {
+        m_weight = weight;
+        m_goal = goal;
+    }
+    /// Bind the SV-visible instance options; subsequent assignments affect coverage queries.
+    void bindOptions(const uint32_t* atLeastp, const uint32_t* weightp, const uint32_t* goalp) {
+        m_atLeastp = atLeastp;
+        m_weightp = weightp;
+        m_goalp = goalp;
+    }
     void addSingleNamer(VlCovBinKind set, const char* name, const char* file, int line, int col) {
         addNamer(set, 1, VlCovBinNaming::Single, name, file, line, col);
     }
@@ -130,7 +149,8 @@ public:
                        int line, int col) {
         addNamer(set, count, VlCovBinNaming::Array, name, file, line, col);
     }
-    void registerBins(VerilatedCovContext* covcontextp, const char* page);
+    void registerBins(VerilatedCovContext* covcontextp, const char* page, bool perInstance);
+    void setInstanceName(const std::string& name);
 
     // ---- hot path (from generated sample()) ----
     // Clear the hit list at the start of each sample() for a cross-fed coverpoint.
@@ -143,7 +163,11 @@ public:
     // ---- cross support (read by VlCoverCross) ----
     uint32_t hitCount() const { return m_hitCount; }
     virtual const uint32_t* hitList() const = 0;  // provided by VlCoverpointT
-    uint32_t normalBinCount() const { return m_normal; }  // cross dimension size (Normal bins)
+    uint32_t normalBinCount() const override { return m_normal; }
+    uint32_t normalBinHits(uint32_t i) const override { return m_counts[m_crossToBin[i]]; }
+    uint32_t atLeast() const override { return m_atLeastp ? *m_atLeastp : m_atLeast; }
+    uint32_t weight() const override { return m_weightp ? *m_weightp : m_weight; }
+    uint32_t goal() const override { return m_goalp ? *m_goalp : m_goal; }
     std::string normalBinName(uint32_t crossIdx) const;  // name of the crossIdx-th Normal bin
 
     // ---- VlCoverpointIf ----
@@ -157,10 +181,11 @@ public:
         // Count Normal bins that reached option.at_least on demand, so the hot
         // path (incrementBin) stays a plain counter bump.
         uint32_t numCovered = 0;
+        const uint32_t minHits = atLeast();
         for (const VlCovNamer& nm : m_namers) {
             if (nm.set() != VlCovBinKind::KIND_NORMAL) continue;
             for (uint32_t i = nm.base(); i < nm.base() + nm.count(); ++i) {
-                if (m_counts[i] >= m_atLeast) ++numCovered;
+                if (m_counts[i] >= minHits) ++numCovered;
             }
         }
         covered = numCovered;
@@ -210,6 +235,8 @@ public:
 class VlCoverCross final : public VlCoverpointIf {
     // MEMBERS
     std::string m_hier;  // "covergroup.cross"
+    VerilatedCovContext* m_covcontextp = nullptr;  // Registered coverage database, if any
+    bool m_perInstance = false;  // Report this instance separately
     const char* m_file = nullptr;  // Cross declaration file (registration metadata)
     int m_line = 0;  // Cross declaration line
     int m_col = 0;  // Cross declaration column
@@ -220,15 +247,43 @@ class VlCoverCross final : public VlCoverpointIf {
     // storable anyway: m_flatCounts alone would need 16GB.
     uint32_t m_numAutoBins = 0;  // Product of per-dim Normal bin counts
     uint32_t m_numCovered = 0;  // Distinct bins hit >= 1 (maintained incrementally)
+    uint32_t m_atLeast = 1;  // option.at_least (cross-wide)
+    uint32_t m_weight = 1;  // option.weight
+    uint32_t m_goal = 100;  // option.goal
     std::vector<uint32_t> m_cpBinCounts;  // [m_dims] Normal bin count per dimension
     std::vector<uint32_t> m_stride;  // [m_dims] Flat-index stride per dimension
     std::vector<uint32_t> m_flatCounts;  // [m_numAutoBins] Per-bin hit counts
+    std::vector<bool> m_autoEnabled;  // Auto tuple remains after explicit-bin selection
+    std::vector<bool> m_ignored;  // Tuple excluded by ignore_bins
+    std::vector<uint32_t> m_activeAuto;  // Enabled auto tuple indices, if any explicit bins
+    std::map<uint32_t, std::vector<uint32_t>> m_tupleExplicit;  // Tuple -> explicit bin indices
+    std::vector<std::string> m_explicitNames;  // Names of explicit bins
+    std::vector<VlCovBinKind> m_explicitKinds;  // Normal/ignore/illegal
+    std::vector<uint32_t> m_explicitCounts;  // Explicit bin hit counts
+    std::vector<uint32_t> m_explicitEpochs;  // Prevent duplicate hits in one sample
+    std::vector<uint32_t> m_normalExplicit;  // Normal explicit-bin indices
+    uint32_t m_sampleEpoch = 0;  // Current sample generation
     std::vector<VlCoverpoint*> m_cps;  // Feeding coverpoints (the only name source)
 
     // PRIVATE METHODS
-    void iterateProduct(VlCoverpoint* const* cps, uint32_t dim, uint32_t baseIdx);
-    void incrementTuple(uint32_t idx) {
-        if (m_flatCounts[idx]++ == 0) ++m_numCovered;
+    void iterateProduct(VlCoverpoint* const* cps, uint32_t dim, uint32_t baseIdx,
+                        const bool* explicitEnabled);
+    std::string autoBinName(uint32_t flat) const;
+    void incrementTuple(uint32_t idx, const bool* explicitEnabled) {
+        const auto it = m_tupleExplicit.find(idx);
+        if (it != m_tupleExplicit.end()) {
+            for (const uint32_t explicitIdx : it->second) {
+                if (explicitEnabled && !explicitEnabled[explicitIdx]) continue;
+                if (m_ignored[idx] && m_explicitKinds[explicitIdx] != VlCovBinKind::KIND_IGNORE)
+                    continue;
+                if (m_explicitEpochs[explicitIdx] != m_sampleEpoch) {
+                    ++m_explicitCounts[explicitIdx];
+                    m_explicitEpochs[explicitIdx] = m_sampleEpoch;
+                }
+            }
+        }
+        if (m_ignored[idx]) return;
+        if (m_autoEnabled[idx] && m_flatCounts[idx]++ == 0) ++m_numCovered;
     }
 
 public:
@@ -239,18 +294,92 @@ public:
     // ---- configuration (from generated constructor, after coverpoints init'd) ----
     void init(const char* hier, uint32_t dims, VlCoverpoint* const* cps, const char* file,
               int line, int col);
-    void registerBins(VerilatedCovContext* covcontextp, const char* page);
+    void addExplicitBin(const char* name, VlCovBinKind kind,
+                        std::initializer_list<uint32_t> tuples);
+    void finalizeSelections();
+    void setScoring(uint32_t atLeast, uint32_t weight, uint32_t goal) {
+        m_atLeast = atLeast;
+        m_weight = weight;
+        m_goal = goal;
+    }
+    void registerBins(VerilatedCovContext* covcontextp, const char* page, bool perInstance);
+    void setInstanceName(const std::string& name);
 
     // ---- hot path (from generated sample(), after all coverpoints sampled) ----
-    void sample(VlCoverpoint* const* cps);
+    /// Sample cross tuples, optionally gating each explicit bin in declaration order.
+    void sample(VlCoverpoint* const* cps, std::initializer_list<bool> explicitEnabled = {});
 
     // ---- VlCoverpointIf ----
     // A cross is a coverpoint whose bins are the auto cross bins (all Normal).
-    uint32_t binCount() const override { return m_numAutoBins; }
+    uint32_t binCount() const override { return normalBinCount(); }
+    uint32_t normalBinCount() const override {
+        return (m_explicitNames.empty() ? m_numAutoBins
+                                        : static_cast<uint32_t>(m_activeAuto.size()))
+               + static_cast<uint32_t>(m_normalExplicit.size());
+    }
+    uint32_t normalBinHits(uint32_t i) const override {
+        const uint32_t autoCount
+            = m_explicitNames.empty() ? m_numAutoBins : static_cast<uint32_t>(m_activeAuto.size());
+        return i < autoCount ? m_flatCounts[m_explicitNames.empty() ? i : m_activeAuto[i]]
+                             : m_explicitCounts[m_normalExplicit[i - autoCount]];
+    }
+    uint32_t atLeast() const override { return m_atLeast; }
+    uint32_t weight() const override { return m_weight; }
+    uint32_t goal() const override { return m_goal; }
     std::string binName(uint32_t flat) const override;
     void coverageParts(double& covered, double& total) const override {
-        covered = m_numCovered;
-        total = m_numAutoBins;
+        if (m_atLeast == 1 && m_explicitNames.empty()) {
+            covered = m_numCovered;
+        } else {
+            covered = 0;
+            for (uint32_t i = 0; i < normalBinCount(); ++i) {
+                if (normalBinHits(i) >= m_atLeast) ++covered;
+            }
+        }
+        total = normalBinCount();
+    }
+};
+
+class VlCovergroupRegistry;
+
+/// One live covergroup instance and its coverage items, registered with its type.
+class VlCovergroupInstance final {
+    VlCovergroupRegistry* m_registryp = nullptr;
+    std::vector<const VlCoverpointIf*> m_items;
+    const uint32_t* m_weightp = nullptr;
+    const uint32_t* m_goalp = nullptr;
+
+public:
+    VlCovergroupInstance() = default;
+    VlCovergroupInstance(const VlCovergroupInstance&) {}
+    ~VlCovergroupInstance();
+    void attach(VlCovergroupRegistry* registryp,
+                std::initializer_list<const VlCoverpointIf*> items, const uint32_t* weightp,
+                const uint32_t* goalp);
+    const std::vector<const VlCoverpointIf*>& items() const { return m_items; }
+    uint32_t weight() const { return *m_weightp; }
+    double coverage() const;
+    void detach() { m_registryp = nullptr; }
+};
+
+/// Per-model covergroup type registry. Its lifetime is the generated class package.
+class VlCovergroupRegistry final {
+    std::vector<VlCovergroupInstance*> m_instances;
+    uint64_t m_nextInstanceId = 0;
+
+public:
+    VlCovergroupRegistry() = default;
+    ~VlCovergroupRegistry();
+    void add(VlCovergroupInstance* instancep);
+    void remove(VlCovergroupInstance* instancep);
+    std::string nextName(const char* typeName) {
+        return std::string{typeName} + "[" + std::to_string(m_nextInstanceId++) + "]";
+    }
+    double coverage(bool mergeInstances) const;
+    static double applyGoal(double raw, uint32_t goal) {
+        if (goal == 0) return 100.0;
+        const double score = raw * 100.0 / goal;
+        return score < 100.0 ? score : 100.0;
     }
 };
 
