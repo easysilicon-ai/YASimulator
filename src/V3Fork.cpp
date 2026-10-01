@@ -52,6 +52,17 @@
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
+static void markDirectClassHandleWrite(AstArg* const argp) {
+    // An output/ref argument replaces the handle itself, not merely an object's field.
+    // AstAssign is handled separately; a task call carries the write through AstArg.
+    if (AstVarRef* const refp = VN_CAST(argp->exprp(), VarRef)) {
+        if (refp->varp()->isFuncLocal() && refp->isClassHandleValue()
+            && refp->access().isWriteOrRW()) {
+            refp->user2(true);
+        }
+    }
+}
+
 class ForkDynScopeInstance final {
 public:
     AstClass* m_classp = nullptr;  // Class for holding variables of dynamic scope
@@ -66,6 +77,7 @@ class ForkDynScopeFrame final {
     // MEMBERS
     AstNodeModule* const m_modp;  // Module to insert the scope into
     AstNode* const m_procp;  // Procedure/block associated with that dynscope
+    AstNodeFTask* const m_ownerTaskp;  // Enclosing task, if any
     std::deque<AstVar*> m_captureOrder;  // Variables to be moved into the dynscope
     std::set<AstVar*> m_captures;  // Variables to be moved into the dynscope
     ForkDynScopeInstance m_instance;  // Nodes to be injected into the AST to create the dynscope
@@ -73,9 +85,11 @@ class ForkDynScopeFrame final {
     const size_t m_id;  // Dynscope ID
 
 public:
-    ForkDynScopeFrame(AstNodeModule* modp, AstNode* procp, size_t class_id, size_t id)
+    ForkDynScopeFrame(AstNodeModule* modp, AstNode* procp, AstNodeFTask* ownerTaskp,
+                      size_t class_id, size_t id)
         : m_modp{modp}
         , m_procp{procp}
+        , m_ownerTaskp{ownerTaskp}
         , m_class_id{class_id}
         , m_id{id} {}
 
@@ -93,6 +107,10 @@ public:
                          generateDynScopeHandleName(m_procp), m_instance.m_refDTypep};
         m_instance.m_handlep->funcLocal(false);
         m_instance.m_handlep->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        // Task inlining would promote this handle to shared module storage.  Keep
+        // the task's dynamic frame in a reentrant coroutine instead, even when
+        // this handle was declared in a nested begin block.
+        if (m_ownerTaskp) m_ownerTaskp->forkTask(true);
         UINFO(9, "new dynscope var " << m_instance.m_handlep);
 
         return m_instance;
@@ -298,6 +316,7 @@ class DynScopeVisitor final : public VNVisitor {
     bool m_inFunc = false;  // True if in a function
     AstNodeModule* m_modp = nullptr;  // Module we are currently under
     AstNode* m_procp = nullptr;  // Function/task/block we are currently under
+    AstNodeFTask* m_ftaskp = nullptr;  // Enclosing function/task, if any
     std::deque<AstNode*> m_frameOrder;  // Ordered list of frames (for determinism)
     std::map<AstNode*, ForkDynScopeFrame*> m_frames;  // Map nodes to related DynScopeFrames
     VMemberMap m_memberMap;  // Class member look-up
@@ -323,7 +342,7 @@ class DynScopeVisitor final : public VNVisitor {
 
     ForkDynScopeFrame* pushDynScopeFrame(AstNode* procp) {
         ForkDynScopeFrame* const framep
-            = new ForkDynScopeFrame{m_modp, procp, m_class_id++, m_id++};
+            = new ForkDynScopeFrame{m_modp, procp, m_ftaskp, m_class_id++, m_id++};
         auto r = m_frames.emplace(procp, framep);
         UASSERT_OBJ(r.second, m_modp, "Procedure already contains a frame");
         m_frameOrder.push_back(procp);
@@ -399,6 +418,8 @@ class DynScopeVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
         VL_RESTORER(m_procp);
         m_procp = nodep;
         VL_RESTORER(m_inFunc);
@@ -480,6 +501,10 @@ class DynScopeVisitor final : public VNVisitor {
             framep->captureVarInsert(nodep->varp());
         }
         bindNodeToDynScope(nodep, framep);
+    }
+    void visit(AstArg* nodep) override {
+        markDirectClassHandleWrite(nodep);
+        iterateChildren(nodep);
     }
     void visit(AstAssign* nodep) override {
         if (VN_IS(nodep->lhsp(), VarRef) && nodep->lhsp()->isClassHandleValue()) {
@@ -584,7 +609,11 @@ class ForkVisitor final : public VNVisitor {
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         m_capturedVarsp = AstNode::addNext(m_capturedVarsp, varp);
         // Pass variable as argument
-        AstArg* const argp = new AstArg{flp, refp->name(), refp->cloneTree(false)};
+        AstVarRef* const argRefp = refp->cloneTree(false);
+        // The branch receives a value copy unless it captures by reference.  In particular,
+        // writing an object member does not write the class handle passed to the branch.
+        if (!byRef) argRefp->access(VAccess::READ);
+        AstArg* const argp = new AstArg{flp, refp->name(), argRefp};
         m_capturedArgsp = AstNode::addNext(m_capturedArgsp, argp);
         return varp;
     }
@@ -789,6 +818,10 @@ class ForkVisitor final : public VNVisitor {
 
         // Capture variable and redirect reference to the capturede copy
         nodep->varp(capture(nodep));
+    }
+    void visit(AstArg* nodep) override {
+        if (m_inFork) markDirectClassHandleWrite(nodep);
+        iterateChildren(nodep);
     }
     void visit(AstAssign* nodep) override {
         if (VN_IS(nodep->lhsp(), VarRef) && nodep->lhsp()->isClassHandleValue()) {

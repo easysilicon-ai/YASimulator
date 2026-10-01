@@ -1,0 +1,14 @@
+%Error: t/t_covergroup_explicit_size_bad.v:12:12: Explicit coverage bin array size must be a constant in the range 1 to 1000.
+                                                : ... note: In instance 't'
+   12 |       bins nonconst[size_var] = {1, 2};
+      |            ^~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_covergroup_explicit_size_bad.v:13:12: Explicit coverage bin array size must be a constant in the range 1 to 1000.
+                                                : ... note: In instance 't'
+   13 |       bins zero[0] = {1, 2};
+      |            ^~~~
+%Error: t/t_covergroup_explicit_size_bad.v:14:12: Explicit coverage bin array size must be a constant in the range 1 to 1000.
+                                                : ... note: In instance 't'
+   14 |       bins oversized[1001] = {1, 2};
+      |            ^~~~~~~~~
+%Error: Exiting due to

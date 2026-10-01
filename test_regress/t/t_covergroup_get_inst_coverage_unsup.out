@@ -1,0 +1,6 @@
+%Error: t/t_covergroup_get_inst_coverage_unsup.v:11:32: Unsupported: non-constant option.get_inst_coverage
+                                                      : ... note: In instance 't'
+   11 |     option.get_inst_coverage = runtime_enable;
+      |                                ^~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

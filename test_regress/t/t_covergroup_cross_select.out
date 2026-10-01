@@ -1,0 +1,17 @@
+cg[0].AWBURST_AWLEN_CROSS.fixed_wrap_short [cross]: 2
+cg[0].AWBURST_AWLEN_CROSS.ignr [ignore,cross]: 2
+cg[0].AWBURST_AWLEN_CROSS.incr_short [cross]: 1
+cg[0].AWBURST_AWLEN_CROSS.incr_x_long_len [cross]: 1
+cg[0].AWBURST_CP.fixed: 2
+cg[0].AWBURST_CP.incr: 2
+cg[0].AWBURST_CP.wrap: 2
+cg[0].AWLEN_CP.long_len: 3
+cg[0].AWLEN_CP.short_len: 3
+cg_cross_bin_iff[0].burst_cp.fixed: 3
+cg_cross_bin_iff[0].burst_cp.incr: 3
+cg_cross_bin_iff[0].guarded_cross.fixed_long [cross]: 1
+cg_cross_bin_iff[0].guarded_cross.fixed_x_short_len [cross]: 1
+cg_cross_bin_iff[0].guarded_cross.incr_short [cross]: 1
+cg_cross_bin_iff[0].guarded_cross.incr_x_long_len [cross]: 1
+cg_cross_bin_iff[0].len_cp.long_len: 3
+cg_cross_bin_iff[0].len_cp.short_len: 3

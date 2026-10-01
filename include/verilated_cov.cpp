@@ -63,6 +63,7 @@ public:  // But only local to this file
     virtual ~VerilatedCovImpItem() = default;
     virtual uint64_t count() const = 0;
     virtual void zero() const = 0;
+    virtual const void* countPointer() const = 0;
 };
 
 //=============================================================================
@@ -81,6 +82,7 @@ public:
     // cppcheck-suppress truncLongCastReturn
     uint64_t count() const override { return *m_countp; }
     void zero() const override { *m_countp = 0; }
+    const void* countPointer() const override { return m_countp; }
     // CONSTRUCTORS
     // cppcheck-suppress noExplicitConstructor
     explicit VerilatedCoverItemSpec(T* countp)
@@ -364,6 +366,20 @@ public:
         m_insertp = nullptr;
     }
 
+    void renameHier(uint32_t* countp, const std::string& hier) VL_MT_SAFE_EXCLUDES(m_mutex) {
+        const VerilatedLockGuard lock{m_mutex};
+        const auto keyIt = m_valueIndexes.find("hier");
+        if (keyIt == m_valueIndexes.end()) return;
+        const int hierKey = keyIt->second;
+        const int hierValue = valueIndex(hier);
+        for (VerilatedCovImpItem* const itemp : m_items) {
+            if (itemp->countPointer() != countp) continue;
+            for (int i = 0; i < VerilatedCovConst::MAX_KEYS; ++i) {
+                if (itemp->m_keys[i] == hierKey) itemp->m_vals[i] = hierValue;
+            }
+        }
+    }
+
     // cppcheck-suppress duplInheritedMember
     void write(const std::string& filename) VL_MT_SAFE_EXCLUDES(m_mutex) {
         Verilated::quiesce();
@@ -458,6 +474,9 @@ void VerilatedCovContext::_inserti(uint32_t* itemp) VL_MT_SAFE {
 }
 void VerilatedCovContext::_inserti(uint64_t* itemp) VL_MT_SAFE {
     impp()->inserti(new VerilatedCoverItemSpec<uint64_t>{itemp});
+}
+void VerilatedCovContext::renameHier(uint32_t* itemp, const std::string& hier) VL_MT_SAFE {
+    impp()->renameHier(itemp, hier);
 }
 void VerilatedCovContext::_insertf(const char* filename, int lineno) VL_MT_SAFE {
     impp()->insertf(filename, lineno);

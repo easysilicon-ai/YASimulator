@@ -249,3 +249,14 @@ Design Unit Coverage Summary:
   core
     line      : 50.0% (1/2)
     branch    : 50.0% (1/2)
+
+$ verilator_coverage --filter-file '*t/soc.v' --report summary collapsed.dat t/t_vlcov_data_e.dat
+Coverage Summary:
+  line      : 50.0% (1/2)
+  toggle    : 0.0% (0/0)
+  branch    : 50.0% (1/2)
+  expr      : 0.0% (0/0)
+  fsm_state : 0.0% (0/0)
+  fsm_arc   : 0.0% (0/0)
+
+$ verilator_coverage --filter-file '*t/soc.v' --write file-filtered.dat collapsed.dat t/t_vlcov_data_e.dat

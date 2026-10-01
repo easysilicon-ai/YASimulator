@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026-2026 ranxii
+     SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0 -->
+
 # YVS 功能验证记录(SVA/UVM)
 
 本文档记录使用外部开源项目 [chipsalliance/sv-tests](https://github.com/chipsalliance/sv-tests)
@@ -31,15 +34,17 @@ UVM_ERROR/FATAL 计数均为 0)。
 `testbenches` 11 个 UVM 组件用例全部以 UVM_ERROR/FATAL 为 0 通过(顺带验证了
 agent/env/scoreboard/sequencer/monitor/resource_db 等 UVM 1.2 组件)。
 
----
+______________________________________________________________________
 
 ## 已确认的问题
 
 ### 1. property `and` 组合子的操作数中不支持带范围周期延迟(`##[m:n]`)
 
 - **现象**:`%Error-UNSUPPORTED: Unsupported: ranged cycle delay in an operand of property 'and'`
+
 - **源码位置**:`src/V3AssertNfa.cpp:1438`(combiner 无法把分支内的 range 延迟
   mid-window 源折入 latch 的 match-now 信号,代码注释已说明)
+
 - **最小复现**:
 
   ```systemverilog
@@ -54,7 +59,9 @@ agent/env/scoreboard/sequencer/monitor/resource_db 等 UVM 1.2 组件)。
 
   `verilator --lint-only repro.sv` 即报错。固定延迟形式(`##1`/`##2`)的 `and`
   操作数可以正常通过。
+
 - **上游用例**:sv-tests `tests/chapter-16/16.7--sequence-and-range-uvm.sv`
+
 - **影响**:含范围延迟的 `and` 分支属常见 SVA 写法(如多路 grant 仲裁的
   "任一条件成立"检查),建议按 commit `eddcb3a1f`/`0fb2e56bf` 系列(first-match
   范围后缀支持)的思路补齐。
@@ -62,7 +69,9 @@ agent/env/scoreboard/sequencer/monitor/resource_db 等 UVM 1.2 组件)。
 ### 2. 多时钟 `throughout` 包裹含 `intersect` 的 sequence 被拒绝
 
 - **现象**:`%Error-UNSUPPORTED: Unsupported: non-linear multiclocked sequence or property (IEEE 1800-2023 16.13)`
+
 - **源码位置**:`src/V3AssertPre.cpp:11532`
+
 - **最小复现**:
 
   ```systemverilog
@@ -78,13 +87,15 @@ agent/env/scoreboard/sequencer/monitor/resource_db 等 UVM 1.2 组件)。
   触发条件:sequence 自带 leading clock、property 再加一层 clock(构成
   multiclock spec),且 `throughout` 的操作数内含 `intersect`。
   单时钟 `throughout`(操作数为普通 sequence 或 `and`)工作正常。
+
 - **上游用例**:sv-tests `tests/chapter-16/16.7--sequence-throughout-uvm.sv`
+
 - **附加观察(诊断信息不准确)**:当内外时钟相同时(如本例均为 `@(posedge clk)`),
   该结构语义上等价于单时钟属性,仍被报成 "non-linear multiclocked";
   且报错文案指向 IEEE 16.13 多时钟章节,容易误导用户。若能先做同钟归一化
   (hoistLeadingClock 已具备类似能力)再判定线性,可消除此误报。
 
----
+______________________________________________________________________
 
 ## 分析后排除的问题(非 YVS bug)
 
@@ -100,7 +111,7 @@ logparser(`tools/logparser.py`)会对输出中所有 `:assert: (expr)` 行求值
 在 `$error` 文案中写的是 `:assert: (True)`,因此能通过——两相对比可确认是
 sv-tests 该用例的书写问题。其他工具(VCS 等)在运行时正确触发断言时同样会"失败"。
 
----
+______________________________________________________________________
 
 ## 第二轮验证:真实 RTL 项目 common_cells
 
@@ -143,7 +154,7 @@ verilator --lint-only --assert --timing -Wno-fatal \
 (协议断言 + X 感知 disable iff + assume + $past/|=>)前端 elaboration 和
 运行时语义均正确。
 
----
+______________________________________________________________________
 
 ## 第三轮验证:OpenTitan prim 库(断言宏体系最复杂的开源 RTL 之一)
 
@@ -153,8 +164,7 @@ verilator --lint-only --assert --timing -Wno-fatal \
 (`ASSERT`/`ASSUME`/`COVER`/`ASSERT_INIT`/`ASSERT_FINAL`/`ASSERT_KNOWN`/
 `ASSERT_KNOWN_IF`/`ASSERT_NEVER`/`ASSERT_PULSE`/`ASSERT_STABLE`/`ASSERT_MUTEX`/
 `ASSERT_VALID_DATA`/`ASSERT_IF` 及 FPV 变体)是开源项目中最复杂的 SVA 宏系统;
-**上游 Verilator 下该宏系统展开为空**(prim_assert.sv 中 `ifdef VERILATOR →
-dummy_macros`),而 YVS 的完整 SVA 支持使其可以真正启用。通过补丁
+**上游 Verilator 下该宏系统展开为空**(prim_assert.sv 中 `ifdef VERILATOR → dummy_macros`),而 YVS 的完整 SVA 支持使其可以真正启用。通过补丁
 `yvs-sva-tb/ot_includes/prim_assert.sv`(仅去掉 `VERILATOR` 分支)启用标准宏。
 
 ### 3.1 全量编译(elaboration):155 文件全部通过
@@ -181,15 +191,14 @@ verilator --lint-only --assert --timing -Wno-fatal \
 
 ### 3.3 记录一个非 SVA 的已知限制(继承自上游 Verilator)
 
-`prim_keccak.sv` 使用 generate 块内 `localparam int Offset =
-RhoOffset[x][y] % W;`(genvar 索引 unpacked localparam 数组)报错
+`prim_keccak.sv` 使用 generate 块内 `localparam int Offset = RhoOffset[x][y] % W;`(genvar 索引 unpacked localparam 数组)报错
 "Expecting expression to be constant"。最小复现(`/tmp/yvs_repro/keccak_gen.sv`)
 在 YVS 新旧两个构建上表现一致,属于上游 Verilator 对 unpacked 参数数组常量求值的
 长期限制(参见 [verilator#1052](https://github.com/verilator/verilator/issues/1052)
 及 [verilator#6283](https://github.com/verilator/verilator/issues/6283)),
 非 fork 回归,建议从上游合入修复。
 
----
+______________________________________________________________________
 
 ## 第四轮验证:Ibex RISC-V 核长时间仿真(真实程序数亿周期 + 全核断言激活)
 
@@ -201,8 +210,9 @@ RhoOffset[x][y] % W;`(genvar 索引 unpacked localparam 数组)报错
 执行(数亿周期)中持续激活。
 
 仿真平台(`/data/xiangshan/toolchain/yvs-sva-tb/`):
+
 - `ibex_sw/`:`main.c` 双独立递推(LCG + xorshift/popcount)交叉校验,
-  迭代 1<<27 次,结束时向 MAGIC 地址写 0xC0FFEE01(自检失败写 0xDEADBEEF),
+  迭代 1\<<27 次,结束时向 MAGIC 地址写 0xC0FFEE01(自检失败写 0xDEADBEEF),
   `riscv64-linux-gnu-gcc -march=rv32im -mabi=ilp32 -O2 -nostdlib` 编译;
 - `tb_ibex_top.sv`:ibex_top(SecureIbex=0/ICache=0/MemECC=0/RV32M=Fast)+
   512KB 统一 RAM,OBI 接口固定 3 拍响应延迟(读写均回 rvalid),
@@ -252,9 +262,9 @@ RhoOffset[x][y] % W;`(genvar 索引 unpacked localparam 数组)报错
 
 ### 4.2 长时间仿真结果
 
-1<<16 短程自检已通过:程序正确执行双递推交叉校验并写出
+1\<<16 短程自检已通过:程序正确执行双递推交叉校验并写出
 0xC0FFEE01(`TB_RESULT PASS`),全程 prim_assert 并发断言 0 误触发。
-1<<27 长程(约百亿周期量级)曾后台运行至 75.5 亿周期(每 5000 万周期
+1\<<27 长程(约百亿周期量级)曾后台运行至 75.5 亿周期(每 5000 万周期
 心跳:取指 37.7 亿次、CPI≈2、PC 稳定于循环体、断言 0 误触发),因会话
 中断终止,未跑到 MAGIC 写。长程 PASS 结论以将来重跑为准。
 
@@ -268,7 +278,7 @@ RhoOffset[x][y] % W;`(genvar 索引 unpacked localparam 数组)报错
   TB 内存模型初版漏掉写响应导致核在首次 store 后挂死,属 TB 缺陷,
   修复后核全速运行。
 
----
+______________________________________________________________________
 
 ## 复测记录(2026-09-08,新构建 `built20260908-a21e21453`)
 
@@ -290,7 +300,7 @@ common_cells 全量 lint 仍 0 错误。
 复测脚本:`yvs-sva-tb/retest/retest_all.sh`(一键跑 4 个问题的复现 +
 对方 2 个新增回归测试)。
 
----
+______________________________________________________________________
 
 ## 复现方法
 
@@ -347,7 +357,7 @@ cd /data/xiangshan/toolchain/yvs-sva-tb/ibex_sw && ../obj_ibex/sim_ibex
 
 日志位置:`/data/xiangshan/toolchain/sv-tests/out/logs/Verilator/chapter-16/`。
 
----
+______________________________________________________________________
 
 ## 修复与最终验收（2026-09-09）
 
@@ -386,7 +396,7 @@ context。`V3ExecGraph` 现于 mtask 边界清除该指针；
 | `axi4_avip` | master/slave assertion 与打包后的 UVM 1.2 一起 lint 通过，333 个 module、0 error。完整 UVM filelist 继续被项目自身 8 个非法 enum coverage bin（4-bit ID 使用 `[0:16]`）阻塞，不是本次 YVS 改动引入 |
 | `axi-matrix-accelerator` | `mac_array_2x2_tb`、`matmul_2x2_kN_tb`（打印 PASS）、`matmul_2x2_k2_tb` 运行通过。其余两个 TB 被项目自身固定为 2x2 的 assertion 与 3x3 参数冲突阻塞；wrapper TB 还缺少 `cfg_m/cfg_n` 连接 |
 | `opentitan` | 当前 YVS 且断言启用时，`prim_fifo_async`、`prim_fifo_sync`、`prim_lfsr` 三个运行时测试全部通过，无数据 mismatch 或断言误触发 |
-| `ibex` | 不显式前置 `ibex_pkg.sv` 的迟加载 package lint 通过；`--cc -O3` 通过；全核以 `--binary --assert --coverage-user --timing -O3` 构建并运行 1<<16 次自检，打印 `TB_MAGIC data=0xc0ffee01` 和 `TB_RESULT PASS` |
+| `ibex` | 不显式前置 `ibex_pkg.sv` 的迟加载 package lint 通过；`--cc -O3` 通过；全核以 `--binary --assert --coverage-user --timing -O3` 构建并运行 1\<<16 次自检，打印 `TB_MAGIC data=0xc0ffee01` 和 `TB_RESULT PASS` |
 
 所有较重命令均在 systemd transient cgroup 中执行，关闭 swap，并设置明确内存硬
 上限。core 全量峰值约 5.5 GiB，UVM 全量峰值约 14.6 GiB；本轮硬上限最高为

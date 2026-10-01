@@ -1,0 +1,22 @@
+cg[0].ab.one_x_auto_0 [cross]: 0
+cg[0].ab.one_x_auto_1 [cross]: 1
+cg[0].ab.zero_x_auto_0 [cross]: 1
+cg[0].ab.zero_x_auto_1 [cross]: 1
+cg[0].b.auto_0: 1
+cg[0].b.auto_1: 2
+cg[0].bc.auto_0_x_auto_0 [cross]: 1
+cg[0].bc.auto_0_x_auto_1 [cross]: 0
+cg[0].bc.auto_1_x_auto_0 [cross]: 1
+cg[0].bc.auto_1_x_auto_1 [cross]: 1
+cg[0].c.auto_0: 2
+cg[0].c.auto_1: 1
+cg[0].cp_a.one: 1
+cg[0].cp_a.zero: 2
+cg_sample[0].p.auto_0: 1
+cg_sample[0].p.auto_1: 1
+cg_sample[0].pq.auto_0_x_auto_0 [cross]: 1
+cg_sample[0].pq.auto_0_x_auto_1 [cross]: 0
+cg_sample[0].pq.auto_1_x_auto_0 [cross]: 0
+cg_sample[0].pq.auto_1_x_auto_1 [cross]: 1
+cg_sample[0].q.auto_0: 1
+cg_sample[0].q.auto_1: 1

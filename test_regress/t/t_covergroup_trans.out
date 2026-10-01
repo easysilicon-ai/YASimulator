@@ -1,12 +1,21 @@
-cg.cp_array.arr: 3
+cg.cp_alternatives.same_twice: 1
+cg.cp_alternatives.sequence_twice: 1
+cg.cp_array.arr[0]: 1
+cg.cp_array.arr[1]: 1
+cg.cp_array.arr[2]: 1
+cg.cp_crossed.duplicated[0]: 1
+cg.cp_crossed.duplicated[1]: 1
 cg.cp_multi_item.multi: 1
-cg.cp_reptype.goto_bin: 1
-cg.cp_reptype.noncons_bin: 1
+cg.cp_sized_array.grouped[0]: 1
+cg.cp_sized_array.grouped[1]: 2
+cg.cp_tag.selected: 5
 cg.cp_trans2.trans1: 1
 cg.cp_trans2.trans2: 1
 cg.cp_trans2.trans3: 1
 cg.cp_trans3.seq_a: 1
 cg.cp_trans3.seq_b: 1
+cg.cx_transition.duplicated[0]_x_selected [cross]: 1
+cg.cx_transition.duplicated[1]_x_selected [cross]: 1
 cg_array.cp_mix.tr: 1
 cg_array.cp_mix.vals[0]: 1
 cg_array.cp_mix.vals[1]: 0

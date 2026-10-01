@@ -1,0 +1,16 @@
+cg[0].cp.highz: 1
+cg[0].cp.one: 1
+cg[0].cp.unknown: 1
+cg[0].cp.zero: 1
+cg_array[0].cp.xz[0]: 1
+cg_array[0].cp.xz[1]: 1
+cg_cross_bin_iff[0].cp_side.one: 4
+cg_cross_bin_iff[0].cp_value.zero: 4
+cg_cross_bin_iff[0].guarded_cross.zero_one [cross]: 1
+cg_transition[0].cp.ignored [ignore]: 0
+cg_transition[0].cp.invalid [illegal]: 0
+cg_transition[0].cp.x_to_z: 2
+cg_transition[0].cp.zero_to_one: 3
+cg_transition[0].cp.zigzag: 2
+cg_wild[0].cp.defined_zero: 3
+cg_wild[0].cp.unknown_high: 5

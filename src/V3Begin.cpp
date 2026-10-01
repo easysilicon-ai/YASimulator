@@ -74,6 +74,7 @@ class BeginVisitor final : public VNVisitor {
     string m_unnamedScope;  // Name of begin blocks, including unnamed blocks
     int m_ifDepth = 0;  // Current if depth
     bool m_keepBegins = false;  // True if begins should not be inlined
+    V3UniqueNames m_foreachHelperNames{"__VforeachBegin"};
 
     // METHODS
 
@@ -120,7 +121,7 @@ class BeginVisitor final : public VNVisitor {
 
     // VISITORS
     void visit(AstForeach* nodep) override {
-        VL_DO_DANGLING(V3Begin::convertToWhile(nodep), nodep);
+        VL_DO_DANGLING(V3Begin::convertToWhile(nodep, m_foreachHelperNames), nodep);
     }
     void visit(AstNodeAssign* nodep) override {
         // Keep begin under assignment (in nodep->timingControlp())
@@ -499,7 +500,8 @@ void V3Begin::debeginAll(AstNetlist* nodep) {
 
 static AstNode* createForeachLoop(AstNodeForeach* /*nodep*/, AstNode* bodysp, bool arrayMayResize,
                                   AstNodeExpr* subfromp, AstVar* varp, AstNodeExpr* leftp,
-                                  AstNodeExpr* rightp, VNType nodeType) {
+                                  AstNodeExpr* rightp, VNType nodeType,
+                                  V3UniqueNames& helperNames) {
     FileLine* const fl = varp->fileline();
     AstNodeExpr* varRefp = new AstVarRef{fl, varp, VAccess::READ};
     AstNodeExpr* condp;
@@ -524,8 +526,12 @@ static AstNode* createForeachLoop(AstNodeForeach* /*nodep*/, AstNode* bodysp, bo
     AstVar* sizeVarp = nullptr;
     AstNodeExpr* sizeGetp = nullptr;
     if (arrayMayResize) {
-        sizeVarp = new AstVar{fl, VVarType::BLOCKTEMP, varp->name() + "__Vloopsize",
-                              varp->findUInt32DType()};
+        // Multiple foreach loops may share an index name after their lexical scopes are
+        // flattened (notably in parameterized class methods).  Keep each generated helper
+        // distinct so V3Scope does not see duplicate VarScopes.
+        sizeVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, helperNames.get(varp->name() + "__Vloopsize"),
+                         varp->findUInt32DType()};
         sizeVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         sizeVarp->usedLoopIdx(true);  // Not technically an index, but used only inside loop
         varp->addNext(sizeVarp);
@@ -550,7 +556,7 @@ static AstNode* createForeachLoop(AstNodeForeach* /*nodep*/, AstNode* bodysp, bo
 }
 static AstNode* createForeachLoopRanged(AstNodeForeach* nodep, AstNode* bodysp,
                                         AstNodeExpr* subfromp, AstVar* varp,
-                                        const VNumRange& declRange) {
+                                        const VNumRange& declRange, V3UniqueNames& helperNames) {
     FileLine* const fl = varp->fileline();
     V3Number left{nodep, 32};
     V3Number right{nodep, 32};
@@ -560,9 +566,9 @@ static AstNode* createForeachLoopRanged(AstNodeForeach* nodep, AstNode* bodysp,
     right.setLongS(declRange.right());
     AstNodeExpr* const leftp = new AstConst{fl, left};
     AstNodeExpr* const rightp = new AstConst{fl, right};
-    return createForeachLoop(nodep, bodysp, false /*fixed array size*/, subfromp, varp, leftp,
-                             rightp,
-                             declRange.left() <= declRange.right() ? VNType::LteS : VNType::GteS);
+    return createForeachLoop(
+        nodep, bodysp, false /*fixed array size*/, subfromp, varp, leftp, rightp,
+        declRange.left() <= declRange.right() ? VNType::LteS : VNType::GteS, helperNames);
 }
 static AstNode* createForeachAssoc(FileLine* fl, AstVar* varp, AstNodeExpr* subfromp,
                                    AstNodeDType* fromDtp, AstNode* bodyPointp) {
@@ -635,7 +641,7 @@ static bool arrayMayResizeCheck(AstNode* nodesp, AstVar* fromVarp) {
     });
 }
 
-AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
+AstNode* V3Begin::convertToWhile(AstForeach* nodep, V3UniqueNames& helperNames) {
     // UINFOTREE(1, nodep, "", "foreach-old");
     const AstForeachHeader* const headerp = nodep->headerp();
     AstNodeExpr* const fromp = headerp->fromp();
@@ -669,17 +675,17 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
             lastp->unlinkFrBack(&handle);
             if (const AstNodeArrayDType* const adtypep = VN_CAST(fromDtp, NodeArrayDType)) {
                 loopp = createForeachLoopRanged(nodep, bodyPointp, subfromp, varp,
-                                                adtypep->declRange());
+                                                adtypep->declRange(), helperNames);
             } else if (const AstBasicDType* const adtypep = VN_CAST(fromDtp, BasicDType)) {
                 if (adtypep->isString()) {
                     AstConst* const leftp = new AstConst{fl, 0};
                     AstNodeExpr* const rightp = new AstLenN{fl, fromp->cloneTreePure(false)};
                     loopp = createForeachLoop(nodep, bodyPointp, arrayMayResize, subfromp, varp,
-                                              leftp, rightp, VNType::Lt);
+                                              leftp, rightp, VNType::Lt, helperNames);
                 } else {
                     UASSERT_OBJ(adtypep->isRanged(), varp, "foreach on basic " << adtypep);
                     loopp = createForeachLoopRanged(nodep, bodyPointp, subfromp, varp,
-                                                    adtypep->declRange());
+                                                    adtypep->declRange(), helperNames);
                 }
             } else if (VN_IS(fromDtp, DynArrayDType) || VN_IS(fromDtp, QueueDType)) {
                 AstConst* const leftp = new AstConst{fl, 0};
@@ -694,7 +700,7 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
                 rightp->dtypeSetInt();
                 rightp->protect(false);
                 loopp = createForeachLoop(nodep, bodyPointp, arrayMayResize, subfromp, varp, leftp,
-                                          rightp, VNType::Lt);
+                                          rightp, VNType::Lt, helperNames);
                 subfromp = new AstCMethodHard{fl, subfromp, VCMethod::ARRAY_AT, varRefp};
                 subfromp->dtypep(fromDtp);
             } else if (VN_IS(fromDtp, AssocArrayDType)) {

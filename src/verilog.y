@@ -3982,7 +3982,7 @@ value_range<nodeExprp>:         // ==IEEE: value_range/open_value_range
 covergroup_value_range<nodeExprp>:  // ==IEEE-2012: covergroup_value_range
                 cgexpr                                  { $$ = $1; }
         |       '[' cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: covergroup value range '[...]'"); DEL($2, $4); }
+                        { $$ = new AstInsideRange{$1, $2, $4}; }
         //                      // IEEE-2023: added all four:
         //                      // Skipped as '$' is part of our expr
         //                      // IEEE-2023: '[' '$' ':' cgexpr ']'
@@ -4675,6 +4675,12 @@ task_prototype<nodeFTaskp>:             // ==IEEE: task_prototype
                         { $$ = $3; $$->addStmtsp($5); $$->prototype(true); }
         |       yTASK dynamic_override_specifiersE taskId
                         { $$ = $3; $$->prototype(true); }
+        // VCS compatibility: Allow an explicit lifetime in class method prototypes.
+        // Keep the lifetime mandatory in these alternatives to avoid ambiguity with scoped types.
+        |       yTASK dynamic_override_specifiersE lifetime taskId '(' tf_port_listE ')'
+                        { $$ = $4; $$->addStmtsp($6); $$->prototype(true); $$->lifetime($3); }
+        |       yTASK dynamic_override_specifiersE lifetime taskId
+                        { $$ = $4; $$->prototype(true); $$->lifetime($3); }
         ;
 
 function_declaration<nodeFTaskp>:       // IEEE: function_declaration + function_body_declaration
@@ -4695,6 +4701,11 @@ function_prototype<nodeFTaskp>: // IEEE: function_prototype
                         { $$ = $3; $$->addStmtsp($5); $$->prototype(true); }
         |       yFUNCTION dynamic_override_specifiersE funcId
                         { $$ = $3; $$->prototype(true); }
+        // VCS compatibility: Allow an explicit lifetime in class method prototypes.
+        |       yFUNCTION dynamic_override_specifiersE lifetime funcId '(' tf_port_listE ')'
+                        { $$ = $4; $$->addStmtsp($6); $$->prototype(true); $$->lifetime($3); }
+        |       yFUNCTION dynamic_override_specifiersE lifetime funcId
+                        { $$ = $4; $$->prototype(true); $$->lifetime($3); }
         ;
 
 class_constructor_prototype<nodeFTaskp>:        // ==IEEE: class_constructor_prototype
@@ -7248,13 +7259,13 @@ bins_or_options<nodep>:  // ==IEEE: bins_or_options
         //                      // Can't use wildcardE as results in conflicts
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, false, false};
-                          if ($3) binp->isArray(true);
-                          $$ = binp; DEL($8); }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->iffp($8); $$ = binp; }
         |       yBINS idAny/*bin_identifier*/ '[' cgexpr ']' iffE
                         { // Check for automatic bins: bins auto[N]
                           if (*$2 == "auto") {
-                              $$ = new AstCoverBin{$<fl>2, *$2, $4};
-                              DEL($6);
+                              AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $4};
+                              binp->iffp($6); $$ = binp;
                           } else {
                               $$ = nullptr;
                               BBCOVERIGN($<fl>2, "Unsupported: 'bins' array (non-auto)");
@@ -7263,87 +7274,102 @@ bins_or_options<nodep>:  // ==IEEE: bins_or_options
                         }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, true, false};
-                          if ($3) binp->isArray(true);
-                          $$ = binp; DEL($8); }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->iffp($8); $$ = binp; }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, false, true};
-                          if ($3) binp->isArray(true);
-                          $$ = binp; DEL($8); }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->iffp($8); $$ = binp; }
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, false, false};
-                          BBCOVERIGN($<fl>8, "Unsupported: 'with' in cover bin (bin created without filter)");
-                          DEL($10, $12); $$ = binp; }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->addRangesp(new AstWith{$<fl>8,
+                              new AstLambdaArgRef{$<fl>8, "item__DOT__index", true},
+                              new AstLambdaArgRef{$<fl>8, "item", false}, $10});
+                          binp->iffp($12); $$ = binp; }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, true, false};
-                          BBCOVERIGN($<fl>8, "Unsupported: 'with' in cover bin (bin created without filter)");
-                          DEL($10, $12); $$ = binp; }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->addRangesp(new AstWith{$<fl>8,
+                              new AstLambdaArgRef{$<fl>8, "item__DOT__index", true},
+                              new AstLambdaArgRef{$<fl>8, "item", false}, $10});
+                          binp->iffp($12); $$ = binp; }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
                         { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $6, false, true};
-                          BBCOVERIGN($<fl>8, "Unsupported: 'with' in cover bin (bin created without filter)");
-                          DEL($10, $12); $$ = binp; }
+                          if ($3) { binp->isArray(true); binp->arraySizep($3); }
+                          binp->addRangesp(new AstWith{$<fl>8,
+                              new AstLambdaArgRef{$<fl>8, "item__DOT__index", true},
+                              new AstLambdaArgRef{$<fl>8, "item", false}, $10});
+                          binp->iffp($12); $$ = binp; }
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' id/*cover_point_id*/ yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($8, $10); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($3, $8, $10); }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' id/*cover_point_id*/ yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($8, $10); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($3, $8, $10); }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' id/*cover_point_id*/ yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($8, $10); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'with' in cover bin"); DEL($3, $8, $10); }
         |       yWILDCARD yBINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
-                        { $$ = new AstCoverBin{$<fl>3, *$3, $7, false, false, true};
-                          DEL($9); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, $7, false, false, true};
+                          if ($4) { binp->isArray(true); binp->arraySizep($4); }
+                          binp->iffp($9); $$ = binp; }
         |       yWILDCARD yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
-                        { $$ = new AstCoverBin{$<fl>3, *$3, $7, true, false, true};
-                          DEL($9); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, $7, true, false, true};
+                          if ($4) { binp->isArray(true); binp->arraySizep($4); }
+                          binp->iffp($9); $$ = binp; }
         |       yWILDCARD yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' iffE
-                        { $$ = new AstCoverBin{$<fl>3, *$3, $7, false, true, true};
-                          DEL($9); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, $7, false, true, true};
+                          if ($4) { binp->isArray(true); binp->arraySizep($4); }
+                          binp->iffp($9); $$ = binp; }
         |       yWILDCARD yBINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($7, $11, $13); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($4, $7, $11, $13); }
         |       yWILDCARD yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($7, $11, $13); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($4, $7, $11, $13); }
         |       yWILDCARD yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' '{' range_list '}' yWITH__PAREN '(' cgexpr ')' iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($7, $11, $13); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>9, "Unsupported: 'with' in wildcard cover bin"); DEL($4, $7, $11, $13); }
         //
         //                      // cgexpr part of trans_list
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { FileLine* isArray = $<fl>3;
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, isArray != nullptr};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, $3 != nullptr};
+                          binp->iffp($6); if ($3) binp->arraySizep($3); $$ = binp; }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { FileLine* isArray = $<fl>3;
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, isArray != nullptr};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, $3 != nullptr};
+                          binp->iffp($6); if ($3) binp->arraySizep($3); $$ = binp; }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { FileLine* isArray = $<fl>3;
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, isArray != nullptr};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, $3 != nullptr};
+                          binp->iffp($6); if ($3) binp->arraySizep($3); $$ = binp; }
         |       yWILDCARD yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, static_cast<AstCoverTransSet*>($6),
+                              VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, $4 != nullptr, true};
+                          binp->iffp($7); if ($4) binp->arraySizep($4); $$ = binp; }
         |       yWILDCARD yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, static_cast<AstCoverTransSet*>($6),
+                              VCoverBinsType{VCoverBinsType::BINS_IGNORE}, $4 != nullptr, true};
+                          binp->iffp($7); if ($4) binp->arraySizep($4); $$ = binp; }
         |       yWILDCARD yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>3, *$3, static_cast<AstCoverTransSet*>($6),
+                              VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, $4 != nullptr, true};
+                          binp->iffp($7); if ($4) binp->arraySizep($4); $$ = binp; }
         //
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT iffE
-                        { $$ = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_DEFAULT};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_DEFAULT};
+                          binp->iffp($6); $$ = binp; DEL($3); }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT iffE
-                        { $$ = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_IGNORE};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_IGNORE};
+                          binp->iffp($6); $$ = binp; DEL($3); }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT iffE
-                        { $$ = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_ILLEGAL};
-                          DEL($6); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_ILLEGAL};
+                          binp->iffp($6); $$ = binp; DEL($3); }
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($7); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($3, $7); }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($7); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($3, $7); }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
-                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($7); }
+                        { $$ = nullptr; BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($3, $7); }
         ;
 
-bins_orBraE<fl>:  // IEEE: part of bins_or_options: returns fileline (abuse for boolean flag)
+bins_orBraE<nodeExprp>:  // IEEE: part of bins_or_options; Unbounded denotes unsized []
                 /* empty */                             { $$ = nullptr; }
-        |       '[' ']'                                 { $$ = $<fl>1; /* Mark as array */ }
-        |       '[' cgexpr ']'                          { BBCOVERIGN($<fl>1, "Unsupported: 'bins' explicit array size (treated as '[]')"); DEL($2); $$ = $<fl>1; }
+        |       '[' ']'                                 { $$ = new AstUnbounded{$<fl>1}; }
+        |       '[' cgexpr ']'                          { $$ = $2; }
         ;
 
 trans_list<nodep>:  // ==IEEE: trans_list
@@ -7371,19 +7397,29 @@ trans_range_list<nodep>:  // ==IEEE: trans_range_list (returns AstCoverTransItem
                         $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONE};
                 }
         |       trans_item yP_BRASTAR cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[*]' in cover transition"); DEL($1, $3); }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::CONSEC};
+                          itemp->repMinp($3); $$ = itemp; }
         |       trans_item yP_BRASTAR cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[*]' in cover transition"); DEL($1, $3, $5); }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::CONSEC};
+                          itemp->repMinp($3); itemp->repMaxp($5); $$ = itemp; }
         |       trans_item yP_BRAMINUSGT cgexpr ']'
-                        { BBCOVERIGN($<fl>2, "Unsupported: '[->' in cover transition"); DEL($3);
-                          $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO}; }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO};
+                          itemp->repMinp($3); $$ = itemp; }
         |       trans_item yP_BRAMINUSGT cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[->' in cover transition"); DEL($1, $3, $5); }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO};
+                          itemp->repMinp($3); itemp->repMaxp($5); $$ = itemp; }
         |       trans_item yP_BRAEQ cgexpr ']'
-                        { BBCOVERIGN($<fl>2, "Unsupported: '[=]' in cover transition"); DEL($3);
-                          $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS}; }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS};
+                          itemp->repMinp($3); $$ = itemp; }
         |       trans_item yP_BRAEQ cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[=]' in cover transition"); DEL($1, $3, $5); }
+                        { AstCoverTransItem* const itemp
+                              = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS};
+                          itemp->repMinp($3); itemp->repMaxp($5); $$ = itemp; }
         ;
 
 trans_item<nodep>:  // ==IEEE: range_list (returns range list node)
@@ -7471,13 +7507,16 @@ cross_body_item<nodep>:  // ==IEEE: cross_body_item
                         { $$ = nullptr; BBCOVERIGN($1->fileline(), "Unsupported: 'function' in coverage cross body"); DEL($1); }
         //                      // IEEE: bins_selection_or_option
         |       coverage_option ';'                     { $$ = $1; }
-        //                      // IEEE: bins_selection - for now, we ignore explicit cross bins
+        //                      // IEEE: bins_selection
         |       yBINS idAny/*new-bin_identifier*/ '=' select_expression iffE ';'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: explicit coverage cross bins"); DEL($4, $5); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $4, false, false};
+                          binp->iffp($5); $$ = binp; }
         |       yIGNORE_BINS idAny/*new-bin_identifier*/ '=' select_expression iffE ';'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: explicit coverage cross bins"); DEL($4, $5); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $4, true, false};
+                          binp->iffp($5); $$ = binp; }
         |       yILLEGAL_BINS idAny/*new-bin_identifier*/ '=' select_expression iffE ';'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: explicit coverage cross bins"); DEL($4, $5); }
+                        { AstCoverBin* const binp = new AstCoverBin{$<fl>2, *$2, $4, false, true};
+                          binp->iffp($5); $$ = binp; }
         |       error ';'                               { $$ = nullptr; }  // LCOV_EXCL_LINE
         ;
 
@@ -7485,22 +7524,39 @@ select_expression<nodep>:  // ==IEEE: select_expression
                 select_expression_r
                         { $$ = $1; }
         |       select_expression yP_ANDAND select_expression
-                        { $$ = nullptr; BBCOVERIGN($2, "Unsupported: '&&' in coverage select expression"); DEL($1, $3); }
+                        { $$ = ($1 && $3) ? new AstCoverSelect{$2, AstCoverSelect::Kind::AND,
+                                                                 VN_AS($1, CoverSelect), VN_AS($3, CoverSelect)}
+                                          : nullptr;
+                          if (!$$) DEL($1, $3); }
         |       select_expression yP_OROR   select_expression
-                        { $$ = nullptr; BBCOVERIGN($2, "Unsupported: '||' in coverage select expression"); DEL($1, $3); }
+                        { $$ = ($1 && $3) ? new AstCoverSelect{$2, AstCoverSelect::Kind::OR,
+                                                                 VN_AS($1, CoverSelect), VN_AS($3, CoverSelect)}
+                                          : nullptr;
+                          if (!$$) DEL($1, $3); }
         ;
 
 // This non-terminal exists to disambiguate select_expression and make "with" bind tighter
 select_expression_r<nodep>:
         //                      // IEEE: select_condition expanded here
                 yBINSOF '(' bins_expression ')'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: 'binsof' in coverage select expression"); DEL($3); }
+                        { $$ = $3; }
         |       '!' yBINSOF '(' bins_expression ')'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: 'binsof' in coverage select expression"); DEL($4); }
+                        { $$ = $4 ? new AstCoverSelect{$1, AstCoverSelect::Kind::NOT,
+                                                        VN_AS($4, CoverSelect)}
+                                  : nullptr; }
         |       yBINSOF '(' bins_expression ')' yINTERSECT '{' covergroup_range_list '}'
-                        { $$ = nullptr; BBCOVERIGN($5, "Unsupported: 'intersect' in coverage select expression"); DEL($7); }
+                        { if ($3) VN_AS($3, CoverSelect)->addRangesp($7);
+                          else DEL($7);
+                          $$ = $3; }
         |       '!' yBINSOF '(' bins_expression ')' yINTERSECT '{' covergroup_range_list '}'    { }
-                        { $$ = nullptr; BBCOVERIGN($5, "Unsupported: 'intersect' in coverage select expression"); DEL($4, $8); }
+                        { if ($4) {
+                              AstCoverSelect* const selp = VN_AS($4, CoverSelect);
+                              selp->addRangesp($8);
+                              $$ = new AstCoverSelect{$1, AstCoverSelect::Kind::NOT, selp};
+                          } else {
+                              $$ = nullptr;
+                              DEL($8);
+                          } }
         |       yWITH__PAREN '(' cgexpr ')'
                         { $$ = nullptr; BBCOVERIGN($1, "Unsupported: 'with' in coverage select expression"); DEL($3); }
         |       '!' yWITH__PAREN '(' cgexpr ')'
@@ -7536,8 +7592,24 @@ bins_expression<nodep>:  // ==IEEE: bins_expression
         //    | cover_point_identifier [ . bin_identifier ]
         // Verilator supports hierarchical reference in a place of variable identifier.
         // This is an extension based on other simulators.
-               idDotted
-                        { $$ = nullptr; /*UNSUP*/ DEL($1); }
+                idDotted
+                        { if (AstParseRef* const refp = VN_CAST($1, ParseRef)) {
+                              $$ = new AstCoverSelect{refp->fileline(), refp->name(), ""};
+                          } else if (AstDot* const dotp = VN_CAST($1, Dot)) {
+                              AstParseRef* const lhsrefp = VN_CAST(dotp->lhsp(), ParseRef);
+                              AstParseRef* const rhsrefp = VN_CAST(dotp->rhsp(), ParseRef);
+                              if (lhsrefp && rhsrefp) {
+                                  $$ = new AstCoverSelect{dotp->fileline(), lhsrefp->name(),
+                                                           rhsrefp->name()};
+                              } else {
+                                  $$ = nullptr;
+                                  BBCOVERIGN($1, "Unsupported: hierarchical 'binsof' selection");
+                              }
+                          } else {
+                              $$ = nullptr;
+                              BBCOVERIGN($1, "Unsupported: 'binsof' selection");
+                          }
+                          DEL($1); }
         ;
 
 coverage_eventE<nodep>:  // IEEE: [ coverage_event ]

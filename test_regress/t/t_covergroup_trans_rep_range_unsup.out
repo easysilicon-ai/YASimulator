@@ -1,0 +1,18 @@
+%Error: t/t_covergroup_trans_rep_range_unsup.v:12:27: Unsupported: '[*]' repetition in cover transition bin 'consec'.
+                                                    : ... note: In instance 't'
+   12 |       bins consec = (0 => 1 [*2] => 2);
+      |                           ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_covergroup_trans_rep_range_unsup.v:13:33: Unsupported: '[*]' repetition in cover transition bin 'consec_range'.
+                                                    : ... note: In instance 't'
+   13 |       bins consec_range = (0 => 1 [*2:3] => 2);
+      |                                 ^
+%Error: t/t_covergroup_trans_rep_range_unsup.v:14:31: Unsupported: '[->]' repetition in cover transition bin 'goto_range'.
+                                                    : ... note: In instance 't'
+   14 |       bins goto_range = (0 => 1 [->2:3] => 2);
+      |                               ^
+%Error: t/t_covergroup_trans_rep_range_unsup.v:15:34: Unsupported: '[=]' repetition in cover transition bin 'noncons_range'.
+                                                    : ... note: In instance 't'
+   15 |       bins noncons_range = (0 => 1 [=2:3] => 2);
+      |                                  ^
+%Error: Exiting due to

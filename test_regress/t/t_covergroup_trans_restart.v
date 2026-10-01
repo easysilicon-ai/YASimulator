@@ -1,6 +1,4 @@
 // DESCRIPTION: Verilator: Test transition bins - restart behavior
-// Known limitation: multi-value transition bins with restart semantics generate
-// incomplete case statements; complex transitions are not fully supported.
 // This file ONLY is placed into the Public Domain, for any use, without warranty.
 // SPDX-FileCopyrightText: 2025 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
@@ -20,7 +18,15 @@ module t;
     }
   endgroup
 
+  covergroup cg_overlap;
+    cp_overlap: coverpoint state {
+      bins prefix = (0 => 0 => 1);
+      bins repeated = (4 => 4 => 4);
+    }
+  endgroup
+
   cg cg_inst = new;
+  cg_overlap cg_overlap_inst = new;
 
   initial begin
     // Sequence: 1, 2, 1, 2, 3
@@ -46,6 +52,25 @@ module t;
     state = 3;  // Complete! Bin should increment
     cg_inst.sample();
     `checkr(cg_inst.get_inst_coverage(), 100.0);
+
+    // The second and third zero start two overlapping candidates. Only the
+    // later candidate completes when the value changes to one.
+    state = 0;
+    cg_overlap_inst.sample();
+    state = 0;
+    cg_overlap_inst.sample();
+    state = 0;
+    cg_overlap_inst.sample();
+    state = 1;
+    cg_overlap_inst.sample();
+    `checkr(cg_overlap_inst.get_inst_coverage(), 50.0);
+
+    // Every length-three window of five consecutive fours is a match.
+    repeat (5) begin
+      state = 4;
+      cg_overlap_inst.sample();
+    end
+    `checkr(cg_overlap_inst.get_inst_coverage(), 100.0);
 
     $write("*-* All Finished *-*\n");
     $finish;

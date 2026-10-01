@@ -116,14 +116,14 @@ public:
     // cppcheck-suppress noExplicitConstructor
     VlCoroutineHandle(VlProcessRef process)
         : m_coro{nullptr}
-        , m_process{process} {
+        , m_process{std::move(process)} {
         if (m_process && m_process->state() != VlProcess::SUSPENDED)
             m_process->state(VlProcess::WAITING);
     }
     VlCoroutineHandle(std::coroutine_handle<> coro, VlProcessRef process, VlFileLineDebug fileline,
                       bool resumeKilled = false)
         : m_coro{coro}
-        , m_process{process}
+        , m_process{std::move(process)}
         , m_fileline{fileline}
         , m_resumeKilled{resumeKilled} {
         if (m_process && m_process->state() != VlProcess::SUSPENDED)
@@ -377,7 +377,8 @@ class VlDynamicTriggerScheduler final {
                             // with destructive post updates, e.g. named events)
 
     // METHODS
-    auto awaitable(VlProcessRef process, VlCoroutineVec& queue, const char* filename, int lineno) {
+    auto awaitable(const VlProcessRef& process, VlCoroutineVec& queue, const char* filename,
+                   int lineno) {
         struct Awaitable final {
             VlProcessRef process;  // Data of the suspended process, null if not needed
             VlCoroutineVec& suspended;  // Coros waiting on trigger
@@ -385,7 +386,7 @@ class VlDynamicTriggerScheduler final {
 
             bool await_ready() const { return false; }  // Always suspend
             void await_suspend(std::coroutine_handle<> coro) {
-                suspended.emplace_back(coro, process, fileline);
+                suspended.emplace_back(coro, std::move(process), fileline);
             }
             void await_resume() const {}
         };
@@ -405,31 +406,31 @@ public:
     void dump() const;
 #endif
     // Used by coroutines for co_awaiting trigger evaluation
-    auto evaluation(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto evaluation(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         return awaitable(process, m_suspended, filename, lineno);
     }
     // Used by dynamically-owned sampled expressions. Unlike trigger evaluation, this queue is
     // resumed at most once per simulation time slot, before evaluating any dynamic trigger.
-    auto sampling(VlProcessRef process, const char* eventDescription, const char* filename,
+    auto sampling(const VlProcessRef& process, const char* eventDescription, const char* filename,
                   int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Process waiting to sample %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         return awaitable(process, m_sampling, filename, lineno);
     }
     // Used by coroutines for co_awaiting the trigger post update step
-    auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto postUpdate(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("         Process waiting for %s at %s:%d awaiting the post update step\n",
                         eventDescription, filename, lineno););
         return awaitable(process, m_post, filename, lineno);
     }
     // Used by coroutines for co_awaiting the resumption step (in 'act' eval)
-    auto resumption(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto resumption(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Process waiting for %s at %s:%d awaiting resumption\n",
                                 eventDescription, filename, lineno););
         return awaitable(process, m_triggered, filename, lineno);

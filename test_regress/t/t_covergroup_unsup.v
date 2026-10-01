@@ -110,7 +110,6 @@ module t (
     { ignore_bins iga = {a}; }
 
     { bins ba[] = {a}; }
-    { bins ba[2] = {a}; }
     { ignore_bins iga[] = {a}; }
     { illegal_bins ila[] = {a}; }
 
@@ -123,7 +122,6 @@ module t (
     { bins defs = default sequence; }
 
     { bins bts = ( 1, 2 ); }
-    { wildcard bins wbts = ( 1, 2 ); }
     { bins bts2 = ( 2, 3 ), ( [5:6] ), ( [5 +/- 2] ), ( [ 5 +%- 20.0] ) ; }
 
     { bins bts2 = ( 1,5 => 6,7 ) ; }
@@ -148,9 +146,6 @@ module t (
     // wildcard ignore/illegal bins with 'with' filter
     { wildcard ignore_bins wib_with = {1,2} with ( b ); }
     { wildcard illegal_bins wlib_with = {1,2} with ( b ); }
-    // wildcard ignore/illegal bins with transition list
-    { wildcard ignore_bins wib_trans = ( 1 => 2 ); }
-    { wildcard illegal_bins wlib_trans = ( 1 => 2 ); }
     // ignore/illegal bins = default sequence
     { ignore_bins ib_def_seq = default sequence; }
     { illegal_bins lib_def_seq = default sequence; }

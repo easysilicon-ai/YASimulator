@@ -131,6 +131,17 @@ verilator_coverage Arguments
 
    This option should be used together with :option:`--annotate`.
 
+.. option:: --filter-file <pattern>
+
+   Keeps only coverage records whose recorded source filename matches the
+   wildcard pattern. The pattern may contain ``*`` or ``?`` and is matched
+   against the filename stored in the coverage data, which may be relative to
+   the model's build directory. This filters reports, annotations, and output
+   written with :option:`--write` without changing the original data files.
+   For example, ``--filter-file '*hw/ip/uart/rtl/*'`` selects OpenTitan UART
+   RTL records while retaining the complete input database. The default is
+   ``*`` (all source files).
+
 .. option:: --filter-type <regex>
 
    Keeps records of coverage types that matches with <regex>
@@ -148,9 +159,9 @@ verilator_coverage Arguments
 
 .. option:: --include-reset-arcs
 
-   Includes FSM reset arcs in the printed summaries and annotated output.
-   By default, reset arcs are tracked but summarized separately from the
-   non-reset FSM arcs.
+   Includes FSM reset arcs in the printed summary totals and annotated
+   output. By default, reset arcs remain in the collected data and are
+   marked in annotations, but are excluded from summary percentages.
 
 .. option:: --levels <depth>
 

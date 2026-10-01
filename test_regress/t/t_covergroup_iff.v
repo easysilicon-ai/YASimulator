@@ -64,6 +64,50 @@ module t;
     }
   endgroup
 
+  // Bin-level iff must not suppress other bins in the same coverpoint.
+  covergroup cg_bin_iff;
+    cp: coverpoint value {
+      bins gated_one = {1} iff (enable);
+      bins ungated_two = {2};
+      bins gated_arr[] = {3, 4} iff (enable);
+      bins gated_def = default iff (enable);
+    }
+  endgroup
+
+  covergroup cg_bin_trans2_iff;
+    cp: coverpoint value { bins gated = (1 => 2) iff (enable); }
+  endgroup
+
+  covergroup cg_bin_trans3_iff;
+    cp: coverpoint value { bins gated = (1 => 2 => 3) iff (enable); }
+  endgroup
+
+  bit [1:0] bin_auto_value;
+  covergroup cg_bin_auto_iff;
+    cp: coverpoint bin_auto_value { bins auto[2] iff (enable); }
+  endgroup
+
+  covergroup cg_bin_ignore_iff;
+    cp: coverpoint value {
+      bins valid = {1};
+      ignore_bins gated_ignore = {2} iff (enable);
+    }
+  endgroup
+
+  covergroup cg_bin_illegal_iff;
+    cp: coverpoint value {
+      bins valid = {1};
+      illegal_bins gated_illegal = {2} iff (enable);
+    }
+  endgroup
+
+  bit [3:0] bin_wild_value;
+  covergroup cg_bin_wild_iff;
+    cp: coverpoint bin_wild_value {
+      wildcard bins gated = {4'b1??1} iff (enable);
+    }
+  endgroup
+
   // iff on default bin
   covergroup cg_default_iff;
     cp: coverpoint value iff (enable) {
@@ -87,6 +131,11 @@ module t;
   // iff on 3-step transition
   covergroup cg_trans3_iff;
     cp: coverpoint value iff (enable) {bins t3 = (1 => 2 => 3);}
+  endgroup
+
+  // A transition needs two actual samples, not an initialized previous value.
+  covergroup cg_trans_init;
+    cp: coverpoint value {bins t = (0 => 2);}
   endgroup
 
   // --- compound iff expressions ---
@@ -145,10 +194,18 @@ module t;
   endgroup
 
   cg_iff cg1 = new;
+  cg_bin_iff cbi = new;
+  cg_bin_trans2_iff cbt2 = new;
+  cg_bin_trans3_iff cbt3 = new;
+  cg_bin_auto_iff cba = new;
+  cg_bin_ignore_iff cbig = new;
+  cg_bin_illegal_iff cbil = new;
+  cg_bin_wild_iff cbw = new;
   cg_default_iff cg2 = new;
   cg_array_iff cg3 = new;
   cg_trans2_iff cg4 = new;
   cg_trans3_iff cg5 = new;
+  cg_trans_init cti = new;
   cg_and ca = new;
   cg_or co = new;
   cg_part cpp = new;
@@ -160,6 +217,90 @@ module t;
   CrossIffEmbedded cxe = new;
 
   initial begin
+    enable = 0;
+    value = 1;
+    cbi.sample();
+    `checkr(cbi.get_inst_coverage(), 0.0);
+    value = 2;
+    cbi.sample();
+    `checkr(cbi.get_inst_coverage(), 25.0);
+    value = 3;
+    cbi.sample();
+    `checkr(cbi.get_inst_coverage(), 25.0);
+    value = 99;
+    cbi.sample();
+    enable = 1;
+    value = 1;
+    cbi.sample();
+    `checkr(cbi.get_inst_coverage(), 50.0);
+    value = 3;
+    cbi.sample();
+    `checkr(cbi.get_inst_coverage(), 75.0);
+    value = 99;
+    cbi.sample();
+
+    enable = 0;
+    value = 1;
+    cbt2.sample();
+    value = 2;
+    cbt2.sample();
+    `checkr(cbt2.get_inst_coverage(), 0.0);
+    enable = 1;
+    value = 1;
+    cbt2.sample();
+    value = 2;
+    cbt2.sample();
+    `checkr(cbt2.get_inst_coverage(), 100.0);
+
+    value = 2;
+    cti.sample();
+    `checkr(cti.get_inst_coverage(), 0.0);
+    value = 0;
+    cti.sample();
+    value = 2;
+    cti.sample();
+    `checkr(cti.get_inst_coverage(), 100.0);
+
+    value = 1;
+    cbt3.sample();
+    value = 2;
+    cbt3.sample();
+    enable = 0;
+    value = 3;
+    cbt3.sample();
+    `checkr(cbt3.get_inst_coverage(), 0.0);
+    enable = 1;
+    value = 1;
+    cbt3.sample();
+    value = 2;
+    cbt3.sample();
+    value = 3;
+    cbt3.sample();
+    `checkr(cbt3.get_inst_coverage(), 100.0);
+
+    enable = 0;
+    bin_auto_value = 0;
+    cba.sample();
+    `checkr(cba.get_inst_coverage(), 0.0);
+    enable = 1;
+    cba.sample();
+    `checkr(cba.get_inst_coverage(), 50.0);
+
+    enable = 0;
+    value = 2;
+    cbig.sample();
+    cbil.sample();
+    enable = 1;
+    cbig.sample();
+
+    enable = 0;
+    bin_wild_value = 4'b1001;
+    cbw.sample();
+    `checkr(cbw.get_inst_coverage(), 0.0);
+    enable = 1;
+    cbw.sample();
+    `checkr(cbw.get_inst_coverage(), 100.0);
+
     cxc.sample(1, 1, 0, 1);
     cxc.sample(1, 1, 1, 0);
     cxc.sample(1, 1, 1, 1);
@@ -216,6 +357,10 @@ module t;
     value = 1;
     cg4.sample();
     `checkr(cg4.get_inst_coverage(), 0.0);
+    enable = 0;
+    value = 99;
+    cg4.sample();  // This sampling event is ignored, not a transition step.
+    enable = 1;
     value = 2;
     cg4.sample();  // (1=>2) hit with enable=1
     `checkr(cg4.get_inst_coverage(), 100.0);
@@ -233,10 +378,13 @@ module t;
     value = 2;
     cg5.sample();  // mid-sequence, enable=1
     enable = 0;
-    value = 3;
-    cg5.sample();  // iff is disabled at step 3 - incomplete sequence is discarded
+    value = 99;
+    cg5.sample();  // Ignored without resetting the partial transition.
     `checkr(cg5.get_inst_coverage(), 0.0);
     enable = 1;
+    value = 3;
+    cg5.sample();
+    `checkr(cg5.get_inst_coverage(), 100.0);
     value = 1;
     cg5.sample();
     value = 2;

@@ -255,7 +255,7 @@ private:
     }
 
     static void clearDiscardedSequenceReferences(AstNode* const rootp,
-                                                  std::set<AstNodeFTask*>& visiting) {
+                                                 std::set<AstNodeFTask*>& visiting) {
         rootp->foreach([&](AstFuncRef* const refp) {
             AstNodeFTask* const taskp = refp->taskp();
             if (!VN_IS(taskp, Property) && !VN_IS(taskp, Sequence)) return;
@@ -274,9 +274,7 @@ private:
     static bool canLowerNestedDisabledProperty(const AstProperty* const propp) {
         if (!propp || propp->recursive()) return false;
         AstPropSpec* const specp = getPropertyExprp(propp);
-        if (!specp || !specp->disablep() || specp->sensesp()) {
-            return false;
-        }
+        if (!specp || !specp->disablep() || specp->sensesp()) { return false; }
         // Property-local variables and local input formals are instantiated in the nested
         // activation frame by cloneNestedPropertySpec. Each overlapping outer attempt therefore
         // receives independent storage rather than sharing a module temporary.
@@ -293,10 +291,8 @@ private:
         return isNestedPropertyImplicationTree(VN_AS(specp->propp(), NodeExpr));
     }
 
-    static const AstProperty*
-    nestedDisabledPropertyConsequent(const AstPropSpec* const specp) {
-        const AstImplication* const implp
-            = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+    static const AstProperty* nestedDisabledPropertyConsequent(const AstPropSpec* const specp) {
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
         if (!implp || implp->isFollowedBy() || !isFixedLinearSequence(implp->lhsp())) {
             return nullptr;
         }
@@ -1112,8 +1108,7 @@ private:
             operandp = implp->rhsp();
         }
         const AstSThroughout* const throughoutp = VN_CAST(operandp, SThroughout);
-        const AstSAnd* const andp
-            = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
+        const AstSAnd* const andp = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
         return isFiniteAndSequence(andp) ? andp : nullptr;
     }
 
@@ -1669,21 +1664,20 @@ private:
         const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
         const AstExprStmt* const prefixStmtp
             = sexprp ? VN_CAST(sexprp->preExprp(), ExprStmt) : nullptr;
-        const AstNodeExpr* const prefixp = prefixStmtp ? prefixStmtp->resultp()
-                                                      : (sexprp ? sexprp->preExprp() : nullptr);
+        const AstNodeExpr* const prefixp
+            = prefixStmtp ? prefixStmtp->resultp() : (sexprp ? sexprp->preExprp() : nullptr);
         const AstExprStmt* const endpointStmtp
             = sexprp ? VN_CAST(sexprp->exprp(), ExprStmt) : nullptr;
         const AstNodeExpr* const endpointp
             = endpointStmtp ? endpointStmtp->resultp() : (sexprp ? sexprp->exprp() : nullptr);
-        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
-            || delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
-            || !VN_IS(delayp->rhsp(), Const) || (prefixp && prefixp->isMultiCycleSva())
-            || !endpointp || endpointp->isMultiCycleSva()
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay() || delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const) || !VN_IS(delayp->rhsp(), Const)
+            || (prefixp && prefixp->isMultiCycleSva()) || !endpointp
+            || endpointp->isMultiCycleSva()
             || sexprp->exists([](const AstSClocked*) { return true; })) {
             return false;
         }
-        return VN_AS(delayp->rhsp(), Const)->toUQuad()
-               >= VN_AS(delayp->lhsp(), Const)->toUQuad();
+        return VN_AS(delayp->rhsp(), Const)->toUQuad() >= VN_AS(delayp->lhsp(), Const)->toUQuad();
     }
 
     static bool isProcessFirstMatchAntecedentSpec(const AstPropSpec* specp) {
@@ -1702,8 +1696,7 @@ private:
         if (isProcessFirstMatchSpec(specp)) {
             firstMatchp = VN_AS(specp->propp(), ExprStmt)->resultp();
         } else if (isProcessFirstMatchConsequentSpec(specp)) {
-            firstMatchp
-                = VN_AS(VN_AS(specp->propp(), Implication)->rhsp(), ExprStmt)->resultp();
+            firstMatchp = VN_AS(VN_AS(specp->propp(), Implication)->rhsp(), ExprStmt)->resultp();
         } else if (isProcessFirstMatchAntecedentSpec(specp)) {
             const AstNodeExpr* const antecedentp = VN_AS(specp->propp(), Implication)->lhsp();
             const AstExprStmt* const holderp = VN_CAST(antecedentp, ExprStmt);
@@ -2324,13 +2317,12 @@ private:
         if (antecedentp) {
             AstBegin* const triggeredp = new AstBegin{flp, "", nullptr, true};
             if (!overlapped) {
-                triggeredp->addStmtsp(
-                    new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
+                triggeredp->addStmtsp(new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
             }
             triggeredp->addStmtsp(repetitionBodyp);
-            bodyp->addStmtsp(lowerFixedLinearSequence(
-                antecedentp, triggeredp,
-                m_underCover ? LinearRejectKind::NONE : LinearRejectKind::VACUOUS));
+            bodyp->addStmtsp(lowerFixedLinearSequence(antecedentp, triggeredp,
+                                                      m_underCover ? LinearRejectKind::NONE
+                                                                   : LinearRejectKind::VACUOUS));
         } else {
             bodyp->addStmtsp(repetitionBodyp);
         }
@@ -2435,8 +2427,7 @@ private:
 
     // A finite sequence can require process materialization even when it produces only one
     // endpoint path. Exact repetition and fixed match-item sequences are the common cases.
-    static bool isFiniteMaterializedSequenceOutcomeOperand(
-        const AstNodeExpr* const sequencep) {
+    static bool isFiniteMaterializedSequenceOutcomeOperand(const AstNodeExpr* const sequencep) {
         if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)
             || isFixedPropertySequenceOperand(sequencep)) {
             return false;
@@ -2470,8 +2461,7 @@ private:
         const AstNodeExpr* disjunctionp = sequencep;
         if (const AstImplication* const implp = VN_CAST(sequencep, Implication)) {
             const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
-            const AstNodeExpr* const antecedentp
-                = holderp ? holderp->resultp() : implp->lhsp();
+            const AstNodeExpr* const antecedentp = holderp ? holderp->resultp() : implp->lhsp();
             if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
                 || antecedentp->exists([](const AstExprStmt*) { return true; })
                 || antecedentp->exists([](const AstSClocked*) { return true; })) {
@@ -2481,8 +2471,8 @@ private:
         }
         if (!VN_IS(disjunctionp, SOr)) return false;
         size_t count = 0;
-        return finiteSequenceDisjunctionExpansionCount(
-                   disjunctionp, std::numeric_limits<size_t>::max(), count)
+        return finiteSequenceDisjunctionExpansionCount(disjunctionp,
+                                                       std::numeric_limits<size_t>::max(), count)
                && count >= 2;
     }
 
@@ -2724,22 +2714,21 @@ private:
             AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
             std::unordered_map<const AstVar*, AstVar*> localMap;
             for (AstVar* const localp : attemptLocals) {
-                AstVar* const newVarp
-                    = new AstVar{localp->fileline(), VVarType::BLOCKTEMP,
-                                 m_propVarNames.get(localp), localp->dtypep()};
+                AstVar* const newVarp = new AstVar{localp->fileline(), VVarType::BLOCKTEMP,
+                                                   m_propVarNames.get(localp), localp->dtypep()};
                 copyOriginalName(newVarp, localp);
                 newVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
                 localMap.emplace(localp, newVarp);
                 bodyp->addDeclsp(newVarp);
             }
             for (AstVar* const localp : attemptLocals) {
-                bodyp->addStmtsp(new AstAssign{
-                    flp, new AstVarRef{flp, localMap.at(localp), VAccess::WRITE},
-                    new AstVarRef{flp, localp, VAccess::READ}});
+                bodyp->addStmtsp(
+                    new AstAssign{flp, new AstVarRef{flp, localMap.at(localp), VAccess::WRITE},
+                                  new AstVarRef{flp, localp, VAccess::READ}});
             }
             rebindAttemptLocals(paths.front(), localMap);
-            bodyp->addStmtsp(lowerFixedLinearSequence(
-                paths.front(), new AstPExprClause{flp}, LinearRejectKind::FAIL));
+            bodyp->addStmtsp(lowerFixedLinearSequence(paths.front(), new AstPExprClause{flp},
+                                                      LinearRejectKind::FAIL));
             return bodyp;
         }
         AstNodeExpr* disjunctionp = paths.front();
@@ -2749,9 +2738,9 @@ private:
         return lowerLinearPropertyDisjunction(disjunctionp, attemptLocals);
     }
 
-    AstNode* lowerMaterializedSequenceDisjunction(
-        AstNodeExpr* sequencep, const std::vector<AstVar*>& attemptLocals,
-        AstSenItem* currentClockp) {
+    AstNode* lowerMaterializedSequenceDisjunction(AstNodeExpr* sequencep,
+                                                  const std::vector<AstVar*>& attemptLocals,
+                                                  AstSenItem* currentClockp) {
         AstImplication* const implicationp = VN_CAST(sequencep, Implication);
         AstNodeExpr* const branchesp
             = implicationp ? implicationp->rhsp()->unlinkFrBack() : sequencep;
@@ -2955,14 +2944,12 @@ private:
             return isMultiEndpointLinearAntecedent(implp->lhsp());
         });
         AstVar* const outstandingp
-            = needsDetachedBarrier
-                  ? new AstVar{flp, VVarType::BLOCKTEMP, "__VnestedOutstanding",
-                               m_modp->findUInt64DType()}
-                  : nullptr;
+            = needsDetachedBarrier ? new AstVar{flp, VVarType::BLOCKTEMP, "__VnestedOutstanding",
+                                                m_modp->findUInt64DType()}
+                                   : nullptr;
         if (outstandingp) outstandingp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        AstNode* const loweredBodyp
-            = lowerLinearImplicationTree(bodyExprp, onMatchp, semanticClockp, &attemptLocals,
-                                         outstandingp);
+        AstNode* const loweredBodyp = lowerLinearImplicationTree(
+            bodyExprp, onMatchp, semanticClockp, &attemptLocals, outstandingp);
 
         // The disable condition belongs to this nested property activation, not to the whole
         // outer property.  Suppress an endpoint that coincides with disable becoming true, and
@@ -2970,8 +2957,7 @@ private:
         // watcher publishes no outcome, which cancels the enclosing implication attempt without
         // turning it into success, failure, or vacuity.
         std::vector<AstPExprClause*> clauses;
-        loweredBodyp->foreach(
-            [&](AstPExprClause* const clausep) { clauses.push_back(clausep); });
+        loweredBodyp->foreach([&](AstPExprClause* const clausep) { clauses.push_back(clausep); });
         for (AstPExprClause* const clausep : clauses) {
             VNRelinker relinker;
             clausep->unlinkFrBack(&relinker);
@@ -2986,11 +2972,11 @@ private:
             // continue. Wait once at the activation root rather than inside each producer:
             // nested ranged implications share this counter, and an inner producer must not
             // wait for the outer consequence process that is currently executing it.
-            bodyBranchp->addStmtsp(new AstWait{
-                flp,
-                new AstEq{flp, new AstVarRef{flp, outstandingp, VAccess::READ},
-                          new AstConst{flp, 0U}},
-                nullptr});
+            bodyBranchp->addStmtsp(
+                new AstWait{flp,
+                            new AstEq{flp, new AstVarRef{flp, outstandingp, VAccess::READ},
+                                      new AstConst{flp, 0U}},
+                            nullptr});
         }
         AstBegin* const disableBranchp = new AstBegin{flp, "", nullptr, true};
         disableBranchp->addStmtsp(
@@ -3001,9 +2987,8 @@ private:
         racep->immediateStart(true);
         if (outstandingp) {
             racep->addDeclsp(outstandingp);
-            racep->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, outstandingp, VAccess::WRITE},
-                              new AstConst{flp, 0U}});
+            racep->addStmtsp(new AstAssign{flp, new AstVarRef{flp, outstandingp, VAccess::WRITE},
+                                           new AstConst{flp, 0U}});
         }
         racep->addForksp(bodyBranchp);
         racep->addForksp(disableBranchp);
@@ -3542,8 +3527,7 @@ private:
                 newQueuePopFront(flp, queues.localsp[index], suffixLocals[index]));
         }
         AstBegin* const futurep = new AstBegin{flp, "", nullptr, true};
-        addTemporalStateToken(futurep, flp, queues,
-                              new AstVarRef{flp, duep, VAccess::READ},
+        addTemporalStateToken(futurep, flp, queues, new AstVarRef{flp, duep, VAccess::READ},
                               new AstVarRef{flp, statep, VAccess::READ}, suffixLocals);
         AstIf* const dueCheckp = new AstIf{flp,
                                            new AstLte{flp, new AstVarRef{flp, duep, VAccess::READ},
@@ -4262,8 +4246,8 @@ private:
                 if (AstExprStmt* const endpointStmtp = VN_CAST(endpointp, ExprStmt)) {
                     endpointp = endpointStmtp->resultp()->unlinkFrBack();
                     endpointItemsp = endpointStmtp->stmtsp()
-                                        ? endpointStmtp->stmtsp()->unlinkFrBackWithNext()
-                                        : nullptr;
+                                         ? endpointStmtp->stmtsp()->unlinkFrBackWithNext()
+                                         : nullptr;
                     VL_DO_DANGLING(pushDeletep(endpointStmtp), endpointStmtp);
                 }
 
@@ -4519,9 +4503,9 @@ private:
         // A fixed or simply ranged sequence has one selected earliest endpoint under
         // first_match.  Nested match items and nonlinear endpoint graphs require the more
         // general endpoint producer and are intentionally left to its capability checks.
-        return !firstp->lhsp()->exists([](const AstExprStmt*) { return true; })
-               && (isFixedLinearSequence(firstp->lhsp())
-                   || isRangedLinearSequence(firstp->lhsp()));
+        return !firstp->lhsp()->exists([](const AstExprStmt*) {
+            return true;
+        }) && (isFixedLinearSequence(firstp->lhsp()) || isRangedLinearSequence(firstp->lhsp()));
     }
 
     static bool isSingleOutcomePropertyOperand(const AstNodeExpr* nodep) {
@@ -4723,8 +4707,7 @@ private:
             return nestedDisabledPropertyHasSingleOutcome(propp);
         });
         if ((parts.kind == PropertyBinaryKind::AND || parts.kind == PropertyBinaryKind::OR)
-            && !nodep->exists([](const AstImplication*) { return true; })
-            && !hasNestedProperty) {
+            && !nodep->exists([](const AstImplication*) { return true; }) && !hasNestedProperty) {
             // A plain sequence `and`/`or` has endpoint semantics and is owned by the sequence
             // lowering paths.  An implication below the operator makes this unambiguously a
             // property-outcome composition, for which each operand publishes one Boolean result.
@@ -4787,9 +4770,8 @@ private:
 
         AstVar* const resolvedp = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryResolved",
                                              m_modp->findBitDType()};
-        AstVar* const cancelledp = new AstVar{flp, VVarType::BLOCKTEMP,
-                                              "__VpropertyBinaryCancelled",
-                                              m_modp->findBitDType()};
+        AstVar* const cancelledp = new AstVar{
+            flp, VVarType::BLOCKTEMP, "__VpropertyBinaryCancelled", m_modp->findBitDType()};
         AstVar* const leftDonep = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryLeftDone",
                                              m_modp->findBitDType()};
         AstVar* const leftPassp = new AstVar{flp, VVarType::BLOCKTEMP, "__VpropertyBinaryLeftPass",
@@ -4808,12 +4790,10 @@ private:
 
         const auto newCancelp = [&]() -> AstNode* {
             AstBegin* const beginp = new AstBegin{flp, "", nullptr, true};
-            beginp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, cancelledp, VAccess::WRITE},
-                              new AstConst{flp, AstConst::BitTrue{}}});
-            beginp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, resolvedp, VAccess::WRITE},
-                              new AstConst{flp, AstConst::BitTrue{}}});
+            beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, cancelledp, VAccess::WRITE},
+                                            new AstConst{flp, AstConst::BitTrue{}}});
+            beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, resolvedp, VAccess::WRITE},
+                                            new AstConst{flp, AstConst::BitTrue{}}});
             return beginp;
         };
 
@@ -4909,11 +4889,10 @@ private:
                     const AstProperty* const propp = VN_CAST(refp->taskp(), Property);
                     UASSERT_OBJ(nestedDisabledPropertyHasSingleOutcome(propp), refp,
                                 "Unsupported property operand reached binary lowering");
-                    loweredp = lowerNestedDisabledProperty(
-                        refp, new AstPExprClause{flp}, semanticClockp, newCancelp());
+                    loweredp = lowerNestedDisabledProperty(refp, new AstPExprClause{flp},
+                                                           semanticClockp, newCancelp());
                 } else if (propertyBinaryParts(operandp, nested)) {
-                    loweredp
-                        = lowerFixedPropertyBinary(operandp, semanticClockp, newCancelp());
+                    loweredp = lowerFixedPropertyBinary(operandp, semanticClockp, newCancelp());
                 } else if (AstExprStmt* const itemp = VN_CAST(operandp, ExprStmt)) {
                     UASSERT_OBJ(isSingleOutcomeFirstMatchOperand(itemp), itemp,
                                 "Unsupported first_match reached property outcome lowering");
@@ -4963,8 +4942,8 @@ private:
                 = implicationp ? implicationp->rhsp() : operandTemplatep;
             size_t pathCount = 0;
             if (!finiteSequenceDisjunctionExpansionCount(
-                    disjunctionp,
-                    static_cast<size_t>(v3Global.opt.assertUnrollLimit()), pathCount)) {
+                    disjunctionp, static_cast<size_t>(v3Global.opt.assertUnrollLimit()),
+                    pathCount)) {
                 operandTemplatep->v3warn(
                     E_UNSUPPORTED,
                     "Unsupported: bounded always sequence 'or' endpoint expansion exceeds "
@@ -4975,8 +4954,7 @@ private:
         }
         if (const AstSAnd* const andp = finiteBoundedAlwaysAndOperand(operandTemplatep)) {
             const int limit = v3Global.opt.assertUnrollLimit();
-            if (limit >= 0
-                && finiteAndExpansionCount(andp) > static_cast<uint64_t>(limit)) {
+            if (limit >= 0 && finiteAndExpansionCount(andp) > static_cast<uint64_t>(limit)) {
                 andp->v3warn(
                     E_UNSUPPORTED,
                     "Unsupported: bounded always sequence 'and' endpoint expansion exceeds "
@@ -4998,16 +4976,14 @@ private:
                 return new AstPExprClause{flp, false};
             }
         }
-        if (const AstSWithin* const withinp
-            = finiteBoundedAlwaysWithinOperand(operandTemplatep)) {
+        if (const AstSWithin* const withinp = finiteBoundedAlwaysWithinOperand(operandTemplatep)) {
             const int limit = v3Global.opt.assertUnrollLimit();
             if (limit >= 0
                 && finiteWithinExpansionCount(withinp, static_cast<uint64_t>(limit))
                        > static_cast<uint64_t>(limit)) {
-                withinp->v3warn(
-                    E_UNSUPPORTED,
-                    "Unsupported: bounded always within endpoint expansion exceeds "
-                    "--assert-unroll-limit");
+                withinp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: bounded always within endpoint expansion exceeds "
+                                "--assert-unroll-limit");
                 VL_DO_DANGLING(pushDeletep(operandTemplatep), operandTemplatep);
                 return new AstPExprClause{flp, false};
             }
@@ -5056,11 +5032,11 @@ private:
                     loweredp
                         = lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp);
                 } else if (isFiniteSequenceDisjunctionOutcomeOperand(operandp)) {
-                    loweredp = lowerMaterializedSequenceDisjunction(
-                        operandp, attemptLocals, semanticClockp);
+                    loweredp = lowerMaterializedSequenceDisjunction(operandp, attemptLocals,
+                                                                    semanticClockp);
                 } else if (finiteBoundedAlwaysAndOperand(operandp)) {
-                    loweredp = lowerFiniteAndProperty(operandp, /*allEndpoints=*/false,
-                                                      attemptLocals);
+                    loweredp
+                        = lowerFiniteAndProperty(operandp, /*allEndpoints=*/false, attemptLocals);
                 } else if (finiteBoundedAlwaysIntersectOperand(operandp)) {
                     loweredp = lowerFiniteIntersectProperty(operandp, /*allEndpoints=*/false,
                                                             attemptLocals);
@@ -5068,8 +5044,8 @@ private:
                     loweredp = lowerFiniteWithinProperty(operandp, /*allEndpoints=*/false,
                                                          attemptLocals);
                 } else if (isLinearPropertyDisjunction(operandp)) {
-                    loweredp = lowerLinearPropertyDisjunction(
-                        operandp, attemptLocals, nullptr, semanticClockp);
+                    loweredp = lowerLinearPropertyDisjunction(operandp, attemptLocals, nullptr,
+                                                              semanticClockp);
                 } else if (isFiniteMaterializedSequenceOutcomeOperand(operandp)) {
                     loweredp = lowerMaterializedSequenceProperty(operandp, attemptLocals);
                 } else if (VN_IS(operandp, Implication)) {
@@ -5188,10 +5164,9 @@ private:
         FileLine* const flp = implp->fileline();
         AstNodeExpr* const antecedentp = implp->lhsp()->unlinkFrBack();
         AstPropAlways* const alwaysp = VN_AS(implp->rhsp()->unlinkFrBack(), PropAlways);
-        AstNode* continuationp
-            = isImmediatePropertyOutcomeOperand(alwaysp->propp())
-                  ? lowerBooleanBoundedAlways(alwaysp, semanticClockp)
-                  : lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals);
+        AstNode* continuationp = isImmediatePropertyOutcomeOperand(alwaysp->propp())
+                                     ? lowerBooleanBoundedAlways(alwaysp, semanticClockp)
+                                     : lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals);
         if (!implp->isOverlapped()) {
             UASSERT_OBJ(semanticClockp, implp, "Bounded always implication has no semantic clock");
             continuationp = makeMulticlockWait(flp, semanticClockp,
@@ -5492,9 +5467,9 @@ private:
                     self(self, operandp, nodeIdp, left, false);
                 } else {
                     bool ignoredEosPass = false;
-                    leaves.push_back(
-                        Leaf{lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp),
-                             nodeIdp, left});
+                    leaves.push_back(Leaf{
+                        lowerLivenessPropertyOperand(operandp, ignoredEosPass, semanticClockp),
+                        nodeIdp, left});
                 }
             };
             addOperand(lhsp, true);
@@ -5570,8 +5545,8 @@ private:
     }
 
     AstPExpr* lowerLivenessPropertyBinaryConsequent(AstImplication* implp,
-                                                     AstNodeCoverOrAssert* assertionp,
-                                                     AstSenItem* semanticClockp) {
+                                                    AstNodeCoverOrAssert* assertionp,
+                                                    AstSenItem* semanticClockp) {
         FileLine* const flp = implp->fileline();
         AstNodeExpr* const antecedentp = implp->lhsp()->unlinkFrBack();
         AstNodeExpr* propertyp = implp->rhsp()->unlinkFrBack();
@@ -5779,9 +5754,8 @@ private:
     static const AstSExpr* unboundedFirstMatchMultiCycleSuffix(const AstNodeExpr* nodep) {
         const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
         const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
-        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
-            || !delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
-            || !isFixedLinearSequence(sexprp->exprp())
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay() || !delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const) || !isFixedLinearSequence(sexprp->exprp())
             || !hasMultiCycleSva(sexprp->exprp())
             || sexprp->exprp()->exists([](const AstSGotoRep*) { return true; })
             || sexprp->exprp()->exists([](const AstSClocked*) { return true; })) {
@@ -7170,6 +7144,26 @@ private:
             }
         }
 
+        // Every branch starts active. Keep a count so each endpoint can test whether any
+        // branch remains without expanding an OR of all branch flags at every offset.
+        AstVar* const activeCountp = new AstVar{
+            flp, VVarType::BLOCKTEMP, "__VpropertyOrActiveCount", m_modp->findUInt32DType()};
+        activeCountp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        schedulep->addDeclsp(activeCountp);
+        schedulep->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                          new AstConst{flp, static_cast<uint32_t>(branches.size())}});
+        const auto deactivatep = [&](AstVar* const activep) -> AstNodeStmt* {
+            AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
+            bodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                                           new AstConst{flp, AstConst::BitFalse{}}});
+            bodyp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                              new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                                         new AstConst{flp, 1U}}});
+            return new AstIf{flp, new AstVarRef{flp, activep, VAccess::READ}, bodyp};
+        };
+
         std::set<int> offsets{0};
         for (const Branch& branch : branches) {
             for (const auto& pair : branch.checks) offsets.insert(pair.first);
@@ -7196,15 +7190,11 @@ private:
                                 new AstAssign{
                                     flp, new AstVarRef{flp, branch.candidatep, VAccess::WRITE},
                                     new AstConst{flp, AstConst::BitFalse{}}}});
-                            tickp->addStmtsp(new AstIf{
-                                flp,
-                                new AstLogAnd{
-                                    flp, new AstVarRef{flp, branch.activep, VAccess::READ},
-                                    new AstLogNot{flp, new AstVarRef{flp, branch.candidatep,
-                                                                     VAccess::READ}}},
-                                new AstAssign{flp,
-                                              new AstVarRef{flp, branch.activep, VAccess::WRITE},
-                                              new AstConst{flp, AstConst::BitFalse{}}}});
+                            tickp->addStmtsp(
+                                new AstIf{flp,
+                                          new AstLogNot{flp, new AstVarRef{flp, branch.candidatep,
+                                                                           VAccess::READ}},
+                                          deactivatep(branch.activep)});
                         }
                         if (check.itemsp) {
                             tickp->addStmtsp(
@@ -7254,22 +7244,15 @@ private:
             AstBegin* const unmatchedp = new AstBegin{flp, "", nullptr, true};
             for (const Branch& branch : branches) {
                 if (branch.endOffset != offset) continue;
-                unmatchedp->addStmtsp(
-                    new AstAssign{flp, new AstVarRef{flp, branch.activep, VAccess::WRITE},
-                                  new AstConst{flp, AstConst::BitFalse{}}});
-            }
-            AstNodeExpr* anyActivep = nullptr;
-            for (const Branch& branch : branches) {
-                AstNodeExpr* const activep = new AstVarRef{flp, branch.activep, VAccess::READ};
-                anyActivep
-                    = anyActivep
-                          ? static_cast<AstNodeExpr*>(new AstLogOr{flp, anyActivep, activep})
-                          : activep;
+                unmatchedp->addStmtsp(deactivatep(branch.activep));
             }
             AstNode* const rejectedp = newLinearReject(flp, rejectKind);
             unmatchedp->addStmtsp(
-                rejectedp ? static_cast<AstNode*>(new AstIf{flp, new AstLogNot{flp, anyActivep},
-                                                            rejectedp, continuationp})
+                rejectedp ? static_cast<AstNode*>(new AstIf{
+                                flp,
+                                new AstEq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                                          new AstConst{flp, 0U}},
+                                rejectedp, continuationp})
                           : continuationp);
             if (successp) {
                 AstBegin* const successfulp = new AstBegin{flp, "", nullptr, true};
@@ -7791,11 +7774,11 @@ private:
                         // sequence-or branch frames. This gives each ranged endpoint its own
                         // payload copy and consequence, exactly like a source-level OR leaf.
                         size_t count = 0;
-                        UASSERT_OBJ(
-                            finiteRangeExpansionCount(
-                                branchp,
-                                static_cast<size_t>(v3Global.opt.assertUnrollLimit()), count),
-                            branchp, "Sequence-or branch is not finitely expandable");
+                        UASSERT_OBJ(finiteRangeExpansionCount(
+                                        branchp,
+                                        static_cast<size_t>(v3Global.opt.assertUnrollLimit()),
+                                        count),
+                                    branchp, "Sequence-or branch is not finitely expandable");
                         std::vector<AstNodeExpr*> paths;
                         expandFiniteRangePaths(branchp, paths);
                         VL_DO_DANGLING(pushDeletep(branchp), branchp);
@@ -7827,9 +7810,8 @@ private:
                     = lowerConsequent(last ? consequentp : consequentp->cloneTree(false),
                                       last ? onMatchp : onMatchp->cloneTree(true),
                                       fixedLinearEndpointClock(branchp, currentClockp));
-                branchForkp->addForksp(
-                    newLinearOrBranch(flp, branchp, continuationp, matchedp, attemptLocals,
-                                      currentClockp));
+                branchForkp->addForksp(newLinearOrBranch(flp, branchp, continuationp, matchedp,
+                                                         attemptLocals, currentClockp));
             }
             bodyp->addStmtsp(branchForkp);
             if (AstNode* const rejectp = newLinearReject(flp, antReject)) {
@@ -7895,8 +7877,7 @@ private:
     }
 
     AstBegin* newLinearOrBranch(FileLine* flp, AstNodeExpr* branchp, AstNode* continuationp,
-                                AstVar* branchMatchedp,
-                                const std::vector<AstVar*>& attemptLocals,
+                                AstVar* branchMatchedp, const std::vector<AstVar*>& attemptLocals,
                                 AstSenItem* currentClockp = nullptr) {
         AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
         std::unordered_map<const AstVar*, AstVar*> localMap;
@@ -7932,8 +7913,7 @@ private:
             bodyp->addStmtsp(lowerRangedAntecedentSequence(
                 branchp, matchedp, LinearRejectKind::NONE, currentClockp, branchLocals));
         } else {
-            bodyp->addStmtsp(
-                lowerFixedLinearSequence(branchp, matchedp, LinearRejectKind::NONE));
+            bodyp->addStmtsp(lowerFixedLinearSequence(branchp, matchedp, LinearRejectKind::NONE));
         }
         return bodyp;
     }
@@ -7964,17 +7944,17 @@ private:
         outcomeBodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, matchedp, VAccess::WRITE},
                                               new AstConst{flp, AstConst::BitTrue{}}});
         if (detachedCounterp) {
-            outcomeBodyp->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
-                new AstAdd{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
-                           new AstConst{flp, 1U}}});
+            outcomeBodyp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
+                              new AstAdd{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
+                                         new AstConst{flp, 1U}}});
         }
         AstBegin* const consequencep = new AstBegin{flp, "", continuationp, true};
         if (detachedCounterp) {
-            consequencep->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
-                new AstSub{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
-                           new AstConst{flp, 1U}}});
+            consequencep->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, detachedCounterp, VAccess::WRITE},
+                              new AstSub{flp, new AstVarRef{flp, detachedCounterp, VAccess::READ},
+                                         new AstConst{flp, 1U}}});
         }
         AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
         forkp->addForksp(consequencep);
@@ -8028,10 +8008,9 @@ private:
             return delayedp;
         };
 
-        AstNode* firstEndpointp = newRangedAntecedentEndpoint(flp, endpointp->cloneTree(false),
-                                                              continuationp->cloneTree(false),
-                                                              matchedp, attemptLocals,
-                                                              detachedCounterp);
+        AstNode* firstEndpointp = newRangedAntecedentEndpoint(
+            flp, endpointp->cloneTree(false), continuationp->cloneTree(false), matchedp,
+            attemptLocals, detachedCounterp);
         for (unsigned i = 0; i < lo; ++i) firstEndpointp = waitTick(firstEndpointp);
         searchp->addStmtsp(firstEndpointp);
         if (unbounded || hi > lo) {
@@ -8054,10 +8033,9 @@ private:
                                   new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
                                              new AstConst{flp, 1U}}});
             }
-            nextEndpointp->addStmtsp(newRangedAntecedentEndpoint(flp, endpointp->cloneTree(false),
-                                                                 continuationp->cloneTree(false),
-                                                                 matchedp, attemptLocals,
-                                                                 detachedCounterp));
+            nextEndpointp->addStmtsp(newRangedAntecedentEndpoint(
+                flp, endpointp->cloneTree(false), continuationp->cloneTree(false), matchedp,
+                attemptLocals, detachedCounterp));
             loopp->addStmtsp(waitTick(nextEndpointp));
             searchp->addStmtsp(loopp);
         }
@@ -8273,8 +8251,7 @@ private:
         if (!visiting.emplace(seqp).second) return false;
         const AstNodeExpr* const bodyp = getSequenceBodyExprp(seqp);
         bool supported = bodyp
-                         && (isFixedLinearSequence(bodyp)
-                             || isFiniteRangedLinearSequence(bodyp))
+                         && (isFixedLinearSequence(bodyp) || isFiniteRangedLinearSequence(bodyp))
                          && !bodyp->exists([](const AstSClocked*) { return true; });
         if (supported) {
             bodyp->foreach([&](const AstFuncRef* const refp) {
@@ -8312,8 +8289,8 @@ private:
                     // A direct wrapper call has one activation point and therefore one precise
                     // place for local-input capture and declaration initialization. Property
                     // calls below operators require the general property-outcome scheduler.
-                    supported = refp == rootRefp
-                                && canInstantiateNestedPropertyExpr(nestedp, visiting);
+                    supported
+                        = refp == rootRefp && canInstantiateNestedPropertyExpr(nestedp, visiting);
                 }
             });
         }
@@ -8433,9 +8410,8 @@ private:
     }
 
     void substituteNestedPropertyActivation(AstFuncRef* const funcrefp,
-                                             const AstProperty* const propp,
-                                             AstBegin* const framep,
-                                             std::vector<AstVar*>* const attemptLocalsp = nullptr) {
+                                            const AstProperty* const propp, AstBegin* const framep,
+                                            std::vector<AstVar*>* const attemptLocalsp = nullptr) {
         UASSERT_OBJ(canInstantiateNestedPropertyExpr(propp), funcrefp,
                     "Unsupported nested property reached activation instantiation");
         AstNode* initsp = nullptr;
@@ -8457,8 +8433,7 @@ private:
         VL_DO_DANGLING(pushDeletep(funcrefp), funcrefp);
     }
 
-    void substituteAllNestedPropertyActivations(AstNode* const rootp,
-                                                AstBegin* const framep,
+    void substituteAllNestedPropertyActivations(AstNode* const rootp, AstBegin* const framep,
                                                 std::vector<AstVar*>* const attemptLocalsp
                                                 = nullptr) {
         while (true) {
@@ -8469,9 +8444,8 @@ private:
                 if (propp && canInstantiateNestedPropertyExpr(propp)) nestedRefp = refp;
             });
             if (!nestedRefp) return;
-            substituteNestedPropertyActivation(nestedRefp,
-                                               VN_AS(nestedRefp->taskp(), Property), framep,
-                                               attemptLocalsp);
+            substituteNestedPropertyActivation(nestedRefp, VN_AS(nestedRefp->taskp(), Property),
+                                               framep, attemptLocalsp);
         }
     }
 
@@ -9767,9 +9741,8 @@ private:
             // A liveness-property combiner temporarily detaches its child eventually operands
             // before lowering them.  Their finalizers are consumed by the outer outcome tree,
             // so retain local accounting until that combiner installs its root-owned finalizer.
-            AstVar* const activeCountp
-                = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
-                             nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+            AstVar* const activeCountp = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
+                                                    nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activeCountp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             AstBegin* const localFinalp = new AstBegin{flp, "", nullptr, true};
             localFinalp->addDeclsp(activeCountp);
@@ -9783,10 +9756,10 @@ private:
                     new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                new AstConst{flp, 0}}});
                 finalLoopp->addStmtsp(new AstPExprClause{flp, /*pass=*/!nodep->isStrong()});
-                finalLoopp->addStmtsp(new AstAssign{
-                    flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
-                    new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
-                               new AstConst{flp, 1}}});
+                finalLoopp->addStmtsp(
+                    new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
+                                  new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
+                                             new AstConst{flp, 1}}});
                 localFinalp->addStmtsp(finalLoopp);
             };
             if (waitingp) addFinalSet(waitingp);
@@ -9930,9 +9903,8 @@ private:
                                  exprp->findBitDType()};
             activep->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             beginp->addDeclsp(activep);
-            beginp->addStmtsp(new AstAssign{flp,
-                                             new AstVarRef{flp, activep, VAccess::WRITE},
-                                             new AstConst{flp, AstConst::BitTrue{}}});
+            beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                                            new AstConst{flp, AstConst::BitTrue{}}});
         }
 
         // IEEE 1800-2023 16.9.2.1 makes (!expr[*0] ##1 expr) equivalent to
@@ -9941,17 +9913,15 @@ private:
 
         // Counting loop: find N occurrences of expr (shared by goto and nonconsec)
         AstLoop* const loopp = new AstLoop{flp};
-        AstNodeExpr* loopCondp
-            = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ},
-                        countp->cloneTreePure(false)};
+        AstNodeExpr* loopCondp = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ},
+                                           countp->cloneTreePure(false)};
         AstIf* throughoutCheckp = nullptr;
         if (activep) {
             loopCondp = new AstLogAnd{flp, new AstVarRef{flp, activep, VAccess::READ}, loopCondp};
             AstBegin* const failedp = new AstBegin{flp, "", nullptr, true};
             failedp->addStmtsp(new AstPExprClause{flp, false});
-            failedp->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, activep, VAccess::WRITE},
-                new AstConst{flp, AstConst::BitFalse{}}});
+            failedp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                                             new AstConst{flp, AstConst::BitFalse{}}});
             throughoutCheckp = new AstIf{flp, new AstLogNot{flp, throughoutp}, failedp};
         }
         loopp->addStmtsp(new AstLoopTest{flp, loopp, loopCondp});
@@ -9963,12 +9933,11 @@ private:
             new AstAdd{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, new AstConst{flp, 1}}});
         AstNodeExpr* occurrenceCondp = exprp;
         if (activep) {
-            occurrenceCondp = new AstLogAnd{
-                flp, new AstVarRef{flp, activep, VAccess::READ}, occurrenceCondp};
+            occurrenceCondp
+                = new AstLogAnd{flp, new AstVarRef{flp, activep, VAccess::READ}, occurrenceCondp};
         }
         loopp->addStmtsp(new AstIf{flp, occurrenceCondp, occurrencep});
-        AstNodeExpr* waitp
-            = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, countp};
+        AstNodeExpr* waitp = new AstLt{flp, new AstVarRef{flp, cntVarp, VAccess::READ}, countp};
         if (activep) {
             waitp = new AstLogAnd{flp, new AstVarRef{flp, activep, VAccess::READ}, waitp};
         }
@@ -10036,9 +10005,10 @@ private:
         } else {
             // Standalone goto: pass after counting
             AstNode* const passedp = new AstPExprClause{flp, true};
-            beginp->addStmtsp(activep ? static_cast<AstNode*>(new AstIf{
-                                             flp, new AstVarRef{flp, activep, VAccess::READ}, passedp})
-                                          : passedp);
+            beginp->addStmtsp(activep
+                                  ? static_cast<AstNode*>(new AstIf{
+                                        flp, new AstVarRef{flp, activep, VAccess::READ}, passedp})
+                                  : passedp);
         }
 
         return new AstPExpr{flp, beginp, exprp->findBitDType()};
@@ -10111,7 +10081,7 @@ private:
     // the assertion locals. Processing records in launch order makes the first successful token
     // the earliest match; setting done immediately suppresses later candidates and side effects.
     AstNode* lowerUnboundedFirstMatchMultiCycleSuffix(AstSExpr* rangedp, AstNode* onMatchp,
-                                                       LinearRejectKind rejectKind) {
+                                                      LinearRejectKind rejectKind) {
         FileLine* const flp = rangedp->fileline();
         AstDelay* const delayp = VN_AS(rangedp->delayp(), Delay);
         const unsigned lo = VN_AS(delayp->lhsp(), Const)->toUInt();
@@ -10168,7 +10138,8 @@ private:
         AstNodeDType* const uint64DTypep = rangedp->findUInt64DType();
         TemporalStateTokenQueues queues{
             newAutomaticQueue(flp, "__VfirstMatchSuffixDueQueue", uint64DTypep),
-            newAutomaticQueue(flp, "__VfirstMatchSuffixStateQueue", uint32DTypep), {}};
+            newAutomaticQueue(flp, "__VfirstMatchSuffixStateQueue", uint32DTypep),
+            {}};
         searchp->addDeclsp(queues.duep);
         searchp->addDeclsp(queues.statep);
         for (AstVar* const localp : attemptLocals) {
@@ -10190,9 +10161,8 @@ private:
             = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixIndex", uint32DTypep};
         AstVar* const tokenActivep = new AstVar{
             flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixTokenActive", rangedp->findBitDType()};
-        AstVar* const donep
-            = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixDone",
-                         rangedp->findBitDType()};
+        AstVar* const donep = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixDone",
+                                         rangedp->findBitDType()};
         for (AstVar* const varp : {cyclep, duep, statep, pendingp, indexp, tokenActivep, donep}) {
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             searchp->addDeclsp(varp);
@@ -10218,12 +10188,11 @@ private:
                                                                  m_disablep->cloneTree(false)}},
                               incrp});
             m_modp->addStmtsp(disableCntp);
-            initialCntp = new AstVar{flp, VVarType::BLOCKTEMP,
-                                     "__VfirstMatchSuffixDisableEpoch", uint32DTypep};
+            initialCntp = new AstVar{flp, VVarType::BLOCKTEMP, "__VfirstMatchSuffixDisableEpoch",
+                                     uint32DTypep};
             initialCntp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             searchp->addDeclsp(initialCntp);
-            searchp->addStmtsp(new AstAssign{flp,
-                                             new AstVarRef{flp, initialCntp, VAccess::WRITE},
+            searchp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, initialCntp, VAccess::WRITE},
                                              new AstVarRef{flp, disableCntp, VAccess::READ}});
         }
         const auto activep = [&]() -> AstNodeExpr* {
@@ -10232,22 +10201,19 @@ private:
                              new AstVarRef{flp, disableCntp, VAccess::READ}};
         };
 
-        if (lo) {
-            searchp->addStmtsp(new AstDelay{flp, new AstConst{flp, lo}, /*isCycle=*/true});
-        }
+        if (lo) { searchp->addStmtsp(new AstDelay{flp, new AstConst{flp, lo}, /*isCycle=*/true}); }
 
         AstCaseItem* caseItemsp = nullptr;
         for (const State& state : states) {
             AstBegin* const stateBodyp = new AstBegin{flp, "", nullptr, true};
-            stateBodyp->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, tokenActivep, VAccess::WRITE},
-                new AstConst{flp, AstConst::BitTrue{}}});
+            stateBodyp->addStmtsp(new AstAssign{flp,
+                                                new AstVarRef{flp, tokenActivep, VAccess::WRITE},
+                                                new AstConst{flp, AstConst::BitTrue{}}});
             for (const FixedPathCheck& check : state.checks) {
                 if (check.condp) {
                     stateBodyp->addStmtsp(new AstIf{
                         flp, new AstVarRef{flp, tokenActivep, VAccess::READ},
-                        new AstAssign{flp,
-                                      new AstVarRef{flp, tokenActivep, VAccess::WRITE},
+                        new AstAssign{flp, new AstVarRef{flp, tokenActivep, VAccess::WRITE},
                                       check.condp->cloneTreePure(false)}});
                 } else if (check.itemsp) {
                     stateBodyp->addStmtsp(
@@ -10257,9 +10223,8 @@ private:
             }
             AstBegin* const acceptedp = new AstBegin{flp, "", nullptr, true};
             if (state.final) {
-                acceptedp->addStmtsp(new AstAssign{
-                    flp, new AstVarRef{flp, donep, VAccess::WRITE},
-                    new AstConst{flp, AstConst::BitTrue{}}});
+                acceptedp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, donep, VAccess::WRITE},
+                                                   new AstConst{flp, AstConst::BitTrue{}}});
                 acceptedp->addStmtsp(onMatchp);
             } else {
                 addTemporalStateToken(
@@ -10296,8 +10261,7 @@ private:
         loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
                                        newQueueSize(flp, queues.duep)});
         loopp->addStmtsp(
-            new AstAssign{flp, new AstVarRef{flp, indexp, VAccess::WRITE},
-                          new AstConst{flp, 0U}});
+            new AstAssign{flp, new AstVarRef{flp, indexp, VAccess::WRITE}, new AstConst{flp, 0U}});
         AstLoop* const tokenLoopp = new AstLoop{flp};
         tokenLoopp->unroll(VOptionBool::OPT_FALSE);
         tokenLoopp->addStmtsp(
@@ -10311,35 +10275,32 @@ private:
                 newQueuePopFront(flp, queues.localsp[index], suffixLocals[index]));
         }
         AstBegin* const futurep = new AstBegin{flp, "", nullptr, true};
-        addTemporalStateToken(futurep, flp, queues,
-                              new AstVarRef{flp, duep, VAccess::READ},
+        addTemporalStateToken(futurep, flp, queues, new AstVarRef{flp, duep, VAccess::READ},
                               new AstVarRef{flp, statep, VAccess::READ}, suffixLocals);
-        AstNodeExpr* const canRunp
-            = new AstLogAnd{flp, activep(),
-                            new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}};
-        AstIf* const dueCheckp = new AstIf{
-            flp,
-            new AstLogAnd{flp, canRunp,
-                          new AstLte{flp, new AstVarRef{flp, duep, VAccess::READ},
-                                     new AstVarRef{flp, cyclep, VAccess::READ}}},
-            stateCasep, futurep};
+        AstNodeExpr* const canRunp = new AstLogAnd{
+            flp, activep(), new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}};
+        AstIf* const dueCheckp
+            = new AstIf{flp,
+                        new AstLogAnd{flp, canRunp,
+                                      new AstLte{flp, new AstVarRef{flp, duep, VAccess::READ},
+                                                 new AstVarRef{flp, cyclep, VAccess::READ}}},
+                        stateCasep, futurep};
         tokenLoopp->addStmtsp(dueCheckp);
         tokenLoopp->addStmtsp(new AstAssign{
             flp, new AstVarRef{flp, indexp, VAccess::WRITE},
-            new AstAdd{flp, new AstVarRef{flp, indexp, VAccess::READ},
-                       new AstConst{flp, 1U}}});
+            new AstAdd{flp, new AstVarRef{flp, indexp, VAccess::READ}, new AstConst{flp, 1U}}});
         loopp->addStmtsp(tokenLoopp);
         AstBegin* const advancep = new AstBegin{flp, "", nullptr, true};
         advancep->addStmtsp(new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true});
-        advancep->addStmtsp(new AstAssign{
-            flp, new AstVarRef{flp, cyclep, VAccess::WRITE},
-            new AstAdd{flp, new AstVarRef{flp, cyclep, VAccess::READ},
-                       new AstConst{flp, AstConst::Unsized64{}, 1ULL}}});
-        loopp->addStmtsp(new AstIf{
-            flp,
-            new AstLogAnd{flp, activep(),
-                          new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}},
-            advancep});
+        advancep->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, cyclep, VAccess::WRITE},
+                          new AstAdd{flp, new AstVarRef{flp, cyclep, VAccess::READ},
+                                     new AstConst{flp, AstConst::Unsized64{}, 1ULL}}});
+        loopp->addStmtsp(
+            new AstIf{flp,
+                      new AstLogAnd{flp, activep(),
+                                    new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}},
+                      advancep});
         searchp->addStmtsp(loopp);
 
         AstNode* const resultp = lowerFixedLinearSequence(prefixp, searchp, rejectKind);
@@ -10369,8 +10330,7 @@ private:
         const bool branchingLinear = isLinearPropertyDisjunction(sequencep);
         const bool unboundedBranching = isUnboundedFirstMatchDisjunction(sequencep);
         const bool finiteExpanded = isFiniteRangedFirstMatchMultiCycleSuffix(sequencep);
-        const bool unboundedMultiCycle
-            = unboundedFirstMatchMultiCycleSuffix(sequencep) != nullptr;
+        const bool unboundedMultiCycle = unboundedFirstMatchMultiCycleSuffix(sequencep) != nullptr;
         const bool finiteParallel
             = isFiniteAndSequenceWithinLimit(VN_CAST(sequencep, SAnd))
               || isFiniteIntersectSequenceWithinLimit(VN_CAST(sequencep, SIntersect))
@@ -10382,8 +10342,7 @@ private:
                                                       [](const AstSClocked*) { return true; })));
         const bool supportedNestedItems
             = fixedLinear || branchingLinear || unboundedBranching || finiteExpanded
-              || unboundedMultiCycle
-              || finiteParallel
+              || unboundedMultiCycle || finiteParallel
               || (supportedRangePrefix && hasOnlyDirectItem(sequenceSExprp->exprp()));
         if (!supportedNestedItems) {
             nodep->v3warn(E_UNSUPPORTED,
@@ -11690,8 +11649,7 @@ private:
               && isProcessFixedPropertyBinary(unnegatedPropertyBinaryp);
         const bool nestedDisabledPropertyEosPass
             = processNestedDisabledProperty
-              && !hasStrongSemantics(
-                  getPropertyExprp(nestedDisabledPropertyConsequent(nodep)));
+              && !hasStrongSemantics(getPropertyExprp(nestedDisabledPropertyConsequent(nodep)));
         const bool nestedDisabledPropertyHasUnboundedAntecedent
             = processNestedDisabledProperty
               && hasUnboundedRangedAntecedent(VN_AS(
@@ -11779,24 +11737,23 @@ private:
             if (negated) invertPExprClauses(bodyp);
             AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
             UASSERT_OBJ(assertionp, nodep, "Nested property operand has no enclosing assertion");
-            const AstPropSpec* const nestedSpecp
-                = getPropertyExprp(directNestedDisabledPropertyp);
+            const AstPropSpec* const nestedSpecp = getPropertyExprp(directNestedDisabledPropertyp);
             // An unbounded antecedent remains an open endpoint producer at EOS. It has no one
             // aggregate property outcome to publish; completed endpoint consequences have
             // already delivered their own actions.
             if (!hasUnboundedRangedAntecedent(VN_AS(nestedSpecp->propp(), NodeExpr))) {
                 const bool eosPass = !hasStrongSemantics(nestedSpecp);
-                pexprp->finalp(
-                    newProcessFinalOutcome(assertionp, negated ? !eosPass : eosPass));
+                pexprp->finalp(newProcessFinalOutcome(assertionp, negated ? !eosPass : eosPass));
             }
             nodep->propp(pexprp);
         } else if (livenessPropertyBinaryConsequentp) {
             AstImplication* const implicationp
                 = VN_AS(nodep->propp()->unlinkFrBack(), Implication);
-            AstPExpr* const pexprp = lowerLivenessPropertyBinaryConsequent(
-                implicationp, assertionp, semanticClockp);
+            AstPExpr* const pexprp
+                = lowerLivenessPropertyBinaryConsequent(implicationp, assertionp, semanticClockp);
             addDynamicAttemptLocals(pexprp->bodyp());
-            if (assertionp->assertCtlStatep()) assertionp->assertCtlStatep()->exactStepEvents(false);
+            if (assertionp->assertCtlStatep())
+                assertionp->assertCtlStatep()->exactStepEvents(false);
             nodep->propp(pexprp);
         } else if (nexttimeConsequentp) {
             FileLine* const flp = nodep->propp()->fileline();
@@ -11844,8 +11801,7 @@ private:
                 const std::vector<AstVar*> attemptLocals = m_dynamicPropLocals;
                 AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};
                 addDynamicAttemptLocals(bodyp);
-                bodyp->addStmtsp(
-                    lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals));
+                bodyp->addStmtsp(lowerBoundedAlways(alwaysp, semanticClockp, attemptLocals));
                 AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
                 UASSERT_OBJ(assertionp, nodep, "Bounded always has no enclosing assertion");
                 nodep->propp(pexprp);
@@ -12250,8 +12206,7 @@ private:
                     && !hasSequenceMatchItems(VN_AS(nodep->propp(), NodeExpr))
                     && isLinearImplicationTree(VN_AS(nodep->propp(), NodeExpr)))
                    || hasNestedLinearImplication(VN_AS(nodep->propp(), NodeExpr))
-                   || processNestedDisabledProperty
-                   || isProcessFixedConjunctionSpec(nodep)
+                   || processNestedDisabledProperty || isProcessFixedConjunctionSpec(nodep)
                    || (isProcessMulticlockSpec(nodep)
                        && isLinearImplicationTree(VN_AS(nodep->propp(), NodeExpr)))
                    || (isProcessMultiEndpointSpec(nodep)
@@ -12268,12 +12223,10 @@ private:
                                                         multiclock ? semanticClockp : nullptr,
                                                         &attemptLocals));
             AstPExpr* const pexprp = new AstPExpr{flp, bodyp, nodep->dtypep()};
-            if (processNestedDisabledProperty
-                && !nestedDisabledPropertyHasUnboundedAntecedent) {
+            if (processNestedDisabledProperty && !nestedDisabledPropertyHasUnboundedAntecedent) {
                 UASSERT_OBJ(assertionp, nodep,
                             "Nested property consequence has no enclosing assertion");
-                pexprp->finalp(
-                    newProcessFinalOutcome(assertionp, nestedDisabledPropertyEosPass));
+                pexprp->finalp(newProcessFinalOutcome(assertionp, nestedDisabledPropertyEosPass));
             }
             nodep->propp(pexprp);
         } else if (isProcessMulticlockSpec(nodep)

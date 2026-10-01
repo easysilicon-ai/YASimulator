@@ -40,6 +40,7 @@ class VlcOptions final {
     int m_annotateMin = 10;     // main switch: --annotate-min I<count>
     bool m_annotatePoints = false;  // main switch: --annotate-points
     bool m_includeResetArcs = false;  // main switch: --include-reset-arcs
+    string m_filterFile = "*";  // main switch: --filter-file
     string m_filterType = "*";  // main switch: --filter-type
     VlStringSet m_readFiles;    // main switch: --read
     int m_reportLevels = -1;    // main switch: --levels, negative means all depths
@@ -82,6 +83,10 @@ public:
     bool unlink() const { return m_unlink; }
     string writeFile() const { return m_writeFile; }
     string writeInfoFile() const { return m_writeInfoFile; }
+    bool isFileMatch(const char* name) const {
+        return m_filterFile == "*"
+               || VString::wildmatch(VlcPoint::keyExtract(VL_CIK_FILENAME, name), m_filterFile);
+    }
     bool isTypeMatch(const char* name) const {
         return VString::wildmatch(VlcPoint::typeExtract(name), m_filterType);
     }

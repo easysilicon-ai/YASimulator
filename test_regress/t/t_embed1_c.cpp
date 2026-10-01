@@ -9,7 +9,11 @@
 //
 //*************************************************************************
 
+#if defined(VERILATOR)
+#include "Vt_embed1_child.h"
+#else
 #include "../t_embed1_child/Vt_embed1_child.h"
+#endif
 #include "svdpi.h"
 
 #include <cstdio>

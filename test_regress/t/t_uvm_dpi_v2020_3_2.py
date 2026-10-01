@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import vltest_bootstrap
+from uvm_dpi_common import check_log
 
 test.scenarios('vlt')
 test.top_filename = "t/t_uvm_dpi.v"
@@ -25,6 +26,7 @@ test.compile(verilator_flags2=[
     test.pli_filename
 ])
 
-test.execute(expect_filename=test.golden_filename)
+test.execute()
+check_log(test, "v2020_3_2")
 
 test.passes()

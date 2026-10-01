@@ -1,1 +1,3 @@
 cg.cp_state.trans_restart: 1
+cg_overlap.cp_overlap.prefix: 1
+cg_overlap.cp_overlap.repeated: 3

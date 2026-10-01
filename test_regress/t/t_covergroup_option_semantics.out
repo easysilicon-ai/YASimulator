@@ -1,0 +1,17 @@
+cg[0].cp_x.one: 1
+cg[0].cp_x.zero: 1
+cg[0].cp_y.one: 0
+cg[0].cp_y.zero: 2
+cg[0].cp_z.one: 0
+cg_ctor_option[0].cp_first.zero: 1
+cg_ctor_option[0].cp_second.one: 0
+cg_ctor_option[1].cp_first.zero: 1
+cg_ctor_option[1].cp_second.one: 0
+cg_goal[0].cp_x.one: 1
+cg_goal[0].cp_x.zero: 1
+cg_goal[0].cp_y.one: 0
+cg_goal[0].cp_y.zero: 2
+cg_group_goal[0].cp.one: 0
+cg_group_goal[0].cp.zero: 1
+renamed_gated.cp.one: 0
+renamed_gated.cp.zero: 1

@@ -263,7 +263,8 @@ module fsm_combo_sel_expr_bad (
   end
 endmodule
 
-module fsm_normalized_if_noelse_bad (
+// The empty then arm normalizes into a one-arm conditional state assignment.
+module fsm_normalized_if_noelse_ok (
     input logic clk
 );
   typedef enum logic [1:0] {
@@ -855,7 +856,7 @@ module t (
   fsm_oneblock_then_bad oneblock_then_bad_u (.clk(clk));
   fsm_oneblock_else_bad oneblock_else_bad_u (.clk(clk));
   fsm_combo_sel_expr_bad combo_sel_expr_bad_u (.clk(clk));
-  fsm_normalized_if_noelse_bad normalized_if_noelse_bad_u (.clk(clk));
+  fsm_normalized_if_noelse_ok normalized_if_noelse_ok_u (.clk(clk));
   fsm_normalized_if_then_nonconst_bad normalized_if_then_nonconst_bad_u (.clk(clk));
   fsm_normalized_if_else_nonconst_bad normalized_if_else_nonconst_bad_u (.clk(clk));
   fsm_normalized_if_temp_mismatch_bad normalized_if_temp_mismatch_bad_u (.clk(clk));

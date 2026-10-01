@@ -40,7 +40,8 @@ while True:
 # Compile the parent (might be with other than verilator)
 test.compile(v_flags2=[os.path.abspath(child_dir + "/V" + test.name + "_child__ALL.a"),
                        # TODO would be nice to have this in embedded archive
-                       "t/t_embed1_c.cpp"])  # yapf:disable
+                       "t/t_embed1_c.cpp"],
+             make_flags=["CPPFLAGS_ADD=-I" + os.path.abspath(child_dir)])  # yapf:disable
 
 test.execute()
 

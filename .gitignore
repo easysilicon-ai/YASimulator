@@ -46,9 +46,12 @@ verilator_coverage_bin*
 /.idea/
 /cmake-build-*/
 /obj_coverage/
+/test_regress/coverage.dat
 /test_regress/snapshot/
 xmverilog.*
 xrun.history
 
-# Normal CMake build directory
+# Local CMake build and install directories
 /build
+/build-yvs/
+/install/

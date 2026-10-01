@@ -103,6 +103,9 @@ struct FsmSenDesc final {
     VEdgeType::en edgeType = static_cast<VEdgeType::en>(0);
     // Triggering signal in the saved scoped AST.
     AstVarScope* varScopep = nullptr;
+    // Original pure four-state sense expression, kept alive by the source always block.
+    AstNodeExpr* fourStateExprp = nullptr;
+    bool fourStateEdge = false;  // Preserve exact 0/1/X/Z edge matching.
 };
 
 // Captures the simple reset predicate shape that survives to this pass after
@@ -333,6 +336,7 @@ class FsmGraph final : public V3Graph {
     string m_stateVarInternalName;  // Internal state symbol name for dump tags.
     AstVarScope* m_stateVarScopep = nullptr;  // Scoped state variable being tracked.
     AstVarScope* m_sampleVarScopep = nullptr;  // Scoped variable sampled by coverage logic.
+    AstVarScope* m_stateXzVarScopep = nullptr;  // Four-state state variable's X/Z plane.
     std::vector<FsmSenDesc> m_senses;  // Saved event controls for recreated active blocks.
     FsmResetCondDesc m_resetCond;  // Saved reset predicate shape, if one exists.
     bool m_hasResetCond = false;  // Whether the detected FSM had a reset branch.
@@ -363,6 +367,8 @@ public:
         return m_sampleVarScopep ? m_sampleVarScopep : m_stateVarScopep;
     }
     void sampleVarScopep(AstVarScope* vscp) { m_sampleVarScopep = vscp; }
+    AstVarScope* stateXzVarScopep() const { return m_stateXzVarScopep; }
+    void stateXzVarScopep(AstVarScope* vscp) { m_stateXzVarScopep = vscp; }
     const std::vector<FsmSenDesc>& senses() const { return m_senses; }
     std::vector<FsmSenDesc>& senses() { return m_senses; }
     const FsmResetCondDesc& resetCond() const { return m_resetCond; }
@@ -643,9 +649,11 @@ class FsmDetectVisitor final : public VNVisitor {
         std::vector<std::pair<AstCase*, AstNodeExpr*>>
         oneBlockCandidates(AstAlways* alwaysp) const {
             std::vector<std::pair<AstCase*, AstNodeExpr*>> candidates;
-            AstNode* const stmtsp = alwaysp->stmtsp();
+            AstNode* const stmtsp = FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp());
             if (AstIf* const firstIfp = VN_CAST(stmtsp, If)) {
-                if (AstCase* const casep = VN_CAST(firstIfp->elsesp(), Case)) {
+                AstCase* casep = VN_CAST(firstIfp->elsesp(), Case);
+                if (!casep) casep = VN_CAST(firstIfp->thensp(), Case);
+                if (casep) {
                     candidates.emplace_back(casep,
                                             FsmDetectVisitor::isSimpleResetCond(firstIfp->condp())
                                                 ? firstIfp->condp()
@@ -662,12 +670,17 @@ class FsmDetectVisitor final : public VNVisitor {
         std::vector<std::pair<AstIf*, AstNodeExpr*>>
         oneBlockIfCandidates(AstAlways* alwaysp) const {
             std::vector<std::pair<AstIf*, AstNodeExpr*>> candidates;
-            AstNode* const stmtsp = alwaysp->stmtsp();
-            // Reset-else FSMs should behave like the existing case path: reset
-            // information is metadata, not part of steady-state dispatch.
+            AstNode* const stmtsp = FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp());
+            // Reset-wrapped FSMs should behave like the existing case path:
+            // reset information is metadata, not part of steady-state dispatch.
             if (AstIf* const firstIfp = VN_CAST(stmtsp, If)) {
-                if (AstIf* const chainp
-                    = VN_CAST(FsmDetectVisitor::singleMeaningfulBranch(firstIfp->elsesp()), If)) {
+                AstIf* chainp
+                    = VN_CAST(FsmDetectVisitor::singleMeaningfulBranch(firstIfp->elsesp()), If);
+                if (!chainp) {
+                    chainp = VN_CAST(FsmDetectVisitor::singleMeaningfulBranch(firstIfp->thensp()),
+                                     If);
+                }
+                if (chainp) {
                     candidates.emplace_back(chainp,
                                             FsmDetectVisitor::isSimpleResetCond(firstIfp->condp())
                                                 ? firstIfp->condp()
@@ -685,7 +698,7 @@ class FsmDetectVisitor final : public VNVisitor {
         }
 
         void buildOneBlockCandidate(AstAlways* alwaysp, AstVarScope* vscp, AstNodeExpr* resetCondp,
-                                    FsmRegisterCandidate& reg) const {
+                                    bool resetActiveLow, FsmRegisterCandidate& reg) const {
             reg.scopep(m_scopep);
             reg.alwaysp(alwaysp);
             reg.stateVscp(vscp);
@@ -693,25 +706,29 @@ class FsmDetectVisitor final : public VNVisitor {
             reg.nextVscp(vscp);
             reg.senses() = FsmDetectVisitor::describeSenTree(alwaysp->sentreep());
             reg.resetCond() = FsmDetectVisitor::describeResetCond(resetCondp);
+            reg.resetCond().activeLow = resetActiveLow;
             reg.hasResetCond(reg.resetCond().varScopep != nullptr);
             reg.resetInclude(vscp->varp()->attrFsmResetArc());
             reg.inclCond(vscp->varp()->attrFsmArcInclCond());
-            AstIf* const firstIfp = VN_CAST(alwaysp->stmtsp(), If);
+            AstIf* const firstIfp
+                = VN_CAST(FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp()), If);
             if (firstIfp && reg.hasResetCond()) {
+                AstNode* const resetBranchp
+                    = resetActiveLow ? firstIfp->elsesp() : firstIfp->thensp();
                 AstVarScope* resetStateVscp = nullptr;
                 const ResetAssignStatus resetStatus = FsmDetectVisitor::collectConstStateAssigns(
-                    firstIfp->thensp(), resetStateVscp, reg.resetArcs());
+                    resetBranchp, resetStateVscp, reg.resetArcs());
                 if (resetStatus == ResetAssignStatus::EMPTY) {
                     reg.resetArcs().clear();
                 } else if (resetStatus == ResetAssignStatus::NONE || resetStateVscp != vscp) {
                     reg.resetArcs().clear();
                     FsmStateValue resetValue;
-                    AstNode* const thenNodep
-                        = FsmDetectVisitor::singleMeaningfulBranch(firstIfp->thensp());
-                    UASSERT_OBJ(thenNodep, firstIfp,
+                    AstNode* const resetNodep
+                        = FsmDetectVisitor::singleMeaningfulBranch(resetBranchp);
+                    UASSERT_OBJ(resetNodep, firstIfp,
                                 "one-block reset fallback requires a non-empty reset branch");
                     AstNodeAssign* const resetAssp = FsmDetectVisitor::directConstStateAssignNode(
-                        thenNodep, resetStateVscp, resetValue);
+                        resetNodep, resetStateVscp, resetValue);
                     if (resetAssp && resetStateVscp == vscp) {
                         reg.resetArcs().emplace_back(resetValue, resetAssp);
                     }
@@ -901,24 +918,41 @@ class FsmDetectVisitor final : public VNVisitor {
     }
 
     // Snapshot the original event control so the lowering phase can rebuild an
-    // active block with the same edge semantics.
+    // active block with the same edge semantics. Four-state clocks have separate
+    // value and X/Z refs, not a plain VarRef. Reject other expression controls
+    // rather than emitting an empty sensitivity tree or duplicating side effects.
     static std::vector<FsmSenDesc> describeSenTree(AstSenTree* sentreep) {
         std::vector<FsmSenDesc> senses;
         for (AstSenItem* itemp = sentreep->sensesp(); itemp;
              itemp = VN_AS(itemp->nextp(), SenItem)) {
-            AstNodeVarRef* const vrefp = itemp->varrefp();
-            if (!vrefp) continue;
             FsmSenDesc desc;
             desc.edgeType = itemp->edgeType().m_e;
-            desc.varScopep = vrefp->varScopep();
+            if (AstNodeVarRef* const vrefp = itemp->varrefp()) {
+                desc.varScopep = vrefp->varScopep();
+            } else if (AstFourstateExpr* const exprp = VN_CAST(itemp->sensp(), FourstateExpr)) {
+                if (!VN_IS(exprp->valuep(), NodeVarRef) || !VN_IS(exprp->xzp(), NodeVarRef)) {
+                    return {};
+                }
+                desc.fourStateExprp = exprp;
+                desc.fourStateEdge = itemp->fourStateEdge();
+            } else {
+                return {};
+            }
             senses.push_back(desc);
         }
         return senses;
     }
 
-    // Ignore existing coverage increments so FSM detection sees the user logic
-    // rather than other instrumentation already attached to the block.
-    static bool isIgnorableStmt(AstNode* nodep) { return VN_IS(nodep, CoverInc); }
+    // Ignore existing coverage instrumentation so FSM detection sees the user
+    // logic. Expression coverage inserts an if with only a cover increment.
+    static bool isIgnorableStmt(AstNode* nodep) {
+        if (VN_IS(nodep, CoverInc)) return true;
+        if (const AstIf* const ifp = VN_CAST(nodep, If)) {
+            return ifp->thensp() && VN_IS(ifp->thensp(), CoverInc) && !ifp->thensp()->nextp()
+                   && !ifp->elsesp();
+        }
+        return false;
+    }
 
     static AstNode* skipLeadingIgnorableStmt(AstNode* nodep) {
         while (nodep && isIgnorableStmt(nodep)) nodep = nodep->nextp();
@@ -1126,6 +1160,19 @@ class FsmDetectVisitor final : public VNVisitor {
         return true;
     }
 
+    // A one-arm conditional assignment has an implicit hold on the false
+    // branch. Only a single state assignment is safe to infer as an arc;
+    // another statement could overwrite the state before it is sampled.
+    static AstNodeAssign* singleArmStateConstAssign(AstNode* stmtp, AstVarScope* stateVscp,
+                                                    FsmStateValue& value) {
+        AstIf* const ifp = VN_CAST(singleMeaningfulStmt(stmtp), If);
+        if (!ifp || skipLeadingIgnorableStmt(ifp->elsesp())) return nullptr;
+        AstNodeAssign* const assp
+            = directStateAssign(singleMeaningfulStmt(ifp->thensp()), stateVscp);
+        if (!assp || constValueStatus(assp->rhsp(), value) != ConstValueStatus::OK) return nullptr;
+        return assp;
+    }
+
     static bool directStateCondConstAssign(AstNode* stmtp, AstVarScope* stateVscp,
                                            FsmStateValue& thenValue, FsmStateValue& elseValue) {
         AstNodeAssign* const assp = directStateAssign(stmtp, stateVscp);
@@ -1136,8 +1183,93 @@ class FsmDetectVisitor final : public VNVisitor {
                && constValueStatus(condp->elsep(), elseValue) == ConstValueStatus::OK;
     }
 
+    struct MixedCaseTarget final {
+        AstNodeExpr* valuep = nullptr;  // Constant target expression in the source branch.
+        AstNodeAssign* assignp = nullptr;  // Assignment providing the target.
+    };
+
+    // Expression lifting can turn `state_d = cond ? A : B` into an if assigning
+    // a compiler-created temp, followed by `state_d = temp`. Recover only this
+    // immediately adjacent, fully assigned constant form.
+    static bool collectLiftedCondTargets(AstNode* previousp, AstVarScope* tempVscp,
+                                         AstNodeAssign* stateAssignp,
+                                         std::vector<MixedCaseTarget>& targets) {
+        AstIf* const ifp = VN_CAST(previousp, If);
+        if (!ifp || !ifp->condp()->isPure() || !tempVscp->varp()->isTemp()) return false;
+        AstNodeAssign* const thenp
+            = directStateAssign(singleMeaningfulStmt(ifp->thensp()), tempVscp);
+        AstNodeAssign* const elsep
+            = directStateAssign(singleMeaningfulStmt(ifp->elsesp()), tempVscp);
+        if (!thenp || !elsep) return false;
+        FsmStateValue thenValue;
+        FsmStateValue elseValue;
+        if (constValueStatus(thenp->rhsp(), thenValue) != ConstValueStatus::OK
+            || constValueStatus(elsep->rhsp(), elseValue) != ConstValueStatus::OK) {
+            return false;
+        }
+        targets.push_back(MixedCaseTarget{thenp->rhsp(), stateAssignp});
+        targets.push_back(MixedCaseTarget{elsep->rhsp(), stateAssignp});
+        return true;
+    }
+
+    // A two-process case arm may set outputs beside state_d. Such statements
+    // do not invalidate the state transition, provided that every path writes
+    // state_d at most once and no unknown side effect can change it indirectly.
+    static bool collectMixedCaseTargets(AstNode* stmtsp, AstVarScope* stateVscp,
+                                        std::vector<MixedCaseTarget>& targets,
+                                        unsigned& maxAssignments) {
+        maxAssignments = 0;
+        AstNode* previousp = nullptr;
+        for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (isIgnorableStmt(nodep)) continue;
+            if (AstIf* const ifp = VN_CAST(nodep, If)) {
+                if (!ifp->condp()->isPure()) return false;
+                unsigned thenAssignments = 0;
+                unsigned elseAssignments = 0;
+                if (!collectMixedCaseTargets(ifp->thensp(), stateVscp, targets, thenAssignments)
+                    || !collectMixedCaseTargets(ifp->elsesp(), stateVscp, targets,
+                                                elseAssignments)) {
+                    return false;
+                }
+                maxAssignments += std::max(thenAssignments, elseAssignments);
+            } else if (AstNodeAssign* const assp = VN_CAST(nodep, NodeAssign)) {
+                AstVarRef* const lhsp = VN_CAST(assp->lhsp(), VarRef);
+                if (!lhsp || !assp->rhsp()->isPure()) return false;
+                if (lhsp->varScopep() != stateVscp) continue;
+                if (AstCond* const condp = VN_CAST(assp->rhsp(), Cond)) {
+                    FsmStateValue thenValue;
+                    FsmStateValue elseValue;
+                    if (constValueStatus(condp->thenp(), thenValue) != ConstValueStatus::OK
+                        || constValueStatus(condp->elsep(), elseValue) != ConstValueStatus::OK) {
+                        return false;
+                    }
+                    targets.push_back(MixedCaseTarget{condp->thenp(), assp});
+                    targets.push_back(MixedCaseTarget{condp->elsep(), assp});
+                } else {
+                    FsmStateValue value;
+                    if (constValueStatus(assp->rhsp(), value) == ConstValueStatus::OK) {
+                        targets.push_back(MixedCaseTarget{assp->rhsp(), assp});
+                    } else {
+                        AstVarRef* const refp = VN_CAST(assp->rhsp(), VarRef);
+                        if (!refp
+                            || !collectLiftedCondTargets(previousp, refp->varScopep(), assp,
+                                                         targets)) {
+                            return false;
+                        }
+                    }
+                }
+                ++maxAssignments;
+            } else {
+                return false;
+            }
+            if (maxAssignments > 1) return false;
+            previousp = nodep;
+        }
+        return true;
+    }
+
     static AstNode* caseItemSupportedArcNode(AstCaseItem* itemp, AstVarScope* stateVscp,
-                                             bool inclCond) {
+                                             bool inclCond, bool allowMixed) {
         if (itemp->isDefault()) {
             if (!inclCond) return nullptr;
         }
@@ -1154,6 +1286,18 @@ class FsmDetectVisitor final : public VNVisitor {
         if (ifStateConstAssign(itemp->stmtsp(), stateVscp, thenValue, elseValue)) {
             return singleMeaningfulBranch(itemp->stmtsp());
         }
+        if (AstNodeAssign* const assp
+            = singleArmStateConstAssign(itemp->stmtsp(), stateVscp, thenValue)) {
+            return assp;
+        }
+        if (allowMixed) {
+            std::vector<MixedCaseTarget> targets;
+            unsigned maxAssignments = 0;
+            if (collectMixedCaseTargets(itemp->stmtsp(), stateVscp, targets, maxAssignments)
+                && !targets.empty()) {
+                return targets.front().assignp;
+            }
+        }
         return nullptr;
     }
 
@@ -1161,9 +1305,12 @@ class FsmDetectVisitor final : public VNVisitor {
     // items that assign to the recorded next-state variable.
     static AstNode* caseSupportedTransitionNode(AstCase* casep, AstVarScope* stateVscp,
                                                 bool inclCond) {
+        const AstVarRef* const selp = VN_CAST(casep->exprp(), VarRef);
+        const bool allowMixed = selp && selp->varScopep() != stateVscp;
         for (AstCaseItem* itemp = casep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), CaseItem)) {
-            if (AstNode* const nodep = caseItemSupportedArcNode(itemp, stateVscp, inclCond))
+            if (AstNode* const nodep
+                = caseItemSupportedArcNode(itemp, stateVscp, inclCond, allowMixed))
                 return nodep;
         }
         return nullptr;
@@ -1410,29 +1557,36 @@ class FsmDetectVisitor final : public VNVisitor {
         AstVarScope* nextVscp = nullptr;
         if (AstIf* const ifp = VN_CAST(nodep, If)) {
             if (!ifp->elsesp() || !isSimpleResetCond(ifp->condp())) return false;
+            AstNode* const thenNodep = singleMeaningfulBranch(ifp->thensp());
+            AstNode* const elseNodep = singleMeaningfulBranch(ifp->elsesp());
+            UASSERT_OBJ(thenNodep && elseNodep, ifp,
+                        "register reset match requires non-empty branches");
+            bool resetActiveLow = false;
+            AstNode* resetBranchp = thenNodep;
+            if (!nodeStateVarAssign(elseNodep, stateVscp, nextVscp)) {
+                if (!nodeStateVarAssign(thenNodep, stateVscp, nextVscp)) return false;
+                resetActiveLow = true;
+                resetBranchp = elseNodep;
+            }
             AstVarScope* resetStateVscp = nullptr;
             const ResetAssignStatus resetStatus
-                = collectConstStateAssigns(ifp->thensp(), resetStateVscp, cand.resetArcs());
+                = collectConstStateAssigns(resetBranchp, resetStateVscp, cand.resetArcs());
             const bool emptyResetBranch = resetStatus == ResetAssignStatus::EMPTY;
             if (emptyResetBranch) {
                 cand.resetArcs().clear();
             } else if (resetStatus == ResetAssignStatus::NONE) {
                 cand.resetArcs().clear();
                 FsmStateValue resetValue;
-                AstNode* const thenNodep = singleMeaningfulBranch(ifp->thensp());
-                UASSERT_OBJ(thenNodep, ifp, "reset fallback requires a non-empty reset branch");
                 AstNodeAssign* const resetAssp
-                    = directConstStateAssignNode(thenNodep, resetStateVscp, resetValue);
+                    = directConstStateAssignNode(resetBranchp, resetStateVscp, resetValue);
                 if (!resetAssp) return false;
                 cand.resetArcs().emplace_back(resetValue, resetAssp);
             } else if (resetStatus == ResetAssignStatus::MULTI_SAME_STATE) {
                 cand.resetArcs().clear();
             }
-            AstNode* const elseNodep = singleMeaningfulBranch(ifp->elsesp());
-            UASSERT_OBJ(elseNodep, ifp, "register reset match requires a non-empty commit branch");
-            if (!nodeStateVarAssign(elseNodep, stateVscp, nextVscp)) return false;
             if (!emptyResetBranch && resetStateVscp != stateVscp) return false;
             cand.resetCond() = describeResetCond(ifp->condp());
+            cand.resetCond().activeLow = resetActiveLow;
             cand.hasResetCond(cand.resetCond().varScopep != nullptr);
         } else {
             AstNodeExpr* resetCondp = nullptr;
@@ -1440,12 +1594,11 @@ class FsmDetectVisitor final : public VNVisitor {
             FsmStateValue resetValue;
             if (AstNodeAssign* const assp = directCondStateVarAssign(
                     nodep, stateVscp, nextVscp, resetCondp, resetActiveLow, resetValue)) {
-                // Inlined wrappers can normalize into a compact active-low
-                // assignment form that earlier direct-register FSM support did
-                // not accept. The pre-inline marker is the architectural fence:
-                // it lets wrapper-derived registers use that shape without
-                // changing the meaning of unrelated legacy RTL.
-                if (resetActiveLow && !stateVscp->varp()->attrFsmRegisterWrapper()) return false;
+                // Constant folding can collapse an ordinary reset if/else
+                // into this ternary commit when no other coverage mode has
+                // kept the branch intact. Accept the same simple reset signal
+                // for both wrapper and direct two-process registers.
+                if (!isSimpleResetCond(resetCondp)) return false;
                 cand.resetArcs().emplace_back(resetValue, assp);
                 cand.resetCond() = describeResetCond(resetCondp);
                 cand.resetCond().activeLow = resetActiveLow;
@@ -1460,6 +1613,7 @@ class FsmDetectVisitor final : public VNVisitor {
         cand.sampleVscp(stateVscp);
         cand.nextVscp(nextVscp);
         cand.senses() = describeSenTree(alwaysp->sentreep());
+        if (cand.senses().empty()) return false;
         cand.resetInclude(stateVscp->varp()->attrFsmResetArc());
         cand.inclCond(stateVscp->varp()->attrFsmArcInclCond());
         cand.fileline(alwaysp->fileline());
@@ -1595,9 +1749,11 @@ class FsmDetectVisitor final : public VNVisitor {
     static bool collectStateSpace(AstCase* casep, AstVarScope* stateVscp, AstVarScope* assignVscp,
                                   const std::vector<FsmResetArcDesc>& resetArcs,
                                   FsmStateSpace& stateSpace) {
+        const AstVarRef* const selp = VN_CAST(casep->exprp(), VarRef);
+        const bool allowMixed = selp && selp->varScopep() != assignVscp;
         return collectStateSpaceFromValues(
             casep, stateVscp, resetArcs, stateSpace,
-            [casep, assignVscp, &stateSpace](const auto& visitValuep) {
+            [casep, assignVscp, allowMixed, &stateSpace](const auto& visitValuep) {
                 for (AstCaseItem* itemp = casep->itemsp(); itemp;
                      itemp = VN_AS(itemp->nextp(), CaseItem)) {
                     if (!itemp->isDefault()) {
@@ -1618,6 +1774,21 @@ class FsmDetectVisitor final : public VNVisitor {
                             if (!visitValuep(condp->elsep())) return false;
                         } else if (!addOptionalTargetExprToStateSpace(assp->rhsp(), stateSpace)) {
                             return false;
+                        }
+                    } else {
+                        FsmStateValue targetValue;
+                        if (AstNodeAssign* const assp = singleArmStateConstAssign(
+                                itemp->stmtsp(), assignVscp, targetValue)) {
+                            if (!visitValuep(assp->rhsp())) return false;
+                        } else if (allowMixed) {
+                            std::vector<MixedCaseTarget> targets;
+                            unsigned maxAssignments = 0;
+                            if (collectMixedCaseTargets(itemp->stmtsp(), assignVscp, targets,
+                                                        maxAssignments)) {
+                                for (const MixedCaseTarget& target : targets) {
+                                    if (!visitValuep(target.valuep)) return false;
+                                }
+                            }
                         }
                     }
                 }
@@ -1662,7 +1833,7 @@ class FsmDetectVisitor final : public VNVisitor {
     // this helper are deliberate subset boundaries: they document shapes we do
     // not yet model in this PR and that future FSM-detection work may widen.
     static bool emitCaseItemArcs(FsmGraph& graph, AstCaseItem* itemp, AstVarScope* stateVscp,
-                                 const FsmStateSpace& stateSpace, bool inclCond) {
+                                 const FsmStateSpace& stateSpace, bool inclCond, bool allowMixed) {
         std::vector<std::pair<string, FsmStateValue>> froms;
         if (itemp->isDefault()) {
             if (!inclCond) return false;
@@ -1706,6 +1877,44 @@ class FsmDetectVisitor final : public VNVisitor {
                 }
             }
             return true;
+        }
+
+        if (AstNodeAssign* const assp
+            = singleArmStateConstAssign(itemp->stmtsp(), stateVscp, thenValue)) {
+            if (!validateKnownStateValue(assp, stateSpace, thenValue, "target")) return true;
+            for (const std::pair<string, FsmStateValue>& from : froms) {
+                // A no-else self-assignment is indistinguishable from the
+                // implicit hold, so it cannot provide a meaningful arc hit.
+                if (!itemp->isDefault() && from.second == thenValue) continue;
+                graph.addArc(from.second, thenValue, false, true, itemp->isDefault(),
+                             assp->fileline());
+            }
+            return true;
+        }
+
+        if (allowMixed) {
+            std::vector<MixedCaseTarget> targets;
+            unsigned maxAssignments = 0;
+            if (!collectMixedCaseTargets(itemp->stmtsp(), stateVscp, targets, maxAssignments)) {
+                return false;
+            }
+            std::unordered_set<string> emitted;
+            for (const MixedCaseTarget& target : targets) {
+                FsmStateValue toValue;
+                UASSERT_OBJ(constValueStatus(target.valuep, toValue) == ConstValueStatus::OK,
+                            target.assignp, "mixed FSM target should have been prevalidated");
+                if (!validateKnownStateValue(target.assignp, stateSpace, toValue, "target")) {
+                    return true;
+                }
+                for (const std::pair<string, FsmStateValue>& from : froms) {
+                    if (!itemp->isDefault() && from.second == toValue) continue;
+                    const string key = from.second.key() + ":" + toValue.key();
+                    if (!emitted.emplace(key).second) continue;
+                    graph.addArc(from.second, toValue, false, true, itemp->isDefault(),
+                                 target.assignp->fileline());
+                }
+            }
+            return !targets.empty();
         }
 
         return false;
@@ -1765,10 +1974,82 @@ class FsmDetectVisitor final : public VNVisitor {
         }
     }
 
+    // A guarded assignment after a two-process case can override its selected
+    // transition. A state-selective guard limits eligible sources; otherwise
+    // the runtime previous/current-state comparison records actual transitions.
+    static void addPostCaseOverrideArcs(FsmGraph& graph, AstNode* tailp, AstVarScope* stateVscp,
+                                        const FsmStateSpace& stateSpace) {
+        std::unordered_set<string> existing;
+        for (const V3GraphVertex& vertex : graph.vertices()) {
+            const FsmVertex* const fromp = vertex.as<FsmVertex>();
+            if (!fromp->isState()) continue;
+            for (const V3GraphEdge& edge : fromp->outEdges()) {
+                const FsmArcEdge* const arcp = edge.as<FsmArcEdge>();
+                if (arcp->isReset() || arcp->isDefault()) continue;
+                const FsmStateVertex* const top = arcp->top()->as<FsmStateVertex>();
+                existing.emplace(fromp->value().key() + ":" + top->value().key());
+            }
+        }
+        for (AstNode* nodep = tailp; nodep; nodep = nodep->nextp()) {
+            if (isIgnorableStmt(nodep)) continue;
+            AstIf* const ifp = VN_CAST(nodep, If);
+            if (!ifp || !ifp->condp()->isPure()) continue;
+            FsmStateComparison sourceCmp;
+            bool hasGuard = false;
+            const bool selectsSource
+                = resolveIfPredicate(ifp->condp(), FsmAliasMap{}, sourceCmp, hasGuard)
+                  && sourceCmp.stateVscp == graph.stateVarScopep();
+            bool readsState = false;
+            bool readsNextState = false;
+            ifp->condp()->foreach([&](AstVarRef* const refp) {
+                if (refp->varScopep() == graph.stateVarScopep()) readsState = true;
+                if (refp->varScopep() == stateVscp) readsNextState = true;
+            });
+            // A state-dependent guard cannot make every source state eligible.
+            // Handle a single state equality (possibly ANDed with other pure
+            // guards); defer more complex state/next-state predicates rather
+            // than inventing zero-hit arcs for unreachable sources.
+            if ((readsState && !selectsSource) || readsNextState) continue;
+            if (selectsSource
+                && !validateKnownStateValue(ifp, stateSpace, sourceCmp.value, "source")) {
+                continue;
+            }
+            std::vector<MixedCaseTarget> targets;
+            unsigned thenAssignments = 0;
+            unsigned elseAssignments = 0;
+            if (!collectMixedCaseTargets(ifp->thensp(), stateVscp, targets, thenAssignments)
+                || !collectMixedCaseTargets(ifp->elsesp(), stateVscp, targets, elseAssignments)) {
+                continue;
+            }
+            // If both branches write state_d, the case result is unobservable.
+            // Leave that more complex control flow to a separate analysis.
+            if (thenAssignments && elseAssignments) continue;
+            for (const MixedCaseTarget& target : targets) {
+                FsmStateValue toValue;
+                UASSERT_OBJ(constValueStatus(target.valuep, toValue) == ConstValueStatus::OK,
+                            target.assignp, "override FSM target should have been prevalidated");
+                if (!validateKnownStateValue(target.assignp, stateSpace, toValue, "target")) {
+                    continue;
+                }
+                // The O(states * targets) work corresponds to arcs that must
+                // actually be emitted when a global override has many targets.
+                for (const std::pair<string, FsmStateValue>& from : stateSpace.states) {
+                    if (selectsSource && !(from.second == sourceCmp.value)) continue;
+                    if (from.second == toValue) continue;
+                    const string key = from.second.key() + ":" + toValue.key();
+                    if (!existing.emplace(key).second) continue;
+                    graph.addArc(from.second, toValue, false, true, false,
+                                 target.assignp->fileline());
+                }
+            }
+        }
+    }
+
     // Turn one candidate case statement into the graph representation that the
     // later lowering phase will consume directly, while reviewers can still
     // inspect the extracted machine via DOT dumps.
-    void processCase(AstCase* casep, AstVarScope* assignVscp, const FsmRegisterCandidate& reg) {
+    void processCase(AstCase* casep, AstVarScope* assignVscp, const FsmRegisterCandidate& reg,
+                     AstNode* tailp = nullptr) {
         UASSERT_OBJ(assignVscp, casep, "FSM case processing requires a non-null assignment var");
         AstVarScope* const stateVscp = reg.stateVscp();
         FsmStateSpace stateSpace;
@@ -1793,11 +2074,14 @@ class FsmDetectVisitor final : public VNVisitor {
             }
             addResetArcs(*entry.graphp, reg.resetArcs(), stateSpace);
         }
+        const AstVarRef* const selp = VN_CAST(casep->exprp(), VarRef);
+        const bool allowMixed = selp && selp->varScopep() != assignVscp;
         for (AstCaseItem* itemp = casep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), CaseItem)) {
             emitCaseItemArcs(*entry.graphp, itemp, assignVscp, stateSpace,
-                             entry.graphp->inclCond());
+                             entry.graphp->inclCond(), allowMixed);
         }
+        if (allowMixed) addPostCaseOverrideArcs(*entry.graphp, tailp, assignVscp, stateSpace);
     }
 
     void processIfChain(const FsmIfChainCandidate& chain, AstVarScope* assignVscp,
@@ -1831,6 +2115,204 @@ class FsmDetectVisitor final : public VNVisitor {
         emitIfChainArcs(*entry.graphp, chain, assignVscp, stateSpace);
     }
 
+    // Four-state lowering turns case(state) into case(1'b1), with each item
+    // testing both the value and X/Z planes. Recover only that exact shape;
+    // arbitrary Boolean case conditions must not become invented FSM arcs.
+    static AstNodeExpr* stripFourstateCaseCast(AstNodeExpr* exprp) {
+        while (AstCCast* const castp = VN_CAST(exprp, CCast)) exprp = castp->lhsp();
+        return exprp;
+    }
+
+    static bool fourstatePlaneTest(AstNodeExpr* exprp, AstVarScope*& vscp, V3Number& value) {
+        exprp = stripFourstateCaseCast(exprp);
+        if (AstNot* const notp = VN_CAST(exprp, Not)) {
+            AstRedOr* const orp = VN_CAST(notp->lhsp(), RedOr);
+            AstVarRef* const refp = orp ? VN_CAST(orp->lhsp(), VarRef) : nullptr;
+            if (!refp) return false;
+            vscp = refp->varScopep();
+            value = V3Number{static_cast<AstNode*>(nullptr), vscp->width(), 0};
+            return true;
+        }
+        AstEq* const eqp = VN_CAST(exprp, Eq);
+        if (!eqp) return false;
+        AstVarRef* refp = VN_CAST(eqp->lhsp(), VarRef);
+        AstConst* constp = VN_CAST(eqp->rhsp(), Const);
+        if (!refp || !constp) {
+            refp = VN_CAST(eqp->rhsp(), VarRef);
+            constp = VN_CAST(eqp->lhsp(), Const);
+        }
+        if (!refp || !constp || constp->num().isAnyXZ()) return false;
+        vscp = refp->varScopep();
+        value = constp->num();
+        return value.width() == vscp->width();
+    }
+
+    static bool fourstateValue(AstVarScope* valueVscp, AstVarScope* xzVscp,
+                               const V3Number& valuePlane, const V3Number& xzPlane,
+                               FsmStateValue& result) {
+        if (!valueVscp || !xzVscp || valueVscp->varp()->fourstateComplementp() != xzVscp->varp()
+            || valuePlane.width() != xzPlane.width() || valuePlane.width() != valueVscp->width()) {
+            return false;
+        }
+        V3Number number{static_cast<AstNode*>(nullptr), valuePlane.width(), 0};
+        for (int bit = 0; bit < number.width(); ++bit) {
+            const bool one = valuePlane.bitIs1(bit);
+            number.setBit(bit, xzPlane.bitIs1(bit) ? (one ? 'x' : 'z') : one);
+        }
+        result = FsmStateValue{number};
+        return true;
+    }
+
+    static bool fourstateCaseItemValue(AstNodeExpr* exprp, AstVarScope*& valueVscp,
+                                       AstVarScope*& xzVscp, FsmStateValue& result) {
+        AstLogAnd* const andp = VN_CAST(stripFourstateCaseCast(exprp), LogAnd);
+        if (!andp) return false;
+        AstVarScope* leftVscp = nullptr;
+        AstVarScope* rightVscp = nullptr;
+        V3Number left{static_cast<AstNode*>(nullptr), 1, 0};
+        V3Number right{static_cast<AstNode*>(nullptr), 1, 0};
+        if (!fourstatePlaneTest(andp->lhsp(), leftVscp, left)
+            || !fourstatePlaneTest(andp->rhsp(), rightVscp, right)) {
+            return false;
+        }
+        if (leftVscp->varp()->fourstateComplementp() == rightVscp->varp()) {
+            valueVscp = leftVscp;
+            xzVscp = rightVscp;
+            return fourstateValue(valueVscp, xzVscp, left, right, result);
+        }
+        valueVscp = rightVscp;
+        xzVscp = leftVscp;
+        return fourstateValue(valueVscp, xzVscp, right, left, result);
+    }
+
+    static bool fourstatePairAssign(AstNode* stmtsp, AstVarScope* valueVscp, AstVarScope* xzVscp,
+                                    FsmStateValue& result) {
+        AstNodeAssign* assigns[2] = {nullptr, nullptr};
+        size_t count = 0;
+        for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (isIgnorableStmt(nodep)) continue;
+            AstNodeAssign* const assp = VN_CAST(nodep, NodeAssign);
+            if (!assp || count == 2) return false;
+            assigns[count++] = assp;
+        }
+        if (count != 2) return false;
+        const V3Number* valueNum = nullptr;
+        const V3Number* xzNum = nullptr;
+        for (AstNodeAssign* const assp : assigns) {
+            AstVarRef* const refp = VN_CAST(assp->lhsp(), VarRef);
+            AstConst* const constp = VN_CAST(assp->rhsp(), Const);
+            if (!refp || !constp || constp->num().isAnyXZ()) return false;
+            if (refp->varScopep() == valueVscp) {
+                if (valueNum) return false;
+                valueNum = &constp->num();
+            } else if (refp->varScopep() == xzVscp) {
+                if (xzNum) return false;
+                xzNum = &constp->num();
+            } else {
+                return false;
+            }
+        }
+        return valueNum && xzNum && fourstateValue(valueVscp, xzVscp, *valueNum, *xzNum, result);
+    }
+
+    struct FourstateArc final {
+        FsmStateValue from;
+        FsmStateValue to;
+        bool isDefault = false;
+        FileLine* flp = nullptr;
+    };
+
+    // Recognize one-block direct transitions after V3Fourstate has split the
+    // state register. Validate the whole graph before creating any coverage
+    // declarations, so a partially supported case cannot report false arcs.
+    bool processFourstateCase(AstAlways* alwaysp, AstCase* casep, AstNodeExpr* resetCondp,
+                              AstVarScope*& stateVscp) {
+        AstConst* const caseExprp = VN_CAST(casep->exprp(), Const);
+        if (!caseExprp || !caseExprp->num().isEqOne()) return false;
+        AstVarScope* xzVscp = nullptr;
+        std::vector<FourstateArc> arcs;
+        std::vector<FsmStateValue> states;
+        std::unordered_set<string> seen;
+        std::unordered_set<string> sourceSeen;
+        AstCaseItem* defaultItemp = nullptr;
+        for (AstCaseItem* itemp = casep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            if (itemp->isDefault()) {
+                if (defaultItemp) return false;
+                defaultItemp = itemp;
+                continue;
+            }
+            FsmStateValue target;
+            for (AstNodeExpr* condp = itemp->condsp(); condp;
+                 condp = VN_AS(condp->nextp(), NodeExpr)) {
+                AstVarScope* valueScopep = nullptr;
+                AstVarScope* xzScopep = nullptr;
+                FsmStateValue source;
+                if (!fourstateCaseItemValue(condp, valueScopep, xzScopep, source)) return false;
+                if (stateVscp && (valueScopep != stateVscp || xzScopep != xzVscp)) return false;
+                stateVscp = valueScopep;
+                xzVscp = xzScopep;
+                if (!fourstatePairAssign(itemp->stmtsp(), stateVscp, xzVscp, target)) return false;
+                if (!sourceSeen.emplace(source.key()).second) return false;
+                if (seen.emplace(source.key()).second) states.push_back(source);
+                if (seen.emplace(target.key()).second) states.push_back(target);
+                arcs.push_back(FourstateArc{source, target, false, itemp->fileline()});
+            }
+        }
+        if (!stateVscp || states.size() < 2) return false;
+        if (defaultItemp) {
+            FsmStateValue target;
+            if (fourstatePairAssign(defaultItemp->stmtsp(), stateVscp, xzVscp, target)) {
+                if (seen.emplace(target.key()).second) states.push_back(target);
+                if (stateVscp->varp()->attrFsmArcInclCond()) {
+                    arcs.push_back(
+                        FourstateArc{FsmStateValue{}, target, true, defaultItemp->fileline()});
+                }
+            } else if (skipLeadingIgnorableStmt(defaultItemp->stmtsp())) {
+                return false;
+            }
+        }
+        FsmStateValue resetValue;
+        bool hasReset = false;
+        AstNode* resetBranchp = nullptr;
+        bool resetActiveLow = false;
+        if (resetCondp) {
+            AstIf* const firstIfp = VN_CAST(skipLeadingIgnorableStmt(alwaysp->stmtsp()), If);
+            if (!firstIfp) return false;
+            resetActiveLow = casep == firstIfp->thensp();
+            resetBranchp = resetActiveLow ? firstIfp->elsesp() : firstIfp->thensp();
+            hasReset = fourstatePairAssign(resetBranchp, stateVscp, xzVscp, resetValue);
+            if (!hasReset) return false;
+            if (seen.emplace(resetValue.key()).second) states.push_back(resetValue);
+        }
+        DetectedFsm& entry = m_state.fsmFor(stateVscp);
+        if (entry.graphp) return false;
+        entry.graphp.reset(new FsmGraph{});
+        FsmGraph& graph = *entry.graphp;
+        graph.scopep(stateVscp->scopep());
+        graph.stateAlwaysp(alwaysp);
+        graph.stateVarName(stateVscp->prettyName());
+        graph.stateVarInternalName(stateVscp->varp()->name());
+        graph.stateVarScopep(stateVscp);
+        graph.sampleVarScopep(stateVscp);
+        graph.stateXzVarScopep(xzVscp);
+        graph.senses() = describeSenTree(alwaysp->sentreep());
+        graph.resetCond() = describeResetCond(resetCondp);
+        graph.resetCond().activeLow = resetActiveLow;
+        graph.hasResetCond(resetCondp != nullptr);
+        graph.resetInclude(stateVscp->varp()->attrFsmResetArc());
+        graph.inclCond(stateVscp->varp()->attrFsmArcInclCond());
+        graph.fileline(casep->fileline());
+        for (const FsmStateValue& value : states) graph.addStateVertex(value.ascii(), value);
+        if (hasReset) {
+            graph.addArc(FsmStateValue{}, resetValue, true, false, false,
+                         resetBranchp->fileline());
+        }
+        for (const FourstateArc& arc : arcs)
+            graph.addArc(arc.from, arc.to, false, false, arc.isDefault, arc.flp);
+        return true;
+    }
+
     // Find the first supported FSM candidate in a clocked always block, warn on
     // additional candidates, and attach reset arcs when present. Candidate
     // filtering stays narrow on purpose: we prefer to skip ambiguous shapes now
@@ -1840,19 +2322,30 @@ class FsmDetectVisitor final : public VNVisitor {
         const RegisterAlwaysAnalyzer analyzer{oneBlock.scopep()};
         AstAlways* const alwaysp = oneBlock.alwaysp();
         if (!alwaysp->sentreep() || !alwaysp->sentreep()->hasEdge()) return;
+        if (describeSenTree(alwaysp->sentreep()).empty()) return;
         const std::vector<std::pair<AstCase*, AstNodeExpr*>> candidates
             = analyzer.oneBlockCandidates(alwaysp);
 
         FsmCaseCandidate firstCand;
         for (const std::pair<AstCase*, AstNodeExpr*>& cand : candidates) {
             AstVarRef* const selp = VN_CAST(cand.first->exprp(), VarRef);
-            AstVarScope* const vscp = selp ? selp->varScopep() : nullptr;
-            if (!vscp) continue;
+            if (!selp) {
+                AstVarScope* vscp = nullptr;
+                if (!firstCand.stateVscp
+                    && processFourstateCase(alwaysp, cand.first, cand.second, vscp)) {
+                    firstCand.warnNodep = cand.first;
+                    firstCand.stateVscp = vscp;
+                }
+                continue;
+            }
+            AstVarScope* const vscp = selp->varScopep();
             if (!firstCand.stateVscp) {
                 firstCand.warnNodep = cand.first;
                 firstCand.stateVscp = vscp;
                 FsmRegisterCandidate reg;
-                analyzer.buildOneBlockCandidate(alwaysp, vscp, cand.second, reg);
+                AstIf* const firstIfp = VN_CAST(skipLeadingIgnorableStmt(alwaysp->stmtsp()), If);
+                const bool resetActiveLow = firstIfp && cand.first == firstIfp->thensp();
+                analyzer.buildOneBlockCandidate(alwaysp, vscp, cand.second, resetActiveLow, reg);
                 processCase(cand.first, vscp, reg);
             } else if (vscp != firstCand.stateVscp) {
                 cand.first->v3warn(FSMMULTI,
@@ -1885,7 +2378,9 @@ class FsmDetectVisitor final : public VNVisitor {
                 firstCand.warnNodep = cand.first;
                 firstCand.stateVscp = vscp;
                 FsmRegisterCandidate reg;
-                analyzer.buildOneBlockCandidate(alwaysp, vscp, cand.second, reg);
+                AstIf* const firstIfp = VN_CAST(skipLeadingIgnorableStmt(alwaysp->stmtsp()), If);
+                const bool resetActiveLow = firstIfp && cand.first == firstIfp->thensp();
+                analyzer.buildOneBlockCandidate(alwaysp, vscp, cand.second, resetActiveLow, reg);
                 processIfChain(chain, vscp, reg);
             } else if (vscp != firstCand.stateVscp) {
                 cand.first->v3warn(FSMMULTI,
@@ -1941,7 +2436,7 @@ class FsmDetectVisitor final : public VNVisitor {
                 }
                 firstCand.warnNodep = matchedWarnNodep;
                 firstCand.stateVscp = const_cast<AstVarScope*>(matchedp->stateVscp());
-                processCase(casep, matchedp->nextVscp(), *matchedp);
+                processCase(casep, matchedp->nextVscp(), *matchedp, casep->nextp());
                 continue;
             }
             if (matchedp->stateVscp() != firstCand.stateVscp) {
@@ -2098,6 +2593,46 @@ class FsmLowerVisitor final {
         return new AstConst{flp, num};
     }
 
+    // Four-state variables were split before this pass. Rebuild each encoded
+    // constant as a value-plane/XZ-plane pair; no new four-state AST expression
+    // may be introduced after V3Fourstate.
+    static AstConst* makeStatePlaneConst(FileLine* flp, AstVarScope* vscp,
+                                         const FsmStateValue& value, bool xzPlane) {
+        V3Number num{static_cast<AstNode*>(nullptr), vscp->width(), 0};
+        for (int bit = 0; bit < num.width(); ++bit) {
+            const bool one = xzPlane ? value.num().bitIsXZ(bit)
+                                     : value.num().bitIs1(bit) || value.num().bitIsX(bit);
+            num.setBit(bit, one);
+        }
+        return new AstConst{flp, num};
+    }
+
+    static AstNodeExpr* makeStateEq(FileLine* flp, AstVarScope* valueVscp, AstVarScope* xzVscp,
+                                    const FsmStateValue& value) {
+        if (!xzVscp) {
+            return new AstEq{flp, new AstVarRef{flp, valueVscp, VAccess::READ},
+                             makeStateConst(flp, valueVscp, value)};
+        }
+        return new AstLogAnd{flp,
+                             new AstEq{flp, new AstVarRef{flp, valueVscp, VAccess::READ},
+                                       makeStatePlaneConst(flp, valueVscp, value, false)},
+                             new AstEq{flp, new AstVarRef{flp, xzVscp, VAccess::READ},
+                                       makeStatePlaneConst(flp, xzVscp, value, true)}};
+    }
+
+    static AstNodeExpr* makeStateNeq(FileLine* flp, AstVarScope* valueVscp, AstVarScope* xzVscp,
+                                     const FsmStateValue& value) {
+        if (!xzVscp) {
+            return new AstNeq{flp, new AstVarRef{flp, valueVscp, VAccess::READ},
+                              makeStateConst(flp, valueVscp, value)};
+        }
+        return new AstLogOr{flp,
+                            new AstNeq{flp, new AstVarRef{flp, valueVscp, VAccess::READ},
+                                       makeStatePlaneConst(flp, valueVscp, value, false)},
+                            new AstNeq{flp, new AstVarRef{flp, xzVscp, VAccess::READ},
+                                       makeStatePlaneConst(flp, xzVscp, value, true)}};
+    }
+
     // Build guards incrementally without forcing callers to special-case the
     // first predicate; this keeps emitted state/arc conditions readable.
     static AstNodeExpr* andExpr(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
@@ -2116,9 +2651,12 @@ class FsmLowerVisitor final {
     static AstSenTree* buildSenTree(FileLine* flp, const std::vector<FsmSenDesc>& senses) {
         AstSenTree* const sentreep = new AstSenTree{flp, nullptr};
         for (const FsmSenDesc& sense : senses) {
-            AstSenItem* const senItemp
-                = new AstSenItem{flp, VEdgeType{sense.edgeType},
-                                 new AstVarRef{flp, sense.varScopep, VAccess::READ}};
+            AstNodeExpr* const exprp
+                = sense.fourStateExprp ? sense.fourStateExprp->cloneTree(false)
+                                       : static_cast<AstNodeExpr*>(
+                                             new AstVarRef{flp, sense.varScopep, VAccess::READ});
+            AstSenItem* const senItemp = new AstSenItem{flp, VEdgeType{sense.edgeType}, exprp};
+            senItemp->fourStateEdge(sense.fourStateEdge);
             sentreep->addSensesp(senItemp);
         }
         return sentreep;
@@ -2134,12 +2672,21 @@ class FsmLowerVisitor final {
         AstScope* const scopep = graph.scopep();
         AstVarScope* const stateVscp = graph.stateVarScopep();
         AstVarScope* const sampleVscp = graph.sampleVarScopep();
+        AstVarScope* const sampleXzVscp = graph.stateXzVarScopep();
         FileLine* const flp = graph.fileline();
         AstNodeModule* const modp = scopep->modp();
         AstNodeDType* const prevDTypep = scopep->findLogicDType(
             sampleVscp->width(), sampleVscp->width(), sampleVscp->dtypep()->numeric());
         const std::string tmpName = m_fsmBuildNames.get(stateVscp->varp()->shortName());
         AstVarScope* const prevVscp = scopep->createTemp(tmpName, prevDTypep);
+        AstVarScope* prevXzVscp = nullptr;
+        if (sampleXzVscp) {
+            AstNodeDType* const prevXzDTypep = scopep->findLogicDType(
+                sampleXzVscp->width(), sampleXzVscp->width(), sampleXzVscp->dtypep()->numeric());
+            prevXzVscp = scopep->createTemp(m_fsmBuildNames.get(tmpName + "__Vxz"), prevXzDTypep);
+            sampleXzVscp->optimizeLifePost(true);
+            prevXzVscp->optimizeLifePost(true);
+        }
         // The saved previous-state temp crosses the scheduler's pre/post split
         // in the same way as Verilator's built-in NBA shadow variables, so keep
         // both vars marked as post-life participants for stable MT ordering.
@@ -2153,9 +2700,14 @@ class FsmLowerVisitor final {
         initActivep->senTreeStorep(initActivep->sentreep());
         // Seed the previous-state temp during initialization so the first
         // clock edge compares against a defined state value.
-        initActivep->addStmtsp(new AstInitialStatic{
+        AstInitialStatic* const initp = new AstInitialStatic{
             flp, new AstAssign{flp, new AstVarRef{flp, prevVscp, VAccess::WRITE},
-                               new AstVarRef{flp, sampleVscp, VAccess::READ}}});
+                               new AstVarRef{flp, sampleVscp, VAccess::READ}}};
+        if (prevXzVscp) {
+            initp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, prevXzVscp, VAccess::WRITE},
+                                           new AstVarRef{flp, sampleXzVscp, VAccess::READ}});
+        }
+        initActivep->addStmtsp(initp);
         scopep->addBlocksp(initActivep);
 
         AstAlwaysPost* const covPostp = new AstAlwaysPost{flp};
@@ -2169,6 +2721,11 @@ class FsmLowerVisitor final {
             AstNode* const bodysp = alwaysp->stmtsp()->unlinkFrBackWithNext();
             alwaysp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, prevVscp, VAccess::WRITE},
                                              new AstVarRef{flp, sampleVscp, VAccess::READ}});
+            if (prevXzVscp) {
+                alwaysp->addStmtsp(new AstAssign{flp,
+                                                 new AstVarRef{flp, prevXzVscp, VAccess::WRITE},
+                                                 new AstVarRef{flp, sampleXzVscp, VAccess::READ}});
+            }
             alwaysp->addStmtsp(bodysp);
         } else {
             // Wrapper-derived register candidates do not have a parent
@@ -2197,11 +2754,8 @@ class FsmLowerVisitor final {
             declp->hier(scopep->prettyName());
             modp->addStmtsp(declp);
             AstNodeExpr* const guardp
-                = andExpr(flp,
-                          new AstNeq{flp, new AstVarRef{flp, prevVscp, VAccess::READ},
-                                     makeStateConst(flp, prevVscp, statep->value())},
-                          new AstEq{flp, new AstVarRef{flp, sampleVscp, VAccess::READ},
-                                    makeStateConst(flp, sampleVscp, statep->value())});
+                = andExpr(flp, makeStateNeq(flp, prevVscp, prevXzVscp, statep->value()),
+                          makeStateEq(flp, sampleVscp, sampleXzVscp, statep->value()));
             covPostp->addStmtsp(new AstIf{flp, guardp, new AstCoverInc{flp, declp}});
         }
 
@@ -2241,8 +2795,7 @@ class FsmLowerVisitor final {
                     guardp = buildResetCond(flp, graph.resetCond().varScopep, graph.resetCond());
                     guardp
                         = andExpr(flp, guardp,
-                                  new AstEq{flp, new AstVarRef{flp, sampleVscp, VAccess::READ},
-                                            makeStateConst(flp, sampleVscp, toStatep->value())});
+                                  makeStateEq(flp, sampleVscp, sampleXzVscp, toStatep->value()));
                 } else if (fromVertexp->isDefaultAny()) {
                     // Synthetic default arcs mean "none of the explicit
                     // source states matched", so rebuild that as a conjunction
@@ -2252,20 +2805,15 @@ class FsmLowerVisitor final {
                         if (!stateVertexp->isState()) continue;
                         guardp = andExpr(
                             flp, guardp,
-                            new AstNeq{flp, new AstVarRef{flp, prevVscp, VAccess::READ},
-                                       makeStateConst(flp, prevVscp, stateVertexp->value())});
+                            makeStateNeq(flp, prevVscp, prevXzVscp, stateVertexp->value()));
                     }
                     guardp
                         = andExpr(flp, guardp,
-                                  new AstEq{flp, new AstVarRef{flp, sampleVscp, VAccess::READ},
-                                            makeStateConst(flp, sampleVscp, toStatep->value())});
+                                  makeStateEq(flp, sampleVscp, sampleXzVscp, toStatep->value()));
                 } else {
-                    guardp
-                        = andExpr(flp,
-                                  new AstEq{flp, new AstVarRef{flp, prevVscp, VAccess::READ},
-                                            makeStateConst(flp, prevVscp, fromVertexp->value())},
-                                  new AstEq{flp, new AstVarRef{flp, sampleVscp, VAccess::READ},
-                                            makeStateConst(flp, sampleVscp, toStatep->value())});
+                    guardp = andExpr(
+                        flp, makeStateEq(flp, prevVscp, prevXzVscp, fromVertexp->value()),
+                        makeStateEq(flp, sampleVscp, sampleXzVscp, toStatep->value()));
                 }
                 covPostp->addStmtsp(new AstIf{flp, guardp, new AstCoverInc{flp, declp}});
             }
@@ -2273,6 +2821,11 @@ class FsmLowerVisitor final {
         if (updatePrevAfterPost) {
             covPostp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, prevVscp, VAccess::WRITE},
                                               new AstVarRef{flp, sampleVscp, VAccess::READ}});
+            if (prevXzVscp) {
+                covPostp->addStmtsp(
+                    new AstAssign{flp, new AstVarRef{flp, prevXzVscp, VAccess::WRITE},
+                                  new AstVarRef{flp, sampleXzVscp, VAccess::READ}});
+            }
         }
 
         AstSenTree* const sentreep = buildSenTree(flp, graph.senses());

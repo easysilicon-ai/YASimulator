@@ -1,0 +1,15 @@
+%Warning-COVERIGN: t/t_covergroup_cross_select_unsup.v:15:12: Unsupported: non-constant or unresolvable explicit coverage cross selection
+                                                            : ... note: In instance 't'
+   15 |       bins missing = binsof(not_here);
+      |            ^~~~~~~
+                   ... For warning description see https://verilator.org/warn/COVERIGN?v=latest
+                   ... Use "/* verilator lint_off COVERIGN */" and lint_on around source to disable this message.
+%Warning-COVERIGN: t/t_covergroup_cross_select_unsup.v:16:12: Unsupported: non-constant or unresolvable explicit coverage cross selection
+                                                            : ... note: In instance 't'
+   16 |       bins dynamic = binsof(cp_a) intersect {a};
+      |            ^~~~~~~
+%Warning-COVERIGN: t/t_covergroup_cross_select_unsup.v:17:12: Unsupported: non-constant or unresolvable explicit coverage cross selection
+                                                            : ... note: In instance 't'
+   17 |       bins hidden_dynamic = binsof(cp_a) intersect {2}
+      |            ^~~~~~~~~~~~~~
+%Error: Exiting due to

@@ -192,7 +192,8 @@ void VlTriggerScheduler::moveToResumeQueue(const char* eventDescription) {
     if (!m_fired.empty()) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Moving to resume queue processes waiting for %s:\n",
                                 eventDescription);
-                    for (const auto& susp : m_fired) {
+                    for (const auto& susp
+                         : m_fired) {
                         VL_DBG_MSGF("           - ");
                         susp.dump();
                     });
@@ -211,7 +212,8 @@ void VlTriggerScheduler::ready(const char* eventDescription) {
     if (!m_awaiting.empty()) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("         Committing processes waiting for %s:\n", eventDescription);
-            for (const auto& susp : m_awaiting) {
+            for (const auto& susp
+                 : m_awaiting) {
                 VL_DBG_MSGF("           - ");
                 susp.dump();
             });
@@ -289,7 +291,8 @@ bool VlDynamicTriggerScheduler::evaluate() {
 void VlDynamicTriggerScheduler::doPostUpdates() {
     VL_DEBUG_IF(if (!m_post.empty())
                     VL_DBG_MSGF("         Doing post updates for processes:\n");  //
-                for (const auto& susp : m_post) {
+                for (const auto& susp
+                     : m_post) {
                     VL_DBG_MSGF("           - ");
                     susp.dump();
                 });
@@ -303,7 +306,8 @@ void VlDynamicTriggerScheduler::doPostUpdates() {
 
 void VlDynamicTriggerScheduler::resume() {
     VL_DEBUG_IF(if (!m_triggered.empty()) VL_DBG_MSGF("         Resuming processes:\n");  //
-                for (const auto& susp : m_triggered) {
+                for (const auto& susp
+                     : m_triggered) {
                     VL_DBG_MSGF("           - ");
                     susp.dump();
                 });
@@ -344,9 +348,9 @@ void VlProcess::forkSyncOnKillClear(VlForkSyncState* forkSyncp) {
 }
 
 void VlProcess::flushDeferredAssertions() {
-    // Disabling a child can destroy its coroutine and detach it, so iterate over a copy.
-    const std::set<VlProcess*> children = m_children;
-    for (VlProcess* const childp : children) {
+    // Disabling a child can destroy another child, so retain them while iterating.
+    const std::vector<VlProcessRef> children = childrenSnapshot();
+    for (const VlProcessRef& childp : children) {
         if (childp->deferredAssertionReport() && !childp->completed()) childp->disable();
     }
 }
@@ -388,6 +392,14 @@ void VlProcess::resume() {
 }
 
 void VlProcess::state(int s) {
+    // Dynamic waits repeatedly switch between RUNNING and WAITING.
+    if (VL_LIKELY(s != KILLED)) {
+        m_state = s;
+        return;
+    }
+    // A kill callback can release the last external reference to this process.
+    const VlProcessRef selfp = (s == KILLED) ? shared_from_this() : VlProcessRef{};
+    static_cast<void>(selfp);
     if (s == KILLED && m_state != KILLED && m_state != FINISHED && m_forkSyncOnKillp
         && !m_forkSyncOnKillDone) {
         m_forkSyncOnKillDone = true;
@@ -412,10 +424,9 @@ void VlProcess::state(int s) {
             if (m_schedulerp) m_schedulerp->release(this);
         }
         // Kill cascades to all descendant processes (IEEE 1800-2023 9.7).
-        // childp->state(KILLED) may destroy the child's coroutines and release the last
-        // reference to the child, detaching it from m_children, so iterate over a copy.
-        const std::set<VlProcess*> children = m_children;
-        for (VlProcess* const childp : children) childp->state(KILLED);
+        // A callback from one child can destroy another. Retain the entire snapshot.
+        const std::vector<VlProcessRef> children = childrenSnapshot();
+        for (const VlProcessRef& childp : children) childp->state(KILLED);
     }
 }
 

@@ -269,6 +269,11 @@ inline bool VlClassRef<`systemc_class_name>::operator<(const VlClassRef<`systemc
     bit get_inst_coverage;
   } vl_covergroup_options_t;
 
+  // Exposes a named coverpoint's instance options through cg.cp.option.*.
+  typedef struct {
+    vl_covergroup_options_t option;
+  } vl_coverpoint_t;
+
   typedef struct {
     int weight;
     int goal;

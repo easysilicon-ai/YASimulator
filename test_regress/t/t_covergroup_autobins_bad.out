@@ -35,11 +35,11 @@
                                            : ... note: In instance 't'
    42 |       bins b_range2 = {[0:size_var]};  
       |                        ^
-%Error: t/t_covergroup_autobins_bad.v:43:18: Non-constant expression in bin range; values must be constants
+%Error: t/t_covergroup_autobins_bad.v:43:18: Non-constant expression in bin range; values must be constants or constructor arguments
                                            : ... note: In instance 't'
    43 |       bins b2 = {size_var};   
       |                  ^~~~~~~~
-%Error: t/t_covergroup_autobins_bad.v:44:26: Non-constant expression in bin range; values must be constants
+%Error: t/t_covergroup_autobins_bad.v:44:26: Non-constant expression in bin range; values must be constants or constructor arguments
                                            : ... note: In instance 't'
    44 |       ignore_bins ign = {size_var};   
       |                          ^~~~~~~~
@@ -85,7 +85,7 @@
                                                       : ... note: In instance 't'
    73 |       bins b_huge[] = {[0:$]};   
       |            ^~~~~~
-%Error: t/t_covergroup_autobins_bad.v:84:41: Non-constant expression in bin range; values must be constants
+%Error: t/t_covergroup_autobins_bad.v:84:41: Non-constant expression in bin range; values must be constants or constructor arguments
                                            : ... note: In instance 't'
    84 |     cp_a: coverpoint cp_expr {bins x = {size_var};}
       |                                         ^~~~~~~~

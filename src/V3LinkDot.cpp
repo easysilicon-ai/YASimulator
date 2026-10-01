@@ -5272,6 +5272,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER(m_randMethodCallp);
         {
             m_ds.init(m_curSymp);
+            bool deferRandomizeMembers = false;
             if (nodep->name() == "randomize" && (nodep->argsp() || nodep->withp())) {
                 m_randMethodCallp = nodep;
                 const AstNodeDType* fromDtp = nodep->fromp()->dtypep();
@@ -5293,11 +5294,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         }
                     }
                 }
-                if (m_statep->forPrimary() && isParamedClassRefDType(fromDtp)) {
+                const AstClassRefDType* const classDtp
+                    = fromDtp ? VN_CAST(fromDtp->skipRefp(), ClassRefDType) : nullptr;
+                if (m_statep->forPrimary() && fromDtp
+                    && (isParamedClassRefDType(fromDtp)
+                        || (classDtp && m_extendsParam.count(classDtp->classp())))) {
                     m_ds.m_unresolvedClass = true;
+                    deferRandomizeMembers = true;
                 } else if (fromDtp) {
-                    const AstClassRefDType* const classDtp
-                        = VN_CAST(fromDtp->skipRefp(), ClassRefDType);
                     if (!classDtp)
                         nodep->v3error("'randomize() with' on a non-class-instance "
                                        << fromDtp->prettyNameQ());
@@ -5305,7 +5309,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         m_randSymp = m_statep->getNodeSym(classDtp->classp());
                 }
             }
-            iterateChildren(nodep);
+            // Before parameterized inheritance is elaborated, the target's
+            // inherited symbols are absent.  Resolving the with-clause now
+            // could incorrectly bind an unqualified name in the caller.
+            if (deferRandomizeMembers) {
+                iterate(nodep->fromp());
+            } else {
+                iterateChildren(nodep);
+            }
         }
     }
     void visit(AstVar* nodep) override {

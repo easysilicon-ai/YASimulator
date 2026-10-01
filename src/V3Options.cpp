@@ -1063,9 +1063,6 @@ void V3Options::notify() VL_MT_DISABLED {
         if (systemC()) { cmdfl->v3error("Unsupported: --fourstate with SystemC output"); }
         if (savable()) { cmdfl->v3error("Unsupported: --fourstate with --savable"); }
         if (traceEnabledSaif()) { cmdfl->v3error("Unsupported: --fourstate with --trace-saif"); }
-        if (coverageToggle() || coverageExpr() || coverageFsm()) {
-            cmdfl->v3error("Unsupported: --fourstate with toggle, expression, or FSM coverage");
-        }
     }
 
     if (coverage() && savable()) {

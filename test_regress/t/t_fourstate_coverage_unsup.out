@@ -1,3 +1,0 @@
-%Error: Unsupported: --fourstate with toggle, expression, or FSM coverage
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: Exiting due to

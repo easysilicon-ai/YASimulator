@@ -65,6 +65,7 @@ class LinkParseVisitor final : public VNVisitor {
     AstNodeExpr* m_defaultOutSkewp = nullptr;  // Current default output skew
     int m_anonUdpId = 0;  // Counter for anonymous UDP instances
     int m_coverpointNum = 0;  // Counter for unnamed coverpoints within current covergroup
+    std::set<AstCoverpoint*> m_implicitCrossCoverpoints;  // No public option member for these
     int m_genblkAbove = 0;  // Begin block number of if/case/for above
     int m_genblkNum = 0;  // Begin block number, 0=none seen
     int m_beginDepth = 0;  // How many begin blocks above current node within current AstNodeModule
@@ -537,8 +538,7 @@ class LinkParseVisitor final : public VNVisitor {
                 AstAssign* const assp
                     = new AstAssign{newfl, new AstParseRef{newfl, nodep->name()}, createValuep()};
                 if (nodep->lifetime().isAutomatic()
-                    || (m_ftaskp
-                        && (VN_IS(m_ftaskp, Property) || VN_IS(m_ftaskp, Sequence)))) {
+                    || (m_ftaskp && (VN_IS(m_ftaskp, Property) || VN_IS(m_ftaskp, Sequence)))) {
                     // Property and sequence locals have one initializer execution per
                     // evaluation attempt. Their declaration nodes deliberately retain NONE
                     // lifetime until assertion lowering places them in an automatic attempt
@@ -1324,6 +1324,38 @@ class LinkParseVisitor final : public VNVisitor {
             cgClassp->addMembersp(memberp);
         }
 
+        // A cross item may name a variable instead of an explicit coverpoint.  Such an
+        // item creates one implicit coverpoint shared by all crosses of that variable.
+        // Collect explicit names first so declaration order does not affect resolution.
+        std::set<string> coverpointNames;
+        for (AstNode* itemp = nodep->membersp(); itemp; itemp = itemp->nextp()) {
+            const AstCoverpoint* const cpp = VN_CAST(itemp, Coverpoint);
+            if (!cpp) continue;
+            string name = cpp->name();
+            if (name.empty()) {
+                const AstParseRef* const refp = VN_CAST(cpp->exprp(), ParseRef);
+                if (refp) name = refp->name();
+            }
+            if (!name.empty()) coverpointNames.insert(name);
+        }
+        std::vector<std::pair<FileLine*, string>> implicitCrossItems;
+        for (AstNode* itemp = nodep->membersp(); itemp; itemp = itemp->nextp()) {
+            const AstCoverCross* const crossp = VN_CAST(itemp, CoverCross);
+            if (!crossp) continue;
+            for (AstNode* refNodep = crossp->itemsp(); refNodep; refNodep = refNodep->nextp()) {
+                const AstCoverpointRef* const refp = VN_AS(refNodep, CoverpointRef);
+                if (!refp->exprp() && coverpointNames.insert(refp->name()).second) {
+                    implicitCrossItems.emplace_back(refp->fileline(), refp->name());
+                }
+            }
+        }
+        for (const auto& item : implicitCrossItems) {
+            AstCoverpoint* const cpp = new AstCoverpoint{item.first, item.second,
+                                                         new AstParseRef{item.first, item.second}};
+            nodep->addMembersp(cpp);
+            m_implicitCrossCoverpoints.insert(cpp);
+        }
+
         // Create the constructor; detach membersp (coverage body) and use as its body
         AstFunc* const newFuncp = new AstFunc{nodep->fileline(), "new", nullptr, nullptr};
         newFuncp->fileline()->warnOff(V3ErrorCode::NORETURN, true);
@@ -1351,6 +1383,8 @@ class LinkParseVisitor final : public VNVisitor {
 
     void visit(AstCoverpoint* nodep) override {
         cleanFileline(nodep);
+        const bool namedCoverpoint
+            = !nodep->name().empty() && m_implicitCrossCoverpoints.erase(nodep) == 0;
         // Give every coverpoint a guaranteed-unique, deterministic name so all downstream
         // consumers (generated bin-variable names, the cross coverpoint map, hierarchical
         // report names) see a consistent identifier.  Unlabeled coverpoints arrive from the
@@ -1372,6 +1406,21 @@ class LinkParseVisitor final : public VNVisitor {
                 nodep->name("__Vcoverpoint" + cvtToStr(m_coverpointNum++));
             }
         }
+        // A named coverpoint is an externally addressable covergroup member.
+        // Materialize its option record before V3LinkDot resolves references
+        // such as cg.cp.option.weight in the surrounding testbench.
+        if (namedCoverpoint) {
+            AstClass* const classp = VN_CAST(m_modp, Class);
+            UASSERT_OBJ(classp && classp->isCovergroup(), nodep,
+                        "Named coverpoint outside its covergroup class");
+            AstVar* const varp
+                = new AstVar{nodep->fileline(), VVarType::MEMBER, nodep->name(), VFlagChildDType{},
+                             new AstRefDType{nodep->fileline(), "vl_coverpoint_t",
+                                             new AstClassOrPackageRef{nodep->fileline(), "std",
+                                                                      nullptr, nullptr},
+                                             nullptr}};
+            classp->addMembersp(varp);
+        }
         // Re-sort the parse-time mixed bins list (AstCoverBin + AstCgOptionAssign)
         // into the typed binsp and optionsp slots.  The grammar attaches both node types
         // to binsp (op2) as a raw List[AstNode]; now that they are properly parented we
@@ -1381,7 +1430,9 @@ class LinkParseVisitor final : public VNVisitor {
             if (AstCgOptionAssign* const optp = VN_CAST(itemp, CgOptionAssign)) {
                 optp->unlinkFrBack();
                 if (optp->optionType() == VCoverOptionType::AT_LEAST
-                    || optp->optionType() == VCoverOptionType::AUTO_BIN_MAX) {
+                    || optp->optionType() == VCoverOptionType::AUTO_BIN_MAX
+                    || optp->optionType() == VCoverOptionType::WEIGHT
+                    || optp->optionType() == VCoverOptionType::GOAL) {
                     nodep->addOptionsp(new AstCoverOption{optp->fileline(), optp->optionType(),
                                                           optp->valuep()->cloneTree(false)});
                 } else {
@@ -1402,11 +1453,15 @@ class LinkParseVisitor final : public VNVisitor {
         // does.  Other items (functions, unsupported bin selectors) are discarded.
         for (AstNode *itemp = nodep->rawBodyp(), *nextp; itemp; itemp = nextp) {
             nextp = itemp->nextp();
+            if (VN_IS(itemp, CoverBin)) continue;
             itemp->unlinkFrBack();
             AstCgOptionAssign* const optp = VN_AS(itemp, CgOptionAssign);
             const VCoverOptionType optType = optp->optionType();
-            optp->v3warn(COVERIGN,
-                         "Ignoring unsupported coverage cross option: " + optp->prettyNameQ());
+            if (!(optType == VCoverOptionType::AT_LEAST) && !(optType == VCoverOptionType::WEIGHT)
+                && !(optType == VCoverOptionType::GOAL)) {
+                optp->v3warn(COVERIGN,
+                             "Ignoring unsupported coverage cross option: " + optp->prettyNameQ());
+            }
             // Always preserve the option node so V3Coverage can track its source line
             // for coverage annotation, even when the option itself is unsupported.
             nodep->addOptionsp(

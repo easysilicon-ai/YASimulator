@@ -14,6 +14,7 @@
 
 module t;
   logic [2:0] state;
+  bit tag;
   typedef enum logic [2:0] {IDLE, LOAD_A, LOAD_B, PREPARE, COMPUTE, OUTPUT, DONE} state_e;
   state_e enum_state;
 
@@ -30,14 +31,23 @@ module t;
     cp_array: coverpoint state {
       bins arr[] = (0 => 1), (1 => 2), (2 => 3);
     }
+    cp_sized_array: coverpoint state {
+      bins grouped[2] = (0 => 1), (1 => 2), (2 => 3);
+    }
+    cp_alternatives: coverpoint state {
+      bins same_twice = (0 => 1), (0 => 1);
+      bins sequence_twice = (0 => 1 => 2), (0 => 1 => 2);
+    }
+    cp_crossed: coverpoint state {
+      bins duplicated[] = (0 => 1), (0 => 1);
+    }
+    cp_tag: coverpoint tag {
+      bins selected = {1};
+    }
+    cx_transition: cross cp_crossed, cp_tag;
     // Multi-value item (comma list) in transition: matches 1 or 2 in second step
     cp_multi_item: coverpoint state {
       bins multi = (0 => 1, 2);  // second element is a two-value list
-    }
-    // Repetition-type bins: goto ([->N]) and non-consecutive ([=N]) repetition
-    cp_reptype: coverpoint state {
-      bins goto_bin = (0 => 1 [-> 2]);  // goto repetition - currently matched as simple (0=>1)
-      bins noncons_bin = (2 [=1] => 3);  // non-consecutive repetition - currently matched as simple (2=>3)
     }
   endgroup
 
@@ -64,9 +74,10 @@ module t;
 
   initial begin
     // Drive sequence 0->1->2->3->4 which hits all bins
+    tag = 1;
     state = 0;
-    cg_inst.sample();
     `checkr(cg_inst.get_inst_coverage(), 0.0);
+    cg_inst.sample();
     state = 1;
     cg_inst.sample();  // 0=>1: trans1, seq_a pos1, arr[0=>1], multi
     state = 2;

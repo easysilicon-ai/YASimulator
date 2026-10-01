@@ -8,7 +8,7 @@
 
 // verilog_format: off
 `define stop $stop
-`define checkr(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkr(gotv,expv) do if (((gotv) - (expv)) > 0.001 || ((gotv) - (expv)) < -0.001) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 module t;
@@ -105,8 +105,8 @@ module t;
     addr_cmd_unsup: cross cp_addr, cp_cmd{
       option.per_instance = 1;  // unsupported for cross - expect COVERIGN warning
     }
-    // Non-standard hierarchical reference as a cross item (an implicit coverpoint):
-    // accepted with NONSTD, but implicit coverpoints are unsupported so the whole
+    // Non-standard hierarchical reference as a cross item: unlike a bare
+    // variable, this extension is not yet an implicit coverpoint.  The whole
     // cross is dropped (COVERIGN, suppressed here) - it contributes no bins.
     /* verilator lint_off NONSTD */
     cross_hier: cross cp_addr, s_cfg.m_p;
@@ -171,7 +171,7 @@ module t;
   // Crossed coverpoint with a four-state literal in a non-wildcard array bin
   // (bins av[] = {2'b0x}): LRM 1800-2023 19.5.4 permits 4-state values in a bin definition.
   // The hit-list sizing cannot statically analyze a 4-state value, so it falls back to the
-  // safe slot count.  Under Verilator's 2-state simulation the value matches addr=0.
+  // safe slot count.  A non-wildcard X bin must not match a two-state zero.
   covergroup cg_arr_4state;
     cp_addr: coverpoint addr {bins av[] = {2'b0x};}
     cp_cmd: coverpoint cmd {bins read = {0}; bins write = {1};}
@@ -276,25 +276,25 @@ module t;
 
   initial begin
     // Sample 2-way: hit all 4 combinations
-    // cg2: 2 cp bins + 2 cp bins + 4 cross bins = 8 bins total (flat count)
+    // cg2: covergroup coverage averages the two coverpoints and the cross.
     addr = 0;
     cmd = 0;
     mode = 0;
     parity = 0;
     cg2_inst.sample();  // addr0 x read
-    `checkr(cg2_inst.get_inst_coverage(), 37.5);  // 3/8: addr0, read, addr0_x_read
+    `checkr(cg2_inst.get_inst_coverage(), 41.666667);  // mean(50, 50, 25)
     addr = 1;
     cmd = 1;
     mode = 0;
     parity = 0;
     cg2_inst.sample();  // addr1 x write
-    `checkr(cg2_inst.get_inst_coverage(), 75.0);  // 6/8: all cp bins + 2 cross bins
+    `checkr(cg2_inst.get_inst_coverage(), 83.333333);  // mean(100, 100, 50)
     addr = 0;
     cmd = 1;
     mode = 0;
     parity = 0;
     cg2_inst.sample();  // addr0 x write
-    `checkr(cg2_inst.get_inst_coverage(), 87.5);  // 7/8: 3 cross bins hit
+    `checkr(cg2_inst.get_inst_coverage(), 91.666667);  // mean(100, 100, 75)
     addr = 1;
     cmd = 0;
     mode = 0;
@@ -333,7 +333,7 @@ module t;
     mode = 0;
     parity = 1;
     cg4_inst.sample();
-    `checkr(cg4_inst.get_inst_coverage(), 37.5);  // 9/24: all cp bins + 2 cross bins
+    `checkr(cg4_inst.get_inst_coverage(), 72.5);  // mean(100, 100, 50, 100, 12.5)
     addr = 0;
     cmd = 1;
     mode = 1;
@@ -344,7 +344,7 @@ module t;
     mode = 1;
     parity = 1;
     cg4_inst.sample();
-    `checkr(cg4_inst.get_inst_coverage(), 50.0);  // 12/24: all cp bins + 4 cross bins
+    `checkr(cg4_inst.get_inst_coverage(), 85.0);  // mean(100, 100, 100, 100, 25)
 
     // Sample cg5 (cross with option.weight=2; weight is ignored in flat bin count)
     // cg5: 2+2+4=8 bins; 2 cross bins hit -> 6/8=75%
@@ -362,15 +362,15 @@ module t;
     addr = 0;
     cmd = 0;
     cg_ignore_inst.sample();  // a0 x read
-    `checkr(cg_ignore_inst.get_inst_coverage(), 37.5);  // 3/8
+    `checkr(cg_ignore_inst.get_inst_coverage(), 41.666667);
     addr = 1;
     cmd = 1;
     cg_ignore_inst.sample();  // a1 x write
-    `checkr(cg_ignore_inst.get_inst_coverage(), 75.0);  // 6/8
+    `checkr(cg_ignore_inst.get_inst_coverage(), 83.333333);
     addr = 0;
     cmd = 1;
     cg_ignore_inst.sample();  // a0 x write
-    `checkr(cg_ignore_inst.get_inst_coverage(), 87.5);  // 7/8
+    `checkr(cg_ignore_inst.get_inst_coverage(), 91.666667);
     addr = 1;
     cmd = 0;
     cg_ignore_inst.sample();  // a1 x read
@@ -385,39 +385,37 @@ module t;
     addr = 0;
     cmd = 0;
     cg_range_inst.sample();  // lo_range x read
-    `checkr(cg_range_inst.get_inst_coverage(), 37.5);  // 3/8
+    `checkr(cg_range_inst.get_inst_coverage(), 41.666667);
     addr = 2;
     cmd = 1;
     cg_range_inst.sample();  // hi_range x write
-    `checkr(cg_range_inst.get_inst_coverage(), 75.0);  // 6/8
+    `checkr(cg_range_inst.get_inst_coverage(), 83.333333);
     addr = 1;
     cmd = 1;
     cg_range_inst.sample();  // lo_range x write
-    `checkr(cg_range_inst.get_inst_coverage(), 87.5);  // 7/8
+    `checkr(cg_range_inst.get_inst_coverage(), 91.666667);
     addr = 3;
     cmd = 0;
     cg_range_inst.sample();  // hi_range x read
     `checkr(cg_range_inst.get_inst_coverage(), 100.0);  // 8/8
 
-    // Sample cg_at_least (option.at_least in cross body; Verilator uses at_least=1 for bins)
-    // cg_at_least: 2+2+4=8 bins; 2 cross bins hit (count=1, at_least effectively 1) -> 6/8=75%
+    // Cross bins each need three hits; no cross bin reaches the threshold.
     addr = 0;
     cmd = 0;
     cg_at_least_inst.sample();  // addr0 x read
     addr = 1;
     cmd = 1;
     cg_at_least_inst.sample();  // addr1 x write
-    `checkr(cg_at_least_inst.get_inst_coverage(), 75.0);
+    `checkr(cg_at_least_inst.get_inst_coverage(), 66.666667);
 
-    // Sample cg_goal (option.goal in cross body; does not affect hit counting)
-    // cg_goal: 2+2+4=8 bins; 2 cross bins hit -> 6/8=75%
+    // Half the cross bins are hit; goal=90 rescales its score to 55.56%.
     addr = 0;
     cmd = 0;
     cg_goal_inst.sample();  // addr0 x read
     addr = 1;
     cmd = 1;
     cg_goal_inst.sample();  // addr1 x write
-    `checkr(cg_goal_inst.get_inst_coverage(), 75.0);
+    `checkr(cg_goal_inst.get_inst_coverage(), 85.185185);
 
     // Sample cg_unsup_cross_opt
     // cg_unsup_cross_opt: 2+2+4=8 bins; 2 cross bins hit -> 6/8=75%
@@ -427,7 +425,7 @@ module t;
     addr = 1;
     cmd = 1;
     cg_unsup_cross_opt_inst.sample();  // addr1 x write
-    `checkr(cg_unsup_cross_opt_inst.get_inst_coverage(), 75.0);
+    `checkr(cg_unsup_cross_opt_inst.get_inst_coverage(), 83.333333);
 
     // Sample cg_unnamed_cross
     // cg_unnamed_cross: 2+2+4=8 bins; 2 cross bins hit -> 6/8=75%
@@ -437,12 +435,12 @@ module t;
     addr = 1;
     cmd = 1;
     cg_unnamed_cross_inst.sample();  // a1 x write
-    `checkr(cg_unnamed_cross_inst.get_inst_coverage(), 75.0);
+    `checkr(cg_unnamed_cross_inst.get_inst_coverage(), 83.333333);
 
     // Sample cg_mixed: 10 bins total (cp_addr 2 + cp_cmd 2 + cp_solo 2 + cross ab 4)
     addr = 0; cmd = 0; mode = 0;
     cg_mixed_inst.sample();  // addr0, read, solo normal, ab(addr0_x_read)
-    `checkr(cg_mixed_inst.get_inst_coverage(), 40.0);  // 4/10
+    `checkr(cg_mixed_inst.get_inst_coverage(), 43.75);  // mean(50, 50, 50, 25)
     addr = 0; cmd = 1; mode = 1;
     cg_mixed_inst.sample();  // addr0, write, solo debug, ab(addr0_x_write)
     addr = 1; cmd = 0; mode = 0;
@@ -486,11 +484,10 @@ module t;
     addr = 0; cmd = 1; cg_wild_solo_inst.sample();
     `checkr(cg_wild_solo_inst.get_inst_coverage(), 100.0);  // 5/5
 
-    // Sample cg_arr_4state: 4-state literal bin {2'b0x} matches addr=0 (2-state sim); cross 1x2
-    // cg_arr_4state: 1+2+2=5 bins; sample both cmd values -> 100%
+    // Sample cg_arr_4state: X does not match a two-state zero with case equality.
     addr = 0; cmd = 0; cg_arr_4state_inst.sample();
     addr = 0; cmd = 1; cg_arr_4state_inst.sample();
-    `checkr(cg_arr_4state_inst.get_inst_coverage(), 100.0);  // 5/5
+    `checkr(cg_arr_4state_inst.get_inst_coverage(), 33.333333);
 
     // Sample cg_overlap: overlapping range bins lo={0,1}, hi={1,2}; cross 2x2
     // cg_overlap: 2+2+4=8 bins; cover lo/hi via addr 0 and 2, plus addr=1 double-hits both
@@ -521,7 +518,7 @@ module t;
     // cg_inv: 1+2+2=5 bins; inv and its 2 cross bins never hit -> 2/5=40%
     addr = 0; cmd = 0; cg_inv_inst.sample();  // read
     addr = 1; cmd = 1; cg_inv_inst.sample();  // write
-    `checkr(cg_inv_inst.get_inst_coverage(), 40.0);  // 2/5: read + write only
+    `checkr(cg_inv_inst.get_inst_coverage(), 33.333333);  // mean(0, 100, 0)
 
     // Sample cg_noNormal: coverpoint has no Normal bins; cross product is empty
     // cg_noNormal: 0+2+0=2 bins (cmd only); both hit -> 100%
@@ -535,16 +532,16 @@ module t;
     state = 0; val = 5; cg_trans_inst.sample();  // prev=0,cur=0: no t01; v5
     state = 1; val = 5; cg_trans_inst.sample();  // prev=0,cur=1: t01 completes; t01_x_v5
     state = 0; val = 6; cg_trans_inst.sample();  // prev=1,cur=0: no t01; v6 (no cross)
-    `checkr(cg_trans_inst.get_inst_coverage(), 80.0);  // 4/5: t01_x_v6 not hit
+    `checkr(cg_trans_inst.get_inst_coverage(), 83.333333);  // mean(100, 100, 50)
 
     // Sample cg_be: range bins over an ascending-declared coverpoint; cross 2x2
     // cg_be: 2+2+4=8 bins; endianness must not change results (mirror of cg_range)
     be_addr = 0; be_cmd = 0; cg_be_inst.sample();  // lo x read
-    `checkr(cg_be_inst.get_inst_coverage(), 37.5);  // 3/8
+    `checkr(cg_be_inst.get_inst_coverage(), 41.666667);
     be_addr = 2; be_cmd = 1; cg_be_inst.sample();  // hi x write
-    `checkr(cg_be_inst.get_inst_coverage(), 75.0);  // 6/8
+    `checkr(cg_be_inst.get_inst_coverage(), 83.333333);
     be_addr = 1; be_cmd = 1; cg_be_inst.sample();  // lo x write
-    `checkr(cg_be_inst.get_inst_coverage(), 87.5);  // 7/8
+    `checkr(cg_be_inst.get_inst_coverage(), 91.666667);
     be_addr = 3; be_cmd = 0; cg_be_inst.sample();  // hi x read
     `checkr(cg_be_inst.get_inst_coverage(), 100.0);  // 8/8
 

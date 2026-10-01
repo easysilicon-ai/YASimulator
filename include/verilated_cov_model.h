@@ -57,11 +57,30 @@ public:
     // METHODS
     // All bins, across every set; index range [0, binCount()).
     virtual uint32_t binCount() const = 0;
+    /// Number of normal bins contributing to coverage.
+    virtual uint32_t normalBinCount() const = 0;
+    /// Hit count of a normal bin in cross-index order.
+    virtual uint32_t normalBinHits(uint32_t i) const = 0;
+    /// Required number of hits for a normal bin to be covered.
+    virtual uint32_t atLeast() const = 0;
+    /// Relative contribution of this coverage item to its covergroup.
+    virtual uint32_t weight() const = 0;
+    /// Target percentage at which this item is fully covered.
+    virtual uint32_t goal() const = 0;
     // Bin name in declaration order (e.g. "myBin" or "b[3]"); for a cross,
     // the concatenated cross bin name (e.g. "b1_x_b2_x_b3")
     virtual std::string binName(uint32_t i) const = 0;
     // Bins covered / effective total (Normal set only) for the coverage calc
     virtual void coverageParts(double& covered, double& total) const = 0;
+    double coverageScore() const {
+        if (weight() == 0 || goal() == 0) return 100.0;
+        double covered = 0.0;
+        double total = 0.0;
+        coverageParts(covered, total);
+        const double raw = total != 0.0 ? 100.0 * covered / total : 100.0;
+        const double score = 100.0 * raw / goal();
+        return score < 100.0 ? score : 100.0;
+    }
 };
 
 #endif  // Guard

@@ -545,6 +545,7 @@ function(verilate TARGET)
             file(
                 APPEND ${VDIR}/${VERILATE_PREFIX}.cmake
                 "# Verilate hierarchical blocks\n"
+                "set(_VERILATE_HAS_SUBMODULES TRUE)\n"
                 "get_target_property(TOP_TARGET_NAME \"\${TARGET}\" NAME)\n"
             )
 
@@ -617,7 +618,13 @@ function(verilate TARGET)
     endif()
     file(WRITE "${VARGS_FILE}" "${VERILATOR_COMMAND}")
 
+    set(_VERILATE_HAS_SUBMODULES FALSE)
     include("${VCMAKE_COPY}")
+    # The hierarchical manifest configures its blocks, including the top, recursively.
+    # Registering the original top again would duplicate its generated-file rules.
+    if(_VERILATE_HAS_SUBMODULES)
+        return()
+    endif()
 
     set(GENERATED_C_SOURCES
         ${${VERILATE_PREFIX}_CLASSES_FAST}
@@ -662,7 +669,11 @@ function(verilate TARGET)
 
     if(${VERILATE_PREFIX}_TRACE_FST)
         # If any verilate() call specifies TRACE_FST, define VM_TRACE_FST in the final build
-        get_target_property(VERILATOR_TARGET_TRACE_FST ${TARGET} VERILATOR_TRACE_FST)
+        get_target_property(
+            VERILATOR_TARGET_TRACE_FST
+            ${TARGET}
+            VERILATOR_TRACE_FST
+        )
         if(NOT VERILATOR_TARGET_TRACE_FST)
             set(VERILATOR_ADD_FST_LIBS ON)
         endif()
@@ -766,8 +777,16 @@ function(verilate TARGET)
     if(VERILATOR_ADD_FST_LIBS)
         set(VERILATOR_LZ4_CFLAGS "@CFG_LZ4_CFLAGS@")
         set(VERILATOR_LZ4_LIBS "@CFG_LZ4_LIBS@")
-        separate_arguments(VERILATOR_LZ4_CFLAGS NATIVE_COMMAND "${VERILATOR_LZ4_CFLAGS}")
-        separate_arguments(VERILATOR_LZ4_LIBS NATIVE_COMMAND "${VERILATOR_LZ4_LIBS}")
+        separate_arguments(
+            VERILATOR_LZ4_CFLAGS
+            NATIVE_COMMAND
+            "${VERILATOR_LZ4_CFLAGS}"
+        )
+        separate_arguments(
+            VERILATOR_LZ4_LIBS
+            NATIVE_COMMAND
+            "${VERILATOR_LZ4_LIBS}"
+        )
         target_compile_options(${TARGET} PRIVATE ${VERILATOR_LZ4_CFLAGS})
         target_link_libraries(${TARGET} PUBLIC ${VERILATOR_LZ4_LIBS} -lz)
     endif()
