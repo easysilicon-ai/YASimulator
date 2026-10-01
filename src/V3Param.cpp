@@ -276,6 +276,7 @@ class ParamProcessor final {
 
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
+    std::unordered_set<std::string> m_longNameTargets;  // Shortened parameterized names in use
     int m_longId = 0;
 
     // All module names that are loaded from source code
@@ -449,6 +450,12 @@ class ParamProcessor final {
         // Force hash collisions -- for testing only
         // cppcheck-suppress unreadVariable
         if (VL_UNLIKELY(v3Global.opt.debugCollision())) hash = V3Hash{paramStr};
+        if (v3Global.opt.outputGroupsStable()) {
+            VHashSha256 stableHash;
+            stableHash.insert(paramStr);
+            stableHash.insert(hash.toString());
+            return "z"s + stableHash.digestHex().substr(0, 16);
+        }
         int num;
         const auto pair = m_valueMap.emplace(hash, 0);
         if (pair.second) pair.first->second = m_nextValue++;
@@ -458,6 +465,23 @@ class ParamProcessor final {
     string moduleCalcName(const AstNodeModule* srcModp, const string& longname) {
         string newname = longname;
         if (longname.length() > 30) {
+            if (v3Global.opt.outputGroupsStable()) {
+                const auto existing = m_longMap.find(longname);
+                if (existing != m_longMap.end()) return existing->second;
+
+                const string digest = VHashSha256{longname}.digestHex();
+                for (size_t length = 16; length <= digest.length(); length += 16) {
+                    newname = srcModp->name() + "__pi" + digest.substr(0, length);
+                    if (!moduleExists(newname) && !m_longNameTargets.count(newname)) {
+                        m_longMap.emplace(longname, newname);
+                        m_longNameTargets.emplace(newname);
+                        UINFO(4, "Name: " << srcModp->name() << "->" << longname << "->"
+                                          << newname);
+                        return newname;
+                    }
+                }
+                srcModp->v3fatalSrc("Unable to create unique stable parameterized name");
+            }
             const auto pair = m_longMap.emplace(longname, "");
             if (pair.second) {
                 newname = srcModp->name();

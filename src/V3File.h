@@ -194,6 +194,8 @@ class V3OutFile VL_NOT_FINAL : public V3OutFormatter {
 
     // MEMBERS
     const std::string m_filename;
+    const std::string m_temporaryFilename;
+    const bool m_preserveIfUnchanged;
     FILE* m_fp = nullptr;
     std::size_t m_usedBytes = 0;  // Number of bytes stored in m_bufferp
     std::size_t m_writtenBytes = 0;  // Number of bytes written to output
@@ -217,6 +219,9 @@ public:
     }
 
 private:
+    static bool filesIdentical(const std::string& lhFilename,
+                               const std::string& rhFilename);
+    void commitFile();
     void writeBlock() {
         if (VL_LIKELY(m_usedBytes > 0)) {
             fwrite(m_bufferp->data(), m_usedBytes, 1, m_fp);

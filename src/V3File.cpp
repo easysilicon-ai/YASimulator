@@ -984,8 +984,17 @@ void V3OutFormatter::printf(const char* fmt...) {
 V3OutFile::V3OutFile(const string& filename, V3OutFormatter::Language lang)
     : V3OutFormatter{lang}
     , m_filename{filename}
+    , m_temporaryFilename{v3Global.opt.outputGroupsStable() ? filename + ".tmp" : filename}
+    , m_preserveIfUnchanged{v3Global.opt.outputGroupsStable()}
     , m_bufferp{new std::array<char, WRITE_BUFFER_SIZE_BYTES>{}} {
-    if ((m_fp = V3File::new_fopen_w(filename)) == nullptr) {
+    if (m_preserveIfUnchanged) {
+        V3File::createMakeDirFor(m_filename);
+        V3File::addTgtDepend(m_filename);
+        m_fp = fopen(m_temporaryFilename.c_str(), "w");
+    } else {
+        m_fp = V3File::new_fopen_w(m_filename);
+    }
+    if (!m_fp) {
         v3fatal("Can't write file: " << filename);
     }
 }
@@ -995,6 +1004,43 @@ V3OutFile::~V3OutFile() {
 
     if (m_fp) fclose(m_fp);
     m_fp = nullptr;
+    if (m_preserveIfUnchanged) commitFile();
+}
+
+bool V3OutFile::filesIdentical(const std::string& lhFilename,
+                               const std::string& rhFilename) {
+    std::ifstream lhs{lhFilename, std::ios::binary | std::ios::ate};
+    std::ifstream rhs{rhFilename, std::ios::binary | std::ios::ate};
+    if (!lhs || !rhs || lhs.tellg() != rhs.tellg()) return false;
+    lhs.seekg(0);
+    rhs.seekg(0);
+
+    std::array<char, WRITE_BUFFER_SIZE_BYTES> lhsBuffer;
+    std::array<char, WRITE_BUFFER_SIZE_BYTES> rhsBuffer;
+    while (lhs && rhs) {
+        lhs.read(lhsBuffer.data(), lhsBuffer.size());
+        rhs.read(rhsBuffer.data(), rhsBuffer.size());
+        if (lhs.gcount() != rhs.gcount()
+            || std::memcmp(lhsBuffer.data(), rhsBuffer.data(), lhs.gcount()) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void V3OutFile::commitFile() {
+    if (filesIdentical(m_filename, m_temporaryFilename)) {
+        if (std::remove(m_temporaryFilename.c_str()) != 0) {
+            v3fatal("Can't remove temporary file: " << m_temporaryFilename);
+        }
+        return;
+    }
+#if defined(_WIN32) || defined(__MINGW32__)
+    std::remove(m_filename.c_str());
+#endif
+    if (std::rename(m_temporaryFilename.c_str(), m_filename.c_str()) != 0) {
+        v3fatal("Can't replace file: " << m_filename);
+    }
 }
 
 void V3OutFile::putsForceIncs() {

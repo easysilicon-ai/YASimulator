@@ -44,6 +44,13 @@ class EmitCImp final : public EmitCFunc {
         puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
         puts("\n");
         puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+        if (v3Global.opt.outputGroupsStable()) {
+            puts("#include \"" + m_fileBaseName + ".h\"\n");
+            emitModCUse(m_fileModp, VUseType::IMP_INCLUDE);
+            if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
+                emitModCUse(packagep->classp(), VUseType::IMP_INCLUDE);
+            }
+        }
         emitSystemCSection(m_fileModp, VSystemCSectionType::IMP_HDR);
         // Need to emit new lazy declarations
         m_lazyDecls.reset();
@@ -408,6 +415,17 @@ class EmitCImp final : public EmitCFunc {
                 emitDestructorImp(modp);
                 emitCoverageImp();
             } else {
+                if (v3Global.opt.outputGroupsStable()) {
+                    for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                        const AstCFunc* const funcp = VN_CAST(nodep, CFunc);
+                        if (funcp && funcp->isConstructor()) {
+                            const std::string name = EmitCUtil::prefixNameProtect(modp);
+                            putns(modp, "\n" + name + "::" + name + "() = default;\n");
+                            putns(modp, name + "::" + name + "(const " + name + "&) = default;\n");
+                            break;
+                        }
+                    }
+                }
                 emitClassCloneImp(VN_AS(modp, Class));
             }
             emitSavableImp(modp);

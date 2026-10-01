@@ -57,6 +57,12 @@ public:
                + "*>(voidSelf);\n";
     }
     static string pchClassName() VL_MT_STABLE { return v3Global.opt.prefix() + "__pch"; }
+    static string classStoreClassName() VL_MT_STABLE {
+        return symClassName() + "__ClassStore";
+    }
+    static string classPackageAccessorName(const AstNode* nodep) VL_MT_STABLE {
+        return prefixNameProtect(nodep) + "__Vget";
+    }
     static string symClassName() VL_MT_STABLE {
         return v3Global.opt.prefix() + "_" + VIdProtect::protect("_Syms");
     }
@@ -195,11 +201,18 @@ public:
         for (const AstNode* itemp = modp->stmtsp(); itemp; itemp = itemp->nextp()) {
             if (const AstCUse* const usep = VN_CAST(itemp, CUse)) {
                 if (usep->useType().containsAny(useType)) {
-                    if (usep->useType().containsAny(VUseType::INT_INCLUDE)) {
+                    const bool interfaceInclude
+                        = useType.containsAny(VUseType::INT_INCLUDE)
+                          && usep->useType().containsAny(VUseType::INT_INCLUDE);
+                    const bool implementationInclude
+                        = useType.containsAny(VUseType::IMP_INCLUDE)
+                          && usep->useType().containsAny(VUseType::IMP_INCLUDE);
+                    if (interfaceInclude || implementationInclude) {
                         action("#include \"" + EmitCUtil::prefixNameProtect(usep) + ".h\"\n");
                         continue;  // Forward declaration is not necessary
                     }
-                    if (usep->useType().containsAny(VUseType::INT_FWD_CLASS)) {
+                    if (useType.containsAny(VUseType::INT_FWD_CLASS)
+                        && usep->useType().containsAny(VUseType::INT_FWD_CLASS)) {
                         action("class " + EmitCUtil::prefixNameProtect(usep) + ";\n");
                     }
                 }

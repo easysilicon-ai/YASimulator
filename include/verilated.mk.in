@@ -16,6 +16,11 @@ AR = @AR@
 CXX = @CXX@
 LINK = @CXX@
 OBJCACHE ?= @OBJCACHE@
+ifeq ($(strip $(OBJCACHE)),)
+  ifneq ($(shell command -v ccache 2>/dev/null),)
+    OBJCACHE := ccache
+  endif
+endif
 PERL = @PERL@
 PYTHON3 = @PYTHON3@
 
@@ -62,12 +67,31 @@ CFG_LDLIBS_DYNAMIC = @CFG_LDLIBS_DYNAMIC@
 VERILATOR_COVERAGE = $(PERL) $(VERILATOR_ROOT)/bin/verilator_coverage
 VERILATOR_INCLUDER = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_includer
 VERILATOR_CCACHE_REPORT = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_ccache_report
+VERILATOR_PCH_CACHE = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_pch_cache
 
 ######################################################################
 # CCACHE flags (via environment as no command line option available)
 
 CCACHE_SLOPPINESS ?= pch_defines,time_macros
 export CCACHE_SLOPPINESS
+
+# With stable output groups, cache and canonicalize GCC/Clang PCH files so
+# ccache can reuse generated objects across different build directories.
+# Independently produced PCH binaries differ even when their source headers
+# are identical, preventing direct ccache hits for dependent objects.
+VM_PCH_CACHE ?= auto
+VM_PCH_CACHE_MAX_MIB ?= 2048
+ifeq ($(VM_PCH_CACHE),auto)
+  VM_PCH_CACHE :=
+  ifeq ($(VM_OUTPUT_GROUPS_STABLE),1)
+    ifeq ($(notdir $(firstword $(OBJCACHE))),ccache)
+      VK_CCACHE_DIR := $(shell $(firstword $(OBJCACHE)) --get-config cache_dir 2>/dev/null)
+      ifneq ($(strip $(VK_CCACHE_DIR)),)
+        VM_PCH_CACHE := $(VK_CCACHE_DIR)/verilator-pch
+      endif
+    endif
+  endif
+endif
 
 ######################################################################
 # Make checks
@@ -304,9 +328,9 @@ ifneq ($(VM_DEFAULT_RULES),0)
 # PCH's compiler flags must match exactly the rules' above FAST/SLOW
 # arguments used for the .cpp files, or the PCH file won't be used.
   %.fast.gch: %
-	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
+	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
   %.slow.gch: %
-	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
+	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
 
 endif
 
@@ -351,6 +375,8 @@ endif
 
 debug-make::
 	@echo
+	@echo OBJCACHE: $(OBJCACHE)
+	@echo VM_PCH_CACHE: $(VM_PCH_CACHE)
 	@echo CPPFLAGS: $(CPPFLAGS)
 	@echo CXXFLAGS: $(CXXFLAGS)
 	@echo OPT_FAST: $(OPT_FAST)

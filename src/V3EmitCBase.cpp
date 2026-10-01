@@ -130,8 +130,14 @@ string EmitCBaseVisitorConst::cFuncArgs(const AstCFunc* nodep) {
 }
 
 void EmitCBaseVisitorConst::emitCDefaultConstructor(const AstNodeModule* const modp) {
-    puts(EmitCUtil::prefixNameProtect(modp));
-    puts("() = default;\n");
+    const std::string name = EmitCUtil::prefixNameProtect(modp);
+    puts(name);
+    if (v3Global.opt.outputGroupsStable()) {
+        puts("();\n");
+        puts(name + "(const " + name + "&);\n");
+    } else {
+        puts("() = default;\n");
+    }
 }
 
 void EmitCBaseVisitorConst::emitCFuncHeader(const AstCFunc* funcp, const AstNodeModule* modp,
