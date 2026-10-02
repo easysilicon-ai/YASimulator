@@ -23,6 +23,7 @@ test.execute(
         '+DECZ=z',
         '+ARRAY=aX',
         '+MEMBER=zX',
+        '+TESTPLUS',
         '+WIDE=12345678_xxxxxxxx_zzzzzzzz',
     ])
 
