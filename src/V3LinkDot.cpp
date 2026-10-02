@@ -4455,7 +4455,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
             // only by the lowering into a class; they must not shadow an identically named
             // variable in the declaration's enclosing scope.  Real covergroup members (including
             // constructor and sample arguments) continue to use the normal lookup result.
-            if (first && foundp && VN_IS(foundp->nodep(), NodeFTask)) {
+            const AstVar* const foundVarp = foundp ? VN_CAST(foundp->nodep(), Var) : nullptr;
+            const bool generatedCovergroupMember
+                = foundp
+                  && (VN_IS(foundp->nodep(), NodeFTask)
+                      || (foundVarp && foundVarp->isInternal()));
+            if (first && generatedCovergroupMember) {
                 if (VSymEnt* const lexicalSymp = covergroupLexicalSymp()) {
                     VSymEnt* covergroupSymp = m_curSymp;
                     while (covergroupSymp && covergroupSymp->fallbackp() != lexicalSymp) {

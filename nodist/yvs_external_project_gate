@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# DESCRIPTION: Verilator: Run YVS external UVM project gates
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of either the GNU Lesser General Public License Version 3
+# or the Perl Artistic License Version 2.0.
+# SPDX-FileCopyrightText: 2026 Wilson Snyder
+# SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+# pylint: disable=C0103,C0114,C0116,R0913,R0914
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import List
+
+MEMORY_MAX = "16G"
+MEMORY_SWAP_MAX = "0"
+LOG_MAX_BYTES = 16 * 1024 * 1024
+
+
+def require_path(path: Path, description: str) -> Path:
+    if not path.exists():
+        sys.exit(f"%Error: Missing {description}: {path}")
+    return path.resolve()
+
+
+def command_environment(yvs_root: Path, solver: Path) -> dict:
+    environment = os.environ.copy()
+    environment["VERILATOR_ROOT"] = str(yvs_root)
+    environment["VERILATOR_SOLVER"] = f"{solver} --in"
+    environment["MAKE"] = "make CXX=/usr/bin/g++ LINK=/usr/bin/g++"
+    environment["PATH"] = f"{solver.parent}:{environment.get('PATH', '')}"
+    return environment
+
+
+def print_log_tail(log_path: Path, lines: int = 100) -> None:
+    try:
+        contents = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in contents[-lines:]:
+        print(line, file=sys.stderr)
+
+
+def run_capped(label: str, command: List[str], cwd: Path, log_path: Path,
+               environment: dict, timeout_seconds: int) -> None:
+    capped_command = [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "-p",
+        f"MemoryMax={MEMORY_MAX}",
+        "-p",
+        f"MemorySwapMax={MEMORY_SWAP_MAX}",
+        "timeout",
+        "--foreground",
+        str(timeout_seconds),
+        *command,
+    ]
+    print(f"== {label}")
+    print(f"   cwd: {cwd}")
+    print(f"   log: {log_path}")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    output_size = 0
+    output_too_large = False
+    with log_path.open("wb") as logfile:
+        process = subprocess.Popen(capped_command,
+                                   cwd=cwd,
+                                   env=environment,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+        assert process.stdout is not None
+        while chunk := process.stdout.read(64 * 1024):
+            output_size += len(chunk)
+            if output_size <= LOG_MAX_BYTES:
+                logfile.write(chunk)
+            else:
+                output_too_large = True
+                process.terminate()
+                break
+        returncode = process.wait()
+        if output_too_large:
+            logfile.write(b"\n%Error: Gate log exceeded 16MB; process terminated\n")
+    if returncode or output_too_large:
+        print_log_tail(log_path)
+        sys.exit(f"%Error: {label} failed with status {returncode}")
+
+
+def common_verilator_args(verilator: Path, uvm_root: Path) -> List[str]:
+    return [
+        str(verilator),
+        "--timing",
+        "--assert",
+        "--coverage-user",
+        "--fourstate",
+        "-Wno-FUTURE",
+        "-Wno-fatal",
+        "-DUVM_NO_DPI",
+        f"-I{uvm_root / 'src'}",
+        str(uvm_root / "src" / "uvm_pkg.sv"),
+    ]
+
+
+def check_uvm_report(log_path: Path) -> None:
+    contents = log_path.read_text(encoding="utf-8", errors="replace")
+    for severity in ("UVM_ERROR", "UVM_FATAL"):
+        matches = re.findall(rf"{severity}\s*:\s*(\d+)", contents)
+        if not matches:
+            sys.exit(f"%Error: No {severity} summary found in {log_path}")
+        if int(matches[-1]) != 0:
+            sys.exit(f"%Error: {severity} count is {matches[-1]} in {log_path}")
+
+
+def check_log_marker(log_path: Path, marker: str) -> None:
+    contents = log_path.read_text(encoding="utf-8", errors="replace")
+    if marker not in contents:
+        sys.exit(f"%Error: Missing '{marker}' in {log_path}")
+
+
+def run_axi_matrix(args: argparse.Namespace, common: List[str], environment: dict,
+                   work_root: Path) -> None:
+    project = require_path(args.axi_matrix_root, "AXI Matrix Accelerator project")
+    filelist = require_path(project / "scripts" / "uvm_tb_filelist.f", "AXI Matrix filelist")
+    obj_dir = work_root / "axi_matrix" / "uvm"
+    command = [
+        *common,
+        "-I.",
+        "-Itb",
+        "-f",
+        str(filelist),
+        "--top-module",
+        "tb_top",
+    ]
+    if args.stage == "lint":
+        run_capped("AXI Matrix UVM/SVA/coverage/four-state lint", [*command, "--lint-only"],
+                   project, obj_dir / "lint.log", environment, args.lint_timeout)
+        return
+
+    binary = obj_dir / "yvs_axi_matrix_uvm_sim"
+    run_capped("AXI Matrix UVM/SVA/coverage/four-state build",
+               [*command, "--binary", "-j", str(args.jobs), "--Mdir", str(obj_dir), "-o",
+                binary.name], project, obj_dir / "build.log", environment, args.build_timeout)
+    if args.stage == "build":
+        return
+    simulation_log = obj_dir / "simulation.log"
+    coverage_file = obj_dir / "coverage.dat"
+    run_capped("AXI Matrix UVM/SVA/coverage/four-state simulation",
+               [str(binary), f"+verilator+coverage+file+{coverage_file}"], obj_dir,
+               simulation_log, environment, args.run_timeout)
+    check_uvm_report(simulation_log)
+    check_log_marker(simulation_log, "Matrix multiplication packet PASSED")
+    check_log_marker(coverage_file, "covergroup")
+
+
+def write_pulpino_wrapper(wrapper: Path) -> None:
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text("""// DESCRIPTION: YVS external gate wrapper for Pulpino SPI verification
+module yvs_pulpino_gate_top;
+  hdl_top hdl_top_i();
+  hvl_top hvl_top_i();
+endmodule
+""", encoding="utf-8")
+
+
+def run_pulpino(args: argparse.Namespace, common: List[str], environment: dict,
+                work_root: Path) -> None:
+    project = require_path(args.pulpino_root, "Pulpino SPI verification project")
+    simulation_dir = require_path(project / "sim" / "questa_sim", "Pulpino simulation directory")
+    rtl_filelist = require_path(project / "sim" / "rtl_compile.f", "Pulpino RTL filelist")
+    verification_filelist = require_path(project / "sim" / "verif_compile.f",
+                                         "Pulpino verification filelist")
+    obj_dir = work_root / "pulpino_spi"
+    command = [
+        *common,
+        "-f",
+        str(rtl_filelist),
+        "-f",
+        str(verification_filelist),
+    ]
+    if args.stage == "lint":
+        run_capped("Pulpino UVM/SVA/coverage/four-state lint", [*command, "--lint-only"],
+                   simulation_dir, obj_dir / "lint.log", environment, args.lint_timeout)
+        return
+
+    wrapper = obj_dir / "yvs_pulpino_gate_top.sv"
+    write_pulpino_wrapper(wrapper)
+    binary = obj_dir / "yvs_pulpino_sim"
+    run_capped("Pulpino UVM/SVA/coverage/four-state build",
+               [*command, str(wrapper), "--top-module", "yvs_pulpino_gate_top", "--binary",
+                "-j", str(args.jobs), "--Mdir", str(obj_dir), "-o", binary.name],
+               simulation_dir, obj_dir / "build.log", environment, args.build_timeout)
+    if args.stage == "build":
+        return
+    simulation_log = obj_dir / "simulation.log"
+    coverage_file = obj_dir / "coverage.dat"
+    run_capped("Pulpino UVM simulation",
+               [str(binary), f"+UVM_TESTNAME={args.pulpino_test}", "+UVM_VERBOSITY=UVM_LOW",
+                f"+verilator+coverage+file+{coverage_file}"],
+               obj_dir, simulation_log, environment, args.run_timeout)
+    check_uvm_report(simulation_log)
+    check_log_marker(coverage_file, "covergroup")
+
+
+def main() -> None:
+    yvs_root = Path(__file__).resolve().parents[1]
+    toolchain_root = Path(os.environ.get("YVS_TOOLCHAIN_ROOT", yvs_root.parent))
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False,
+        description="Run bounded-memory gates on external no-DPI UVM projects.")
+    parser.add_argument("--project", choices=("all", "axi-matrix", "pulpino"), default="all")
+    parser.add_argument("--stage", choices=("lint", "build", "run"), default="lint")
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--lint-timeout", type=int, default=15 * 60)
+    parser.add_argument("--build-timeout", type=int, default=60 * 60)
+    parser.add_argument("--run-timeout", type=int, default=20 * 60)
+    parser.add_argument("--axi-matrix-root", type=Path,
+                        default=toolchain_root / "axi-matrix-accelerator")
+    parser.add_argument("--pulpino-root", type=Path,
+                        default=toolchain_root / "pulpino__spi_master__ip_verification")
+    parser.add_argument("--uvm-root", type=Path, default=toolchain_root / "uvm-1.2")
+    parser.add_argument("--solver", type=Path, default=toolchain_root / "z3" / "build-make" / "z3")
+    parser.add_argument("--work-root", type=Path,
+                        default=yvs_root / "test_regress" / "obj_dir" / "yvs_external")
+    parser.add_argument("--pulpino-test", default="pulpino_spi_master_ip_basic_write_reg_test")
+    args = parser.parse_args()
+
+    if shutil.which("systemd-run") is None:
+        sys.exit("%Error: systemd-run is required to enforce the 16GB aggregate memory limit")
+    verilator = require_path(yvs_root / "bin" / "verilator", "YVS driver")
+    uvm_root = require_path(args.uvm_root, "UVM 1.2 source tree")
+    solver = require_path(args.solver, "Z3 executable")
+    work_root = args.work_root.resolve()
+    environment = command_environment(yvs_root, solver)
+    common = common_verilator_args(verilator, uvm_root)
+
+    if args.project in ("all", "axi-matrix"):
+        run_axi_matrix(args, common, environment, work_root)
+    if args.project in ("all", "pulpino"):
+        run_pulpino(args, common, environment, work_root)
+    print("*-* YVS external project gate PASSED *-*")
+
+
+if __name__ == "__main__":
+    main()

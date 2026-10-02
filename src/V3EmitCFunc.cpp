@@ -340,10 +340,27 @@ void EmitCFunc::displayNode(AstNode* nodep, AstSFormatF* fmtp,  // fmtp is nullp
         ofp()->putbs("");
         AstSFormatArg* const fargp = VN_CAST(argp, SFormatArg);
         AstNode* const subargp = fargp ? fargp->exprp() : argp;
-        const VFormatAttr formatAttr = AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep());
+        AstFourstateExpr* const fourstatep
+            = isScan ? VN_CAST(subargp, FourstateExpr) : nullptr;
+        AstNodeExpr* const valuep
+            = fourstatep ? fourstatep->valuep() : VN_AS(subargp, NodeExpr);
+        const VFormatAttr formatAttr
+            = fourstatep
+                  ? VFormatAttr{valuep->isSigned() ? VFormatAttr::FOURSTATE_SIGNED
+                                                  : VFormatAttr::FOURSTATE_UNSIGNED}
+                  : AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep());
         puts(", '"s + formatAttr.ascii() + '\'');
         if (formatAttr.isSigned() || formatAttr.isUnsigned() || formatAttr.isEnum())
-            puts("," + cvtToStr(subargp->widthMin()));
+            puts("," + cvtToStr(valuep->widthMin()));
+        if (fourstatep) {
+            puts(",&(");
+            iterateConst(valuep);
+            puts("),&(");
+            iterateConst(fourstatep->xzp());
+            puts(")");
+            ofp()->indentDec();
+            continue;
+        }
         const bool addrof = isScan || formatAttr.isString() || formatAttr.isComplex();
         puts(",");
         if (addrof) puts("&(");

@@ -7,6 +7,8 @@
 module t;
   logic [4:0] value;
   logic signed [4:0] signed_value;
+  logic scalar_value;
+  logic [31:0] word_value;
   logic [64:0] wide_value;
   string actual;
   string expected;
@@ -39,12 +41,21 @@ module t;
     signed_value = -5'sd3;
     check("signed known", $sformatf("%0d", signed_value), "-3");
 
-    wide_value = {1'bx, 63'b0, 1'bz};
+    // Leave a nonzero second word in the allocator slot reused by the following scalar format.
+    // This makes an out-of-bounds 64-bit read of a one-word four-state value deterministic.
+    wide_value = {1'bx, 31'b0, 1'b1, 31'b0, 1'bz};
     actual = $sformatf("%0b", wide_value);
     expected = "x";
-    repeat (63) expected = {expected, "0"};
+    repeat (31) expected = {expected, "0"};
+    expected = {expected, "1"};
+    repeat (31) expected = {expected, "0"};
     expected = {expected, "z"};
     check("wide binary", actual, expected);
+
+    scalar_value = 1'b1;
+    word_value = 32'd23;
+    check("known mixed", $sformatf("%s:%0d:%0d", "value", scalar_value, word_value),
+          "value:1:23");
 
     $write("*-* All Finished *-*\n");
     $finish;

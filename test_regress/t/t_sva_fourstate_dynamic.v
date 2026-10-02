@@ -58,6 +58,11 @@ module t;
   logic [3:0] task_output_z;
   logic [3:0] task_inout_value;
   logic [3:0] task_ref_value;
+  bit [6:0] task_twostate_output;
+  bit [6:0] task_twostate_inout;
+  bit [6:0] function_twostate_output;
+  bit [6:0] function_twostate_inout;
+  logic [3:0] function_writable_result;
   logic reduce_or_unknown;
   logic reduce_or_known;
   logic reduce_and_unknown;
@@ -410,6 +415,24 @@ module t;
     value = 4'bz011;
   endtask
 
+  task automatic drive_twostate_output(output logic [6:0] value);
+    value = 7'h55;
+  endtask
+
+  task automatic update_twostate_inout(inout logic [6:0] value);
+    value ^= 7'h7f;
+  endtask
+
+  function automatic logic [3:0] drive_function_twostate_output(output logic [6:0] value);
+    value = 7'h2a;
+    return 4'bx01z;
+  endfunction
+
+  function automatic logic [3:0] update_function_twostate_inout(inout logic [6:0] value);
+    value ^= 7'h7f;
+    return 4'bz10x;
+  endfunction
+
   task automatic update_ref(ref logic [3:0] value, input logic [3:0] next_value);
     value = next_value;
   endtask
@@ -491,6 +514,18 @@ module t;
     drive_output(task_output_z, 1);
     task_inout_value = 4'bx100;
     update_inout(task_inout_value);
+    drive_twostate_output(task_twostate_output);
+    task_twostate_inout = 7'h19;
+    update_twostate_inout(task_twostate_inout);
+    `checkd(task_twostate_output, 7'h55);
+    `checkd(task_twostate_inout, 7'h66);
+    function_writable_result = drive_function_twostate_output(function_twostate_output);
+    `checkd(function_twostate_output, 7'h2a);
+    `checkd(function_writable_result === 4'bx01z, 1);
+    function_twostate_inout = 7'h35;
+    function_writable_result = update_function_twostate_inout(function_twostate_inout);
+    `checkd(function_twostate_inout, 7'h4a);
+    `checkd(function_writable_result === 4'bz10x, 1);
     task_ref_value = 4'b0011;
     update_ref(task_ref_value, 4'bzx10);
     capture_start = 1;

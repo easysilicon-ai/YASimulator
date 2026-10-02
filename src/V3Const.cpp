@@ -947,6 +947,7 @@ class ConstVisitor final : public VNVisitor {
     static uint32_t s_globalPassNum;  // Counts number of times ConstVisitor invoked as global pass
     V3UniqueNames m_concswapNames;  // For generating unique temporary variable names
     std::map<const AstNode*, bool> m_containsMemberAccess;  // Caches results of matchBiopToBitwise
+    uint64_t m_containsMemberAccessEditCount = 0;  // AST edit count for validity of above cache
     std::unordered_set<AstJumpBlock*> m_usedJumpBlocks;  // JumpBlocks used by some JumpGo
 
     // METHODS
@@ -2937,10 +2938,17 @@ class ConstVisitor final : public VNVisitor {
 
     bool containsMemberAccessRecurse(const AstNode* const nodep) {
         if (!nodep) return false;
+        if (m_containsMemberAccessEditCount != AstNode::editCountGbl()) {
+            m_containsMemberAccess.clear();
+            m_containsMemberAccessEditCount = AstNode::editCountGbl();
+        }
         const auto it = m_containsMemberAccess.lower_bound(nodep);
         if (it != m_containsMemberAccess.end() && it->first == nodep) return it->second;
         bool result = false;
-        if (VN_IS(nodep, MemberSel) || VN_IS(nodep, MethodCall) || VN_IS(nodep, CMethodCall)) {
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            if (refp->varp()->isClassMember()) result = true;
+        } else if (VN_IS(nodep, MemberSel) || VN_IS(nodep, MethodCall)
+                   || VN_IS(nodep, CMethodCall)) {
             result = true;
         } else if (const AstNodeFTaskRef* const funcRefp = VN_CAST(nodep, NodeFTaskRef)) {
             if (containsMemberAccessRecurse(funcRefp->taskp())) result = true;

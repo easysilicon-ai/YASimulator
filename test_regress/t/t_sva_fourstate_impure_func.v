@@ -13,6 +13,27 @@
 end while (0)
 // verilog_format: on
 
+class short_circuit_item;
+  bit disabled;
+endclass
+
+class short_circuit_derived extends short_circuit_item;
+endclass
+
+class short_circuit_runner;
+  function bit check(input logic [64:0] value);
+    short_circuit_derived null_item;
+    return (null_item == null || !null_item.disabled) && $isunknown(value);
+  endfunction
+
+
+  task check_after_delay(input logic [64:0] value, output bit result);
+    short_circuit_derived null_item;
+    #1;
+    result = (null_item == null || !null_item.disabled) && $isunknown(value);
+  endtask
+endclass
+
 module t;
   bit clk = 0;
   bit choose = 0;
@@ -24,6 +45,8 @@ module t;
   int z_calls = 0;
   int cover_hits = 0;
   int task_hits = 0;
+  short_circuit_item null_item;
+  short_circuit_runner runner;
 
   function automatic logic [64:0] impure_value(input bit drive_z,
                                                 input logic [62:0] payload);
@@ -88,6 +111,16 @@ module t;
     `checkd(x_calls, 2);
     `checkd(z_calls, 2);
     `checkd(cover_hits, 2);
+
+    // A two-state class member access nested in an expression with a four-state operand must
+    // retain short-circuit evaluation after four-state expression lifting.
+    value = 'x;
+    short_result = (null_item == null || !null_item.disabled) && $isunknown(value);
+    `checkd(short_result, 1);
+    runner = new;
+    `checkd(runner.check(value), 1);
+    runner.check_after_delay(value, short_result);
+    `checkd(short_result, 1);
 
     $write("*-* All Finished *-*\n");
     $finish;

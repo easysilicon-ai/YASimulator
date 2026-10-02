@@ -4613,6 +4613,52 @@ class RandomizeVisitor final : public VNVisitor {
             if (varp != firstp) firstp->addHereThisAsNext(varp->unlinkFrBack());
         }
     }
+    AstNode* newClearFourstateValuep(AstNodeExpr* const valuep) {
+        FileLine* const fl = valuep->fileline();
+        AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
+        if (dtypep->isNonPackedArray()) {
+            AstVar* const indexp = new AstVar{
+                fl, VVarType::BLOCKTEMP, "__VfourstateClearIndex",
+                VN_IS(dtypep, AssocArrayDType)
+                    ? VN_AS(dtypep, AssocArrayDType)->keyDTypep()
+                    : dtypep->findBasicDType(VBasicDTypeKwd::INT)};
+            indexp->funcLocal(true);
+            indexp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstVarRef* const indexRefp = new AstVarRef{fl, indexp, VAccess::READ};
+            AstNodeExpr* elementp = nullptr;
+            if (AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+                elementp = new AstArraySel{
+                    fl, valuep->cloneTree(false),
+                    new AstSub{fl, indexRefp,
+                               new AstConst{fl, static_cast<uint32_t>(arrayp->lo())}}};
+            } else if (VN_IS(dtypep, AssocArrayDType)) {
+                elementp = new AstAssocSel{fl, valuep->cloneTree(false), indexRefp};
+            } else {
+                elementp = new AstCMethodHard{fl, valuep->cloneTree(false),
+                                              VCMethod::ARRAY_AT_WRITE, indexRefp};
+            }
+            elementp->dtypep(dtypep->subDTypep());
+            AstNode* const bodyp = newClearFourstateValuep(elementp);
+            if (!bodyp) {
+                pushDeletep(valuep);
+                pushDeletep(indexp);
+                return nullptr;
+            }
+            return new AstForeach{fl, new AstForeachHeader{fl, valuep, indexp}, bodyp};
+        }
+        if (!dtypep->isIntegralOrPacked() || !dtypep->isFourstate()) {
+            pushDeletep(valuep);
+            return nullptr;
+        }
+        AstNodeExpr* const readp = valuep->cloneTree(false);
+        readp->foreach([](AstNodeVarRef* const refp) { refp->access(VAccess::READ); });
+        valuep->foreach([](AstNodeVarRef* const refp) { refp->access(VAccess::WRITE); });
+        AstCastWrap* const castp = new AstCastWrap{fl, readp};
+        castp->dtypep(valuep->findBitDType(dtypep->width(), dtypep->widthMin(), dtypep->numeric()));
+        castp->didWidth(true);
+        castp->fourstateRawValue(true);
+        return new AstAssign{fl, valuep, castp};
+    }
     AstCDType* checkpointDtypep(FileLine* const fl) {
         if (!m_checkpointDtypep) {
             m_checkpointDtypep = new AstCDType{fl, "VlRandomizeTxn"};
@@ -6463,6 +6509,26 @@ class RandomizeVisitor final : public VNVisitor {
                                             new AstLogAnd{fl, fvarRefReadp, secondHalfp}});
 
         if (basicFirst) emitResizeFallback();
+
+        // Solver-backed randomization writes only 0/1 values. Explicitly cast constrained
+        // four-state members and array elements to their two-state equivalents after a
+        // successful solve so V3Fourstate clears the split X/Z plane. Unconstrained members are
+        // already cleared by the basic randomization assignments.
+        if (v3Global.opt.fourstate()) {
+            AstNode* clearFourstatep = nullptr;
+            nodep->foreachMember([&](AstClass* const ownerp, AstVar* const varp) {
+                if (!varp->rand().isRandomizable() || !varp->user3()) return;
+                clearFourstatep = AstNode::addNextNull(
+                    clearFourstatep, newClearFourstateValuep(
+                                         new AstVarRef{fl, ownerp, varp, VAccess::READWRITE}));
+            });
+            if (clearFourstatep) {
+                AstIf* const clearIfp = new AstIf{
+                    fl, new AstVarRef{fl, fvarp, VAccess::READ}, clearFourstatep};
+                randomizep->addStmtsp(clearIfp);
+                lowerRandomizeLoops(randomizep, clearIfp, "__VfourstateClear");
+            }
+        }
 
         AstNode* const beforePostp = randomizep->stmtsp()->lastp();
         if (needsSizePhase || classHasRandClassMembers(nodep)) {

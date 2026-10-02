@@ -842,7 +842,7 @@
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:40
 -V{t#,#}+        Vt_timing_debug2_t__03a__03aEventClass::__VnoInFunc_inc_trig_count
 -V{t#,#}+        Vt_timing_debug2_t__03a__03aWaitClass::__VnoInFunc_await
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___eval_phase__act
 -V{t#,#}+    Vt_timing_debug2___024root___eval_triggers_vec__act
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
@@ -852,7 +852,7 @@
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:105
 -V{t#,#}         Suspending process waiting for @(posedge t::ClkClass.clk) at t/t_timing_class.v:105
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -876,7 +876,7 @@
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:105
 -V{t#,#}         Suspending process waiting for @(posedge t::ClkClass.clk) at t/t_timing_class.v:105
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -901,7 +901,7 @@
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:105
 -V{t#,#}         Suspending process waiting for @(posedge t::ClkClass.clk) at t/t_timing_class.v:105
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -931,7 +931,7 @@
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:105
 -V{t#,#}         Process waiting for @(posedge t::ClkClass.clk) at t/t_timing_class.v:105 awaiting resumption
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -950,7 +950,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -968,7 +968,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -989,7 +989,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1016,7 +1016,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1034,7 +1034,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1055,7 +1055,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1081,7 +1081,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1099,7 +1099,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1120,7 +1120,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
+-V{t#,#}         Suspending process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act
@@ -1147,7 +1147,7 @@
 -V{t#,#}         Suspended processes waiting for dynamic trigger evaluation:
 -V{t#,#}           - Process waiting at t/t_timing_class.v:61
 -V{t#,#}             Resuming: Process waiting at t/t_timing_class.v:61
--V{t#,#}         Process waiting for @([true] ((32'sh4 == t::WaitClass.a) & (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61 awaiting resumption
+-V{t#,#}         Process waiting for @([true] ((32'sh4 == t::WaitClass.a) && (32'sh10 < t::WaitClass.b))) at t/t_timing_class.v:61 awaiting resumption
 -V{t#,#}+    Vt_timing_debug2___024root___timing_ready
 -V{t#,#}+    Vt_timing_debug2___024root___trigger_orInto__act_vec_vec
 -V{t#,#}+    Vt_timing_debug2___024root___dump_triggers__act

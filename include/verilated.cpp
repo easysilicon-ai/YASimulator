@@ -1242,7 +1242,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     }
                     lwp = valuep;
                     lxzp = xzp;
-                    ld = VL_SET_QW(lwp);
+                    ld = lbits <= VL_IDATASIZE ? lwp[0] : VL_SET_QW(lwp);
                     formatAttr = fourstateSigned ? VL_VFORMATATTR_SIGNED : VL_VFORMATATTR_UNSIGNED;
                 }
                 if (fmt == 'p') {
@@ -1616,16 +1616,27 @@ static char* _vl_vsss_read_bin(FILE* fp, int& floc, const WDataInP fromp, const 
 static void _vl_vsss_setbit(WDataOutP iowp, int obits, int lsb, int nbits, IData ld) VL_MT_SAFE {
     for (; nbits && lsb < obits; nbits--, lsb++, ld >>= 1) VL_ASSIGNBIT_WI(lsb, iowp, ld & 1);
 }
-void _vl_vsss_based(WDataOutP owp, int obits, int baseLog2, const char* strp, size_t posstart,
-                    size_t posend) VL_MT_SAFE {
+static void _vl_vsss_based_ab(WDataOutP owp, WDataOutP oxzp, int obits, int baseLog2,
+                              const char* strp, size_t posstart, size_t posend) VL_MT_SAFE {
     // Read in base "2^^baseLog2" digits from strp[posstart..posend-1] into owp of size obits.
     VL_ZERO_W(obits, owp);
+    if (oxzp) VL_ZERO_W(obits, oxzp);
     int lsb = 0;
     for (int i = 0, pos = static_cast<int>(posend) - 1;
          i < obits && pos >= static_cast<int>(posstart); --pos, ++i) {
         // clang-format off
         switch (std::tolower (strp[pos])) {
-        case 'x': case 'z': case '?':  // FALLTHRU
+        case 'x':
+            if (oxzp) {
+                _vl_vsss_setbit(owp, obits, lsb, baseLog2, ~0U);
+                _vl_vsss_setbit(oxzp, obits, lsb, baseLog2, ~0U);
+            }
+            lsb += baseLog2;
+            break;
+        case 'z': case '?':
+            if (oxzp) _vl_vsss_setbit(oxzp, obits, lsb, baseLog2, ~0U);
+            lsb += baseLog2;
+            break;
         case '0': lsb += baseLog2; break;
         case '1': _vl_vsss_setbit(owp, obits, lsb, baseLog2,  1); lsb += baseLog2; break;
         case '2': _vl_vsss_setbit(owp, obits, lsb, baseLog2,  2); lsb += baseLog2; break;
@@ -1646,6 +1657,27 @@ void _vl_vsss_based(WDataOutP owp, int obits, int baseLog2, const char* strp, si
         }
         // clang-format on
     }
+}
+void _vl_vsss_based(WDataOutP owp, int obits, int baseLog2, const char* strp, size_t posstart,
+                    size_t posend) VL_MT_SAFE {
+    _vl_vsss_based_ab(owp, WDataOutP::external(nullptr), obits, baseLog2, strp, posstart, posend);
+}
+static bool _vl_vsss_decimal_unknown(WDataOutP owp, WDataOutP oxzp, int obits,
+                                     const char* strp) VL_MT_SAFE {
+    if (!oxzp) return false;
+    while (*strp == '+' || *strp == '-') ++strp;
+    const char first = std::tolower(*strp);
+    if (first == 'x') {
+        VL_ALLONES_W(obits, owp);
+        VL_ALLONES_W(obits, oxzp);
+        return true;
+    }
+    if (first == 'z' || first == '?') {
+        VL_ZERO_W(obits, owp);
+        VL_ALLONES_W(obits, oxzp);
+        return true;
+    }
+    return false;
 }
 
 IData _vl_vsscanf(FILE* fp,  // If a fscanf
@@ -1731,18 +1763,37 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     if (!formatAttrValid) formatAttr = va_arg(ap, int);  // char promoted to int
                     formatAttrValid = false;
                 }
+                const bool fourstate
+                    = !inIgnore && (formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED
+                                    || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED);
+                const bool formatSigned = formatAttr == VL_VFORMATATTR_SIGNED
+                                          || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED;
+                const bool formatUnsigned = formatAttr == VL_VFORMATATTR_UNSIGNED
+                                            || formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED;
                 const int obits = (!inIgnore
-                                   && (formatAttr == VL_VFORMATATTR_UNSIGNED
-                                       || formatAttr == VL_VFORMATATTR_SIGNED))
+                                   && (formatUnsigned || formatSigned))
                                       ? va_arg(ap, int)
                                       : 0;
                 void* const thingp = inIgnore ? nullptr : va_arg(ap, void*);
+                void* const xzThingp = fourstate ? va_arg(ap, void*) : nullptr;
                 double real = 0;
 
                 VlWide<VL_WQ_WORDS_E> qowp;
                 VL_SET_WQ(qowp, 0ULL);
-                WDataOutP owp = WDataOutP::external((obits <= 64) ? qowp.data()
-                                                                  : static_cast<EData*>(thingp));
+                VlWide<VL_WQ_WORDS_E> qoxzp;
+                VL_SET_WQ(qoxzp, 0ULL);
+                std::vector<EData> fourstateValue;
+                if (fourstate && obits > VL_QUADSIZE) fourstateValue.resize(VL_WORDS_I(obits));
+                WDataOutP owp = WDataOutP::external(
+                    (obits <= VL_QUADSIZE) ? qowp.data()
+                    : fourstate            ? fourstateValue.data()
+                                           : static_cast<EData*>(thingp));
+                std::vector<EData> fourstateXz;
+                if (fourstate && obits > VL_QUADSIZE) fourstateXz.resize(VL_WORDS_I(obits));
+                WDataOutP oxzp = WDataOutP::external(
+                    !fourstate             ? nullptr
+                    : obits <= VL_QUADSIZE ? qoxzp.data()
+                                           : fourstateXz.data());
 
                 for (int i = 0; i < VL_WORDS_I(obits); ++i) owp[i] = 0;
                 t_tmp.clear();
@@ -1773,14 +1824,16 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                                       std::back_insert_iterator<std::string>{t_tmp},
                                       "0123456789+-xXzZ?_");
                     if (!t_tmp[0]) goto done;
-                    if (formatAttr == VL_VFORMATATTR_SIGNED) {
-                        QData ld = 0;
-                        std::sscanf(t_tmp.c_str(), "%30" PRIu64, &ld);
-                        VL_SET_WQ(owp, ld);
-                    } else if (formatAttr == VL_VFORMATATTR_UNSIGNED) {
-                        int64_t ld = 0;
-                        std::sscanf(t_tmp.c_str(), "%30" PRId64, &ld);
-                        VL_SET_WQ(owp, ld);
+                    if (!_vl_vsss_decimal_unknown(owp, oxzp, obits, t_tmp.c_str())) {
+                        if (formatSigned) {
+                            QData ld = 0;
+                            std::sscanf(t_tmp.c_str(), "%30" PRIu64, &ld);
+                            VL_SET_WQ(owp, ld);
+                        } else if (formatUnsigned) {
+                            int64_t ld = 0;
+                            std::sscanf(t_tmp.c_str(), "%30" PRId64, &ld);
+                            VL_SET_WQ(owp, ld);
+                        }
                     }
                     break;
                 }
@@ -1820,7 +1873,7 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     _vl_vsss_read_str(fp, floc, fromp, fstr,
                                       std::back_insert_iterator<std::string>{t_tmp}, "01xXzZ?_");
                     if (!t_tmp[0]) goto done;
-                    _vl_vsss_based(owp, obits, 1, t_tmp.c_str(), 0, t_tmp.size());
+                    _vl_vsss_based_ab(owp, oxzp, obits, 1, t_tmp.c_str(), 0, t_tmp.size());
                     break;
                 }
                 case 'o': {
@@ -1829,7 +1882,7 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                                       std::back_insert_iterator<std::string>{t_tmp},
                                       "01234567xXzZ?_");
                     if (!t_tmp[0]) goto done;
-                    _vl_vsss_based(owp, obits, 3, t_tmp.c_str(), 0, t_tmp.size());
+                    _vl_vsss_based_ab(owp, oxzp, obits, 3, t_tmp.c_str(), 0, t_tmp.size());
                     break;
                 }
                 case 'h':  // FALLTHRU
@@ -1839,7 +1892,7 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                                       std::back_insert_iterator<std::string>{t_tmp},
                                       "0123456789abcdefABCDEFxXzZ?_");
                     if (!t_tmp[0]) goto done;
-                    _vl_vsss_based(owp, obits, 4, t_tmp.c_str(), 0, t_tmp.size());
+                    _vl_vsss_based_ab(owp, oxzp, obits, 4, t_tmp.c_str(), 0, t_tmp.size());
                     break;
                 }
                 case 'u': {
@@ -1856,15 +1909,27 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 case 'z': {
                     // Read packed 4-value binary data
                     char* out = reinterpret_cast<char*>(owp.datap());
+                    char* xzOut = fourstate ? reinterpret_cast<char*>(oxzp.datap()) : nullptr;
                     int bytes = VL_BYTES_I(obits);
                     while (bytes > 0) {
                         const int abytes = std::min(4, bytes);
                         // aval (4B) read {0, 1} state
                         out = _vl_vsss_read_bin(fp, floc, fromp, fstr, out, abytes);
                         if (!out) goto done;
-                        // bval (4B) disregard {X, Z} state and align to new 8B boundary.
-                        out = _vl_vsss_read_bin(fp, floc, fromp, fstr, out, 8 - abytes, true);
-                        if (!out) goto done;
+                        if (fourstate) {
+                            // Skip aval padding before reading bval from the next 4-byte word.
+                            if (!_vl_vsss_read_bin(fp, floc, fromp, fstr, out, 4 - abytes, true))
+                                goto done;
+                            // bval (4B) carries the {X, Z} state.
+                            xzOut = _vl_vsss_read_bin(fp, floc, fromp, fstr, xzOut, abytes);
+                            if (!xzOut) goto done;
+                            if (!_vl_vsss_read_bin(fp, floc, fromp, fstr, xzOut, 4 - abytes, true))
+                                goto done;
+                        } else {
+                            // Disregard bval and align to the next 8-byte boundary.
+                            if (!_vl_vsss_read_bin(fp, floc, fromp, fstr, out, 8 - abytes, true))
+                                goto done;
+                        }
                         bytes -= abytes;
                     }
                     break;
@@ -1900,6 +1965,25 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     *p = VL_CLEAN_QQ(obits, obits, VL_SET_QW(owp));
                 } else {
                     _vl_clean_inplace_w(obits, owp);
+                    if (fourstate)
+                        VL_MEMCPY_W(WDataOutP::external(static_cast<EData*>(thingp)), owp,
+                                    VL_WORDS_I(obits));
+                }
+                if (fourstate) {
+                    _vl_clean_inplace_w(obits, oxzp);
+                    if (obits <= VL_BYTESIZE) {
+                        *static_cast<CData*>(xzThingp) = VL_CLEAN_II(obits, obits, oxzp[0]);
+                    } else if (obits <= VL_SHORTSIZE) {
+                        *static_cast<SData*>(xzThingp) = VL_CLEAN_II(obits, obits, oxzp[0]);
+                    } else if (obits <= VL_IDATASIZE) {
+                        *static_cast<IData*>(xzThingp) = VL_CLEAN_II(obits, obits, oxzp[0]);
+                    } else if (obits <= VL_QUADSIZE) {
+                        *static_cast<QData*>(xzThingp)
+                            = VL_CLEAN_QQ(obits, obits, VL_SET_QW(oxzp));
+                    } else {
+                        VL_MEMCPY_W(WDataOutP::external(static_cast<EData*>(xzThingp)), oxzp,
+                                    VL_WORDS_I(obits));
+                    }
                 }
             }
             }  // switch
@@ -2446,7 +2530,8 @@ IData VL_TESTPLUSARGS_I(const std::string& format) VL_MT_SAFE {
     return match.empty() ? 0 : 1;
 }
 
-IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_MT_SAFE {
+static IData _vl_valueplusargs_inw(int rbits, const std::string& ld, WDataOutP rwp,
+                                   WDataOutP rxzp) VL_MT_SAFE {
     std::string prefix;
     bool inPct = false;
     bool done = false;
@@ -2476,17 +2561,19 @@ IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_M
     if (match.empty()) return 0;
 
     VL_ZERO_W(rbits, rwp);
+    if (rxzp) VL_ZERO_W(rbits, rxzp);
     switch (std::tolower(fmt)) {
     case 'd': {
+        if (_vl_vsss_decimal_unknown(rwp, rxzp, rbits, dp)) break;
         int64_t lld = 0;
         std::sscanf(dp, "%30" PRId64, &lld);
         VL_SET_WQ(rwp, lld);
         break;
     }
-    case 'b': _vl_vsss_based(rwp, rbits, 1, dp, 0, std::strlen(dp)); break;
-    case 'o': _vl_vsss_based(rwp, rbits, 3, dp, 0, std::strlen(dp)); break;
+    case 'b': _vl_vsss_based_ab(rwp, rxzp, rbits, 1, dp, 0, std::strlen(dp)); break;
+    case 'o': _vl_vsss_based_ab(rwp, rxzp, rbits, 3, dp, 0, std::strlen(dp)); break;
     case 'h':  // FALLTHRU
-    case 'x': _vl_vsss_based(rwp, rbits, 4, dp, 0, std::strlen(dp)); break;
+    case 'x': _vl_vsss_based_ab(rwp, rxzp, rbits, 4, dp, 0, std::strlen(dp)); break;
     case 's': {  // string/no conversion
         for (int i = 0, lsb = 0, posp = static_cast<int>(std::strlen(dp)) - 1;
              i < rbits && posp >= 0; --posp) {
@@ -2517,7 +2604,15 @@ IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_M
         return 0;
     }
     _vl_clean_inplace_w(rbits, rwp);
+    if (rxzp) _vl_clean_inplace_w(rbits, rxzp);
     return 1;
+}
+IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_MT_SAFE {
+    return _vl_valueplusargs_inw(rbits, ld, rwp, WDataOutP::external(nullptr));
+}
+IData VL_VALUEPLUSARGS_INW_AB(int rbits, const std::string& ld, WDataOutP rwp,
+                              WDataOutP rxzp) VL_MT_SAFE {
+    return _vl_valueplusargs_inw(rbits, ld, rwp, rxzp);
 }
 IData VL_VALUEPLUSARGS_INN(int, const std::string& ld, std::string& rdr) VL_MT_SAFE {
     std::string prefix;

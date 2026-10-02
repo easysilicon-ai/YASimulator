@@ -181,6 +181,13 @@ smoke-test: all_nomsg
 test_regress: all_nomsg
 	$(MAKE) -C test_regress
 
+.PHONY: test-yvs-external test-yvs-external-run
+test-yvs-external: all_nomsg
+	nodist/yvs_external_project_gate --stage lint
+
+test-yvs-external-run: all_nomsg
+	nodist/yvs_external_project_gate --stage run
+
 .PHONY: test-snap test-diff
 test-snap test-diff:
 	$(MAKE) -C test_regress $@
@@ -531,6 +538,7 @@ PY_PROGRAMS = \
   nodist/uvm_pkg_packer \
   nodist/verilator_bisect \
   nodist/verilator_saif_diff \
+  nodist/yvs_external_project_gate \
   src/.gdbinit.py \
   src/astgen \
   src/bisonpre \

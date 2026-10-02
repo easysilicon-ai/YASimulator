@@ -132,6 +132,8 @@ module t;
   c_multidim_write_suppressed: cover property (@(posedge clk)
       (phase == 14 || phase == 15) && matrix[0][1] === 4'bzx01)
     multidim_write_suppressed_hits++;
+  a_sampled_array_literal: assert property (@(posedge clk)
+      phase == 1 |-> default_matrix == '{'{4'h0, 4'h0}, '{4'h0, 4'h0}});
 
   function automatic bit array_matches(input nibble_array_t value);
     return value[0] === 4'b1zx0 && value[1] === 4'bx011;
@@ -186,6 +188,7 @@ module t;
     assert (default_matrix[0][1] === 4'h0);
     assert (default_matrix[1][0] === 4'h0);
     assert (default_matrix[1][1] === 4'h0);
+    assert (default_matrix == '{'{4'h0, 4'h0}, '{4'h0, 4'h0}});
     values[0] = 4'b10xz;
     values[1] = 4'bz101;
     values[2] = 4'b0101;
@@ -253,9 +256,11 @@ module t;
     assert (whole_lhs === whole_rhs);
     assert (!(whole_lhs !== whole_rhs));
     assert (whole_matrix_lhs === whole_matrix_rhs);
+    assert (whole_matrix_lhs === '{'{4'bx001, 4'bz010}, '{4'b01xz, 4'b1zx0}});
     assert ((whole_lhs == whole_rhs) === 1'bx);
     assert ((whole_lhs != whole_rhs) === 1'bx);
     assert ((whole_matrix_lhs == whole_matrix_rhs) === 1'bx);
+    assert ((whole_matrix_lhs == '{'{4'bx001, 4'bz010}, '{4'b01xz, 4'b1zx0}}) === 1'bx);
     phase = 10;
     tick();
 
