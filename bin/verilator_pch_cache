@@ -22,11 +22,13 @@ from typing import Any, List, Tuple
 
 
 def update_hash(hasher: Any, value: bytes) -> None:
+    """Add a length-delimited byte string to a cache-key hash."""
     hasher.update(len(value).to_bytes(8, byteorder="big"))
     hasher.update(value)
 
 
 def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
+    """Return stable logical and physical dependency path pairs."""
     with open(depfile, encoding="utf8") as input_file:
         contents = input_file.read().replace("\\\r\n", "").replace("\\\n", "")
     colon = contents.find(":")
@@ -47,6 +49,7 @@ def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
 
 
 def compiler_identity(compiler: str) -> bytes:
+    """Describe the compiler executable and version for cache isolation."""
     resolved = shutil.which(compiler) or compiler
     realpath = os.path.realpath(resolved)
     try:
@@ -56,13 +59,14 @@ def compiler_identity(compiler: str) -> bytes:
         version = b""
     try:
         compiler_stat = os.stat(realpath)
-        metadata = "%s:%d:%d" % (realpath, compiler_stat.st_size, compiler_stat.st_mtime_ns)
+        metadata = f"{realpath}:{compiler_stat.st_size}:{compiler_stat.st_mtime_ns}"
     except OSError:
         metadata = realpath
     return metadata.encode("utf8") + b"\0" + version
 
 
 def cache_key(args: argparse.Namespace) -> str:
+    """Hash the compiler, command, and complete PCH dependency contents."""
     hasher = hashlib.sha256()
     update_hash(hasher, b"verilator-pch-cache-v1")
     update_hash(hasher, platform.system().encode("utf8"))
@@ -83,6 +87,7 @@ def cache_key(args: argparse.Namespace) -> str:
 
 
 def regular_nonempty_file(filename: str) -> bool:
+    """Return whether a path names a nonempty regular file."""
     try:
         file_stat = os.lstat(filename)
         return stat.S_ISREG(file_stat.st_mode) and file_stat.st_size > 0
@@ -91,6 +96,7 @@ def regular_nonempty_file(filename: str) -> bool:
 
 
 def install_if_absent(source: str, destination: str) -> None:
+    """Atomically populate a missing cache entry without replacing a winner."""
     if regular_nonempty_file(destination):
         return
     if os.path.lexists(destination):
@@ -120,6 +126,7 @@ def install_if_absent(source: str, destination: str) -> None:
 
 
 def replace_from_cache(source: str, destination: str) -> None:
+    """Atomically replace a build-local PCH with the cached contents."""
     directory = os.path.dirname(os.path.abspath(destination))
     file_descriptor, temporary = tempfile.mkstemp(prefix=".pch-", dir=directory)
     os.close(file_descriptor)
@@ -136,6 +143,7 @@ def replace_from_cache(source: str, destination: str) -> None:
 
 
 def generate_dependencies(args: argparse.Namespace) -> None:
+    """Run the compiler preprocessor to produce a complete dependency file."""
     command = []
     skip_next = False
     for argument in args.command:
@@ -151,10 +159,12 @@ def generate_dependencies(args: argparse.Namespace) -> None:
 
 
 def compile_pch(args: argparse.Namespace) -> None:
+    """Run the original compiler command to build the requested PCH."""
     subprocess.run(args.command + [args.header, "-o", args.pch], check=True)
 
 
 def prune_cache(cache_dir: str, maximum_mib: int, keep: str) -> None:
+    """Remove oldest cache entries until the configured size limit is met."""
     if maximum_mib <= 0:
         return
     entries = []
@@ -186,6 +196,7 @@ def prune_cache(cache_dir: str, maximum_mib: int, keep: str) -> None:
 
 
 def main() -> None:
+    """Parse arguments, populate or reuse the cache, and install the PCH."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache-dir", required=True)
     parser.add_argument("--compiler", required=True)
