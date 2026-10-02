@@ -38,6 +38,11 @@ module t;
 
   initial begin
     object = new;
+    result = $test$plusargs("TESTPLUS");
+    `checkd(result, 1);
+    result = $test$plusargs("MISSING_TESTPLUS");
+    `checkd(result, 0);
+
     hex_value = '0;
     result = $value$plusargs("HEX=%h", hex_value);
     `checkd(result, 1);

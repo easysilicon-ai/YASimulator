@@ -639,6 +639,12 @@ class FourstateLogicTypePropagator final : public VNVisitor {
         iterateChildrenSeparately(nodep);
         setFourstate(nodep, false, m_fourstateInSubtree);
     }
+    void visit(AstTestPlusArgs* const nodep) override {
+        iterateChildrenSeparately(nodep);
+        // IEEE 1800-2023 20.11.1 specifies an integer return.  The result reports only whether
+        // an argument matched, so it cannot carry X/Z even when surrounding expressions do.
+        setFourstate(nodep, false, m_fourstateInSubtree);
+    }
     void visit(AstFScanF* const nodep) override {
         iterateChildrenSeparately(nodep);
         setFourstate(nodep, false, m_fourstateInSubtree);
@@ -3654,21 +3660,31 @@ class FourstateVisitor final : public VNVisitor {
         if (lowerDynamicFourstateContainerLvalue(nodep)) return true;
         if (lowerDynamicFourstateArrayLvalue(nodep)) return true;
         AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
-        if (!selp || !(VN_IS(selp->fromp(), NodeVarRef) || VN_IS(selp->fromp(), MemberSel))
-            || !VN_IS(selp->lsbp(), NodeVarRef)) {
+        if (!selp || !(VN_IS(selp->fromp(), NodeVarRef) || VN_IS(selp->fromp(), MemberSel))) {
             return false;
         }
 
         FileLine* const flp = nodep->fileline();
-        AstNodeExpr* const lsbValuep = isFourstate(selp->lsbp())
-                                           ? getFourstateExpressionValue(selp->lsbp(), true)
-                                           : selp->lsbp()->cloneTree(false);
+        AstNodeExpr* lsbValuep = nullptr;
+        AstNodeExpr* lsbXzp = nullptr;
+        if (isFourstate(selp->lsbp())) {
+            lsbValuep = getFourstateExpressionValue(selp->lsbp(), true);
+            lsbXzp = getFourstateExpressionXZ(selp->lsbp(), true);
+        } else if (selp->lsbp()->isPure()) {
+            lsbValuep = selp->lsbp()->cloneTree(false);
+        } else {
+            AstVar* const lsbVarp = createTmp(selp->lsbp());
+            addPrecalculation(
+                new AstAssign{flp, new AstVarRef{flp, lsbVarp, VAccess::WRITE},
+                              selp->lsbp()->cloneTree(false)});
+            lsbValuep = new AstVarRef{flp, lsbVarp, VAccess::READ};
+        }
         AstNodeExpr* invalidp = newIndexOutOfRange(
             flp, static_cast<uint32_t>(selp->fromp()->width() - selp->width()),
             lsbValuep->cloneTree(false));
-        if (isFourstate(selp->lsbp())) {
+        if (lsbXzp) {
             invalidp = new AstOr{
-                flp, new AstRedOr{flp, getFourstateExpressionXZ(selp->lsbp(), true)}, invalidp};
+                flp, new AstRedOr{flp, lsbXzp}, invalidp};
         }
 
         AstNodeAssign* const valueAssignp = nodep->cloneTree(false);
