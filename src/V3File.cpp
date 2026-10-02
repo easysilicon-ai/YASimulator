@@ -1031,7 +1031,7 @@ bool V3OutFile::filesIdentical(const std::string& lhFilename,
 void V3OutFile::commitFile() {
     if (filesIdentical(m_filename, m_temporaryFilename)) {
         if (std::remove(m_temporaryFilename.c_str()) != 0) {
-            v3fatal("Can't remove temporary file: " << m_temporaryFilename);
+            v3fatal("Can't remove temporary file: " << m_temporaryFilename);  // LCOV_EXCL_LINE
         }
         return;
     }
@@ -1039,7 +1039,7 @@ void V3OutFile::commitFile() {
     std::remove(m_filename.c_str());
 #endif
     if (std::rename(m_temporaryFilename.c_str(), m_filename.c_str()) != 0) {
-        v3fatal("Can't replace file: " << m_filename);
+        v3fatal("Can't replace file: " << m_filename);  // LCOV_EXCL_LINE
     }
 }
 

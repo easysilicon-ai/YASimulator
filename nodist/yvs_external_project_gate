@@ -67,12 +67,12 @@ def run_capped(label: str, command: List[str], cwd: Path, log_path: Path,
     log_path.parent.mkdir(parents=True, exist_ok=True)
     output_size = 0
     output_too_large = False
-    with log_path.open("wb") as logfile:
-        process = subprocess.Popen(capped_command,
-                                   cwd=cwd,
-                                   env=environment,
-                                   stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
+    with (log_path.open("wb") as logfile,
+          subprocess.Popen(capped_command,
+                           cwd=cwd,
+                           env=environment,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT) as process):
         assert process.stdout is not None
         while chunk := process.stdout.read(64 * 1024):
             output_size += len(chunk)
