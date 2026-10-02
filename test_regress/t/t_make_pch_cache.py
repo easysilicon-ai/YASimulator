@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import os
+import shutil
 import sys
 
 import vltest_bootstrap
@@ -18,6 +19,7 @@ helper = os.environ["VERILATOR_ROOT"] + "/bin/verilator_pch_cache"
 cache_dir = os.path.abspath(test.obj_dir + "/pch-cache")
 first_dir = os.path.abspath(test.obj_dir + "/first")
 second_dir = os.path.abspath(test.obj_dir + "/second")
+shutil.rmtree(cache_dir, ignore_errors=True)
 test.mkdir_ok(first_dir)
 test.mkdir_ok(second_dir)
 
