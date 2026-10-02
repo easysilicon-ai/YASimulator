@@ -3721,6 +3721,8 @@ extern void VL_TIMEFORMAT_IINI(bool hasUnits, int units, bool hasPrecision, int 
                                bool hasSuffix, const std::string& suffix, bool hasWidth, int width,
                                VerilatedContext* contextp) VL_MT_SAFE;
 extern IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_MT_SAFE;
+extern IData VL_VALUEPLUSARGS_INW_AB(int rbits, const std::string& ld, WDataOutP rwp,
+                                     WDataOutP rxzp) VL_MT_SAFE;
 inline IData VL_VALUEPLUSARGS_IND(int rbits, const std::string& ld, double& rdr) VL_MT_SAFE {
     VlWide<2> rwp;
     const IData got = VL_VALUEPLUSARGS_INW(rbits, ld, rwp);
@@ -3755,6 +3757,50 @@ inline IData VL_VALUEPLUSARGS_INQ(int rbits, const std::string& ld, double& rdr)
     VlWide<2> rwp;
     const IData got = VL_VALUEPLUSARGS_INW(rbits, ld, rwp);
     if (got) rdr = VL_CVT_D_Q(VL_SET_QW(rwp));
+    return got;
+}
+inline IData VL_VALUEPLUSARGS_INI_AB(int rbits, const std::string& ld, CData& rdr,
+                                     CData& rxzr) VL_MT_SAFE {
+    VlWide<2> rwp;
+    VlWide<2> rxzp;
+    const IData got = VL_VALUEPLUSARGS_INW_AB(rbits, ld, rwp, rxzp);
+    if (got) {
+        rdr = rwp[0];
+        rxzr = rxzp[0];
+    }
+    return got;
+}
+inline IData VL_VALUEPLUSARGS_INI_AB(int rbits, const std::string& ld, SData& rdr,
+                                     SData& rxzr) VL_MT_SAFE {
+    VlWide<2> rwp;
+    VlWide<2> rxzp;
+    const IData got = VL_VALUEPLUSARGS_INW_AB(rbits, ld, rwp, rxzp);
+    if (got) {
+        rdr = rwp[0];
+        rxzr = rxzp[0];
+    }
+    return got;
+}
+inline IData VL_VALUEPLUSARGS_INI_AB(int rbits, const std::string& ld, IData& rdr,
+                                     IData& rxzr) VL_MT_SAFE {
+    VlWide<2> rwp;
+    VlWide<2> rxzp;
+    const IData got = VL_VALUEPLUSARGS_INW_AB(rbits, ld, rwp, rxzp);
+    if (got) {
+        rdr = rwp[0];
+        rxzr = rxzp[0];
+    }
+    return got;
+}
+inline IData VL_VALUEPLUSARGS_INQ_AB(int rbits, const std::string& ld, QData& rdr,
+                                     QData& rxzr) VL_MT_SAFE {
+    VlWide<2> rwp;
+    VlWide<2> rxzp;
+    const IData got = VL_VALUEPLUSARGS_INW_AB(rbits, ld, rwp, rxzp);
+    if (got) {
+        rdr = VL_SET_QW(rwp);
+        rxzr = VL_SET_QW(rxzp);
+    }
     return got;
 }
 extern IData VL_VALUEPLUSARGS_INN(int, const std::string& ld, std::string& rdr) VL_MT_SAFE;

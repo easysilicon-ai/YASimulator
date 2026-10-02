@@ -1068,15 +1068,22 @@ public:
         displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true);
     }
     void visit(AstValuePlusArgs* nodep) override {
+        AstFourstateExpr* const fourstatep = VN_CAST(nodep->outp(), FourstateExpr);
+        AstNodeExpr* const valuep = fourstatep ? fourstatep->valuep() : nodep->outp();
         putns(nodep, "VL_VALUEPLUSARGS_IN");
-        emitIQW(nodep->outp());
+        emitIQW(valuep);
+        if (fourstatep) puts("_AB");
         puts("(");
-        puts(cvtToStr(nodep->outp()->widthMin()));
+        puts(cvtToStr(valuep->widthMin()));
         puts(", ");
         iterateConst(nodep->searchp());
         puts(", ");
         putbs("");
-        iterateAndNextConstNull(nodep->outp());
+        iterateAndNextConstNull(valuep);
+        if (fourstatep) {
+            puts(", ");
+            iterateAndNextConstNull(fourstatep->xzp());
+        }
         puts(")");
     }
     void visit(AstTestPlusArgs* nodep) override {

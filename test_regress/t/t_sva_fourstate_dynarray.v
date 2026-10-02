@@ -34,6 +34,14 @@ module t;
   logic [3:0] copied[];
   logic [1:0] read_index;
   logic [1:0] write_index;
+  integer source_queue[$];
+  integer source_dynamic[];
+  integer source_assoc[int];
+  integer found_queue[$];
+  bit [7:0] twostate_queue[$];
+  bit [7:0] twostate_assoc[int];
+  logic [7:0] method_arg;
+  logic [31:0] assoc_index;
 
   int default_hits = 0;
   int element_hits = 0;
@@ -47,10 +55,16 @@ module t;
   bit class_array_ok = 0;
   holder object;
   int index_calls = 0;
+  int predicate_calls = 0;
 
   function automatic int impure_index;
     index_calls++;
     return 2;
+  endfunction
+
+  function automatic bit select_low_index(input integer value, input int index);
+    predicate_calls++;
+    return index < 2;
   endfunction
 
   c_default: cover property (@(posedge clk)
@@ -136,6 +150,83 @@ module t;
     copied.delete();
     phase = 8;
     tick();
+
+    source_queue.delete();
+    source_queue.push_back(1);
+    source_queue.push_back('x);
+    source_queue.push_back(3);
+    found_queue = source_queue.find with (item.index < 2);
+    `checkd(found_queue.size(), 2);
+    `checkd(found_queue[0] === 1, 1);
+    `checkd(found_queue[1] === 'x, 1);
+    found_queue = source_queue.find with (item == 3);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 3, 1);
+    found_queue = source_queue.find_first with (item.index == 1);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 'x, 1);
+    found_queue = source_queue.find_last with (item.index < 2);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 'x, 1);
+    found_queue = source_queue.find_first with (item == 9);
+    `checkd(found_queue.size(), 0);
+    predicate_calls = 0;
+    found_queue = source_queue.find with (select_low_index(item, item.index));
+    `checkd(found_queue.size(), 2);
+    `checkd(found_queue[0] === 1, 1);
+    `checkd(found_queue[1] === 'x, 1);
+    `checkd(predicate_calls, source_queue.size());
+
+    source_queue.delete();
+    source_queue.push_back(0);
+    source_queue.push_back('z);
+    source_queue.push_back(3);
+    found_queue = source_queue.find with (item == 0);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 0, 1);
+    found_queue = source_queue.find with (item === 'z);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 'z, 1);
+    found_queue = source_queue.find_first with (item == 3);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 3, 1);
+    found_queue = source_queue.find_last with (item == 0);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 0, 1);
+
+    source_dynamic = new[3];
+    source_dynamic[0] = 'z;
+    source_dynamic[1] = 0;
+    source_dynamic[2] = 'x;
+    found_queue = source_dynamic.find with (item == 0);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 0, 1);
+    found_queue = source_dynamic.find with (item === 'x);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 'x, 1);
+
+    source_assoc.delete();
+    source_assoc[3] = 0;
+    source_assoc[9] = 'z;
+    source_assoc[12] = 'x;
+    found_queue = source_assoc.find with (item == 0);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 0, 1);
+    found_queue = source_assoc.find with (item === 'z);
+    `checkd(found_queue.size(), 1);
+    `checkd(found_queue[0] === 'z, 1);
+
+    method_arg = 8'bx101_0101;
+    twostate_queue.push_back(method_arg);
+    `checkd(twostate_queue.size(), 1);
+    `checkd(twostate_queue[0], 8'h55);
+
+    twostate_assoc[0] = 8'h5a;
+    twostate_assoc[1] = 8'ha5;
+    assoc_index = 1;
+    `checkd(twostate_assoc[assoc_index], 8'ha5);
+    assoc_index = 'x;
+    `checkd(twostate_assoc[assoc_index], 8'h5a);
 
     `checkd(default_hits, 1);
     `checkd(element_hits, 1);

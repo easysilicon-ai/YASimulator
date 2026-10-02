@@ -201,8 +201,12 @@ public:
         for (const AstNode* itemp = modp->stmtsp(); itemp; itemp = itemp->nextp()) {
             if (const AstCUse* const usep = VN_CAST(itemp, CUse)) {
                 if (usep->useType().containsAny(useType)) {
+                    // An interface dependency may have been promoted from a forward declaration
+                    // to an include after multiple uses were combined.  Preserve that stronger
+                    // requirement even when the caller initially asks only for forward
+                    // declarations (for example, public typedefs emitted in a unit header).
                     const bool interfaceInclude
-                        = useType.containsAny(VUseType::INT_INCLUDE)
+                        = useType.containsAny(VUseType::INT_FWD_CLASS | VUseType::INT_INCLUDE)
                           && usep->useType().containsAny(VUseType::INT_INCLUDE);
                     const bool implementationInclude
                         = useType.containsAny(VUseType::IMP_INCLUDE)

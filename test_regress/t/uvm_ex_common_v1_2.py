@@ -32,7 +32,8 @@ def make_example(name,
                  runsets=None,
                  exp_fatals=0,
                  defines=None,
-                 vflags=None):
+                 vflags=None,
+                 coverage=False):
     return {
         "name": name,
         "subdir": subdir,
@@ -42,6 +43,7 @@ def make_example(name,
         "exp_fatals": exp_fatals,
         "defines": defines or [],
         "vflags": vflags or [],
+        "coverage": coverage,
     }
 
 
@@ -49,7 +51,12 @@ def run_examples(test, examples, use_dpi):
     tree = examples_tree(test)
     exroot = os.path.join(tree, "examples")
     packed = ("t/uvm/uvm_pkg_all_v1_2_dpi.svh" if use_dpi else "t/uvm/uvm_pkg_all_v1_2_nodpi.svh")
+    # Developers can rerun only named failures without rebuilding every example in the table.
+    # CI leaves this unset and always exercises the complete list.
+    requested = set(filter(None, os.getenv("VERILATOR_UVM_EXAMPLES", "").split(',')))
     for ex in examples:
+        if requested and ex["name"] not in requested:
+            continue
         src = os.path.join(exroot, ex["subdir"])
         mdir = os.path.join(test.obj_dir, ex["name"])
         prefix = "V" + ex["name"].replace("-", "_")
@@ -79,8 +86,14 @@ def run_examples(test, examples, use_dpi):
             test.error("forbidden diagnostic in " + test.compile_log_filename)
         for runi, runset in enumerate(ex["runsets"]):
             runlog = os.path.join(mdir, "vlt_sim" + str(runi) + ".log")
+            runflags = ["+UVM_NO_RELNOTES"] + runset.split()
+            coverage_file = os.path.join(mdir, "coverage" + str(runi) + ".dat")
+            if ex["coverage"]:
+                runflags.append("+verilator+coverage+file+" + coverage_file)
             test.execute(executable=os.path.join(mdir, prefix),
-                         all_run_flags=["+UVM_NO_RELNOTES"] + runset.split(),
+                         all_run_flags=runflags,
                          logfile=runlog)
             test.file_grep(runlog, r"UVM_ERROR\s*:\s*0")
             test.file_grep(runlog, r"UVM_FATAL\s*:\s*" + str(ex["exp_fatals"]))
+            if ex["coverage"]:
+                test.file_grep(coverage_file, "\\x01t\\x02covergroup")

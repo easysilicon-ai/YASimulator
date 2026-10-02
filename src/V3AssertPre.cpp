@@ -8770,14 +8770,15 @@ private:
                                    skewedReadRefp->cloneTreePure(false)}};
             m_modp->addStmtsp(prevVarp);
             m_modp->addStmtsp(initPrevClockvarp);
-            // Assign the clockvar to the actual var; only do it if the clockvar's value has
-            // changed
+            // Assign the clockvar to the actual var; only do it if the clockvar's exact
+            // four-state value has changed. Case inequality is required here so that changes
+            // from X/Z to a known value (or vice versa) are not themselves evaluated as X.
             AstAssign* const assignp
                 = new AstAssign{flp, exprp->cloneTreePure(false), skewedReadRefp};
             AstIf* const ifp
                 = new AstIf{flp,
-                            new AstNeq{flp, new AstVarRef{flp, prevVarp, VAccess::READ},
-                                       skewedReadRefp->cloneTreePure(false)},
+                            new AstNeqCase{flp, new AstVarRef{flp, prevVarp, VAccess::READ},
+                                           skewedReadRefp->cloneTreePure(false)},
                             assignp};
             ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, prevVarp, VAccess::WRITE},
                                          skewedReadRefp->cloneTree(false)});

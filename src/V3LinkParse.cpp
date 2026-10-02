@@ -1419,6 +1419,10 @@ class LinkParseVisitor final : public VNVisitor {
                                              new AstClassOrPackageRef{nodep->fileline(), "std",
                                                                       nullptr, nullptr},
                                              nullptr}};
+            // This member is synthesized after parsing the coverpoint expression.  LinkDot uses
+            // the marker to prevent the label from shadowing an identically named object in that
+            // expression (for example, F1: coverpoint F1.value).
+            varp->isInternal(true);
             classp->addMembersp(varp);
         }
         // Re-sort the parse-time mixed bins list (AstCoverBin + AstCgOptionAssign)

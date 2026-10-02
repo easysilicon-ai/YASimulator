@@ -1367,8 +1367,13 @@ class WidthVisitor final : public VNVisitor {
                                           << " outside " << frommsb << ":" << fromlsb);
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                // Four-state lowering needs the complete index to distinguish an out-of-range
+                // access from an in-range index with the same low bits. V3Fourstate adds the
+                // bounds guard before V3Unknown performs the normal index narrowing.
+                if (!v3Global.opt.fourstate()) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }

@@ -5669,6 +5669,7 @@ public:
 class AstCastWrap final : public AstNodeUniop {
     // A cast which has been expanded and the LHSP does all the lifting
     // This remains until V3Width final commit pass to suppress ENUMVALUE warnings
+    bool m_fourstateRawValue = false;  // Internal: retain A plane while discarding B plane
 public:
     AstCastWrap(FileLine* fl, AstNodeExpr* lhsp)
         : ASTGEN_SUPER_CastWrap(fl, lhsp) {}
@@ -5680,6 +5681,8 @@ public:
     bool cleanLhs() const override { return false; }
     bool sizeMattersLhs() const override { return false; }
     int instrCount() const override { return 0; }
+    bool fourstateRawValue() const { return m_fourstateRawValue; }
+    void fourstateRawValue(bool flag) { m_fourstateRawValue = flag; }
 };
 class AstCountOnes final : public AstNodeUniop {
     // Number of bits set in vector
