@@ -226,6 +226,8 @@ class SubstVisitor final : public VNVisitor {
     // STATE
     std::deque<SubstVarEntry> m_entries;  // Storage for SubstVarEntry instances
     uint32_t m_ops = 0;  // Number of nodes on the RHS of an assignment
+    uint32_t m_substitutionNodes = 0;  // Nodes cloned by substitutions in the current RHS
+    uint32_t m_funcSubstitutionNodes = 0;  // Nodes cloned in the current C function
     uint32_t m_assignStep = 0;  // Assignment number to determine variable lifetimes
     const AstCFunc* m_funcp = nullptr;  // Current function we are under
     size_t m_nSubst = 0;  // Number of substitutions performed - for avoiding constant folding
@@ -238,6 +240,11 @@ class SubstVisitor final : public VNVisitor {
 
     static constexpr uint32_t SUBST_MAX_OPS_SUBST = 30;  // Maximum number of ops to substitute in
     static constexpr uint32_t SUBST_MAX_OPS_NA = 9999;  // Not allowed to substitute
+    // A replacement is not revisited after it is inserted, so m_ops does not include nodes
+    // cloned by earlier substitutions in the same RHS. Bound the resulting tree separately to
+    // prevent a chain of individually small word substitutions from growing exponentially.
+    static constexpr int SUBST_MAX_NODES_SUBST = 32;
+    static constexpr uint32_t SUBST_MAX_FUNC_NODES = 100000;
 
     // METHODS
     SubstVarEntry& getEntry(AstVarRef* nodep) {
@@ -256,6 +263,23 @@ class SubstVisitor final : public VNVisitor {
         const size_t nSubstBefore = m_nSubst;
         exprp = VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr);
         if (nSubstBefore != m_nSubst) V3Const::constifyEditCpp(exprp);
+    }
+
+    bool substitutionFits(const AstNodeExpr* const substp) {
+        if (m_substitutionNodes > SUBST_MAX_NODES_SUBST) return false;
+        if (m_funcSubstitutionNodes > SUBST_MAX_FUNC_NODES) return false;
+        const int rhsRemaining = SUBST_MAX_NODES_SUBST - static_cast<int>(m_substitutionNodes);
+        const int funcRemaining = SUBST_MAX_FUNC_NODES - static_cast<int>(m_funcSubstitutionNodes);
+        const int remaining = std::min(rhsRemaining, funcRemaining);
+        if (substp->isLargerThan(remaining)) {
+            if (rhsRemaining <= funcRemaining) m_substitutionNodes = SUBST_MAX_NODES_SUBST + 1;
+            if (funcRemaining <= rhsRemaining) m_funcSubstitutionNodes = SUBST_MAX_FUNC_NODES + 1;
+            return false;
+        }
+        const uint32_t nodes = substp->nodeCount();
+        m_substitutionNodes += nodes;
+        m_funcSubstitutionNodes += nodes;
+        return true;
     }
 
     // The way the analysis algorithm works based on statement numbering only works
@@ -295,6 +319,7 @@ class SubstVisitor final : public VNVisitor {
         {
             VL_RESTORER(m_funcp);
             m_funcp = nodep;
+            m_funcSubstitutionNodes = 0;
             const VNUser1InUse m_inuser1;
             iterateChildren(nodep);
             // Deletes unused assignments and clear entries
@@ -313,7 +338,9 @@ class SubstVisitor final : public VNVisitor {
 
         const uint32_t ops = [&]() {
             VL_RESTORER(m_ops);
+            VL_RESTORER(m_substitutionNodes);
             m_ops = 0;
+            m_substitutionNodes = 0;
             // Simplify the RHS
             simplify(nodep->rhsp());
             // If the became constant, we can continue substituting it
@@ -325,6 +352,10 @@ class SubstVisitor final : public VNVisitor {
         const auto getAssignp = [&](AstVarRef* refp) -> AstNodeAssign* {
             // If too complex, don't substitute
             if (ops > SUBST_MAX_OPS_SUBST) return nullptr;
+            // m_ops counts the expression as traversed, but deliberately does not descend into
+            // a replacement made at an AstWordSel. Check the actual post-substitution tree with
+            // an early-terminating traversal before making it available to later substitutions.
+            if (nodep->rhsp()->isLargerThan(SUBST_MAX_NODES_SUBST)) return nullptr;
             // AstCvtPackedToArray can't be anywhere else than on the RHS of assignment
             if (VN_IS(nodep->rhsp(), CvtPackedToArray)) return nullptr;
             // If non-const but want const subtitutions only
@@ -391,9 +422,11 @@ class SubstVisitor final : public VNVisitor {
                 // Substitute other variables if possible
                 if (isSubstitutable(refp->varp())) {
                     if (AstNodeExpr* const substp = entry.substWord(word)) {
-                        ++m_nWordSubstituted;
-                        substitute(nodep, substp);
-                        return;
+                        if (substitutionFits(substp)) {
+                            ++m_nWordSubstituted;
+                            substitute(nodep, substp);
+                            return;
+                        }
                     }
                 }
 
@@ -425,7 +458,7 @@ class SubstVisitor final : public VNVisitor {
             if (AstNodeExpr* const substp = entry.substWhole()) {
                 // Do not substitute a compound wide expression.
                 // The whole point of adding temporaries is to eliminate them.
-                if (!nodep->isWide() || VN_IS(substp, VarRef)) {
+                if ((!nodep->isWide() || VN_IS(substp, VarRef)) && substitutionFits(substp)) {
                     ++m_nWholeSubstituted;
                     substitute(nodep, substp);
                     return;

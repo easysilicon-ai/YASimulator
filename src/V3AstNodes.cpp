@@ -3076,9 +3076,22 @@ void AstNodeAssign::dump(std::ostream& str) const {
     if (fourstateNetDriverId()) {
         str << " [4STATE_DRIVER=" << fourstateNetDriverId() << ":"
             << static_cast<unsigned>(fourstateNetDriverPlane())
+            << " range=" << fourstateNetDriverLsb() << "+:" << fourstateNetDriverWidth()
             << " strength=" << fourstateStrength0().ascii() << "/" << fourstateStrength1().ascii()
             << "]";
     }
+}
+void AstNodeAssign::dumpJson(std::ostream& str) const {
+    dumpJsonBoolIf(str, "fourStateShadowsAdded", fourStateShadowsAdded());
+    if (fourstateNetDriverId()) {
+        dumpJsonNum(str, "fourstateNetDriverId", fourstateNetDriverId());
+        dumpJsonNum(str, "fourstateNetDriverLsb", fourstateNetDriverLsb());
+        dumpJsonNum(str, "fourstateNetDriverWidth", fourstateNetDriverWidth());
+        dumpJsonNum(str, "fourstateNetDriverPlane", fourstateNetDriverPlane());
+        dumpJsonStr(str, "fourstateStrength0", fourstateStrength0().ascii());
+        dumpJsonStr(str, "fourstateStrength1", fourstateStrength1().ascii());
+    }
+    dumpJsonGen(str);
 }
 string AstPackArrayDType::prettyDTypeName(bool full) const {
     std::ostringstream os;

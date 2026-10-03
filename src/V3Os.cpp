@@ -60,6 +60,9 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 #ifdef HAVE_JEMALLOC
 #include <jemalloc/jemalloc.h>
 #endif
+#if defined(__GLIBC__) && !defined(HAVE_TCMALLOC) && !defined(HAVE_JEMALLOC)
+#include <malloc.h>
+#endif
 
 // clang-format off
 #if defined(_WIN32) || defined(__MINGW32__)
@@ -419,6 +422,11 @@ void V3Os::releaseMemory() {
     // Index equal to narenas represents all arenas
     (void)VL_SNPRINTF(buf, sizeof(buf), "arena.%u.purge", narenas);
     mallctl(buf, nullptr, nullptr, nullptr, 0);
+#endif
+#if defined(__GLIBC__) && !defined(HAVE_TCMALLOC) && !defined(HAVE_JEMALLOC)
+    // The default glibc allocator can retain freed AST pages in its arenas.  Return them before
+    // --build starts compiler processes, just as the allocator-specific paths above do.
+    (void)malloc_trim(0);
 #endif
 }
 

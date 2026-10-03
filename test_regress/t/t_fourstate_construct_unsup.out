@@ -11,10 +11,6 @@
                                                          : ... note: In instance 't'
    37 |   BitOutput bit_output_const(.value(2'bxz));
       |                                     ^~~~~
-%Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:40:31: Unsupported: Operator: CVTPACKSTRING with --fourstate
-                                                         : ... note: In instance 't'
-   40 |   assign selected = condition ? "yes" : "no";
-      |                               ^
 %Error-UNSUPPORTED: t/t_fourstate_construct_unsup.v:41:10: Unsupported: Continuous assignment delays with --fourstate
                                                          : ... note: In instance 't'
    41 |   assign #1 delayed = condition;

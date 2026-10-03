@@ -48,6 +48,8 @@ class AstNodeAssign VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op3 := timingControlp : Optional[AstNode]
     bool m_fourStateShadowsAdded = false;  // Assignment already carries explicit X/Z masks
     uint32_t m_fourstateNetDriverId = 0;  // Paired A/B continuous-driver identity
+    uint32_t m_fourstateNetDriverLsb = 0;  // LSB of a lifted packed-select driver
+    uint32_t m_fourstateNetDriverWidth = 0;  // Width of lifted select; zero means whole target
     uint8_t m_fourstateNetDriverPlane = 0;  // 1=A/value, 2=B/XZ
     uint8_t m_fourstateStrength0 = VStrength::STRONG;  // Strength retained across later passes
     uint8_t m_fourstateStrength1 = VStrength::STRONG;  // Strength retained across later passes
@@ -65,6 +67,7 @@ public:
     ASTGEN_MEMBERS_AstNodeAssign;
     // Clone single node, just get same type back.
     void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     virtual AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) = 0;
     bool hasDType() const override VL_MT_SAFE { return true; }
     virtual bool cleanRhs() const { return true; }
@@ -72,6 +75,10 @@ public:
     void fourStateShadowsAdded(bool flag) { m_fourStateShadowsAdded = flag; }
     uint32_t fourstateNetDriverId() const { return m_fourstateNetDriverId; }
     void fourstateNetDriverId(uint32_t id) { m_fourstateNetDriverId = id; }
+    uint32_t fourstateNetDriverLsb() const { return m_fourstateNetDriverLsb; }
+    void fourstateNetDriverLsb(uint32_t lsb) { m_fourstateNetDriverLsb = lsb; }
+    uint32_t fourstateNetDriverWidth() const { return m_fourstateNetDriverWidth; }
+    void fourstateNetDriverWidth(uint32_t width) { m_fourstateNetDriverWidth = width; }
     uint8_t fourstateNetDriverPlane() const { return m_fourstateNetDriverPlane; }
     void fourstateNetDriverPlane(uint8_t plane) { m_fourstateNetDriverPlane = plane; }
     VStrength fourstateStrength0() const { return VStrength{m_fourstateStrength0}; }
@@ -79,7 +86,16 @@ public:
     VStrength fourstateStrength1() const { return VStrength{m_fourstateStrength1}; }
     void fourstateStrength1(VStrength strength) { m_fourstateStrength1 = strength; }
     int instrCount() const override { return widthInstrs(); }
-    bool sameNode(const AstNode*) const override { return true; }
+    bool sameNode(const AstNode* samep) const override {
+        const AstNodeAssign* const asamep = VN_DBG_AS(samep, NodeAssign);
+        return m_fourStateShadowsAdded == asamep->m_fourStateShadowsAdded
+               && m_fourstateNetDriverId == asamep->m_fourstateNetDriverId
+               && m_fourstateNetDriverLsb == asamep->m_fourstateNetDriverLsb
+               && m_fourstateNetDriverWidth == asamep->m_fourstateNetDriverWidth
+               && m_fourstateNetDriverPlane == asamep->m_fourstateNetDriverPlane
+               && m_fourstateStrength0 == asamep->m_fourstateStrength0
+               && m_fourstateStrength1 == asamep->m_fourstateStrength1;
+    }
     string verilogKwd() const override { return "="; }
     bool isTimingControl() const override { return timingControlp(); }
 };
@@ -1745,6 +1761,8 @@ public:
         AstNode* const controlp = timingControlp() ? timingControlp()->cloneTree(false) : nullptr;
         AstAssignW* const newp = new AstAssignW{fileline(), lhsp, rhsp, controlp};
         newp->fourstateNetDriverId(fourstateNetDriverId());
+        newp->fourstateNetDriverLsb(fourstateNetDriverLsb());
+        newp->fourstateNetDriverWidth(fourstateNetDriverWidth());
         newp->fourstateNetDriverPlane(fourstateNetDriverPlane());
         newp->fourstateStrength0(fourstateStrength0());
         newp->fourstateStrength1(fourstateStrength1());
