@@ -639,6 +639,17 @@ Summary:
    ``$VAR``, ``$(VAR)``, or ``${VAR}`` will be replaced with the specified
    environment variable.
 
+.. option:: --fast-compile
+
+   Attempt to reduce Verilation time for large designs by using up to four
+   threads for the Verilation passes that support parallel work when
+   :vlopt:`--verilate-jobs` is not specified, and avoids constructing duplicate
+   dependency edges in the statement-reordering pass.  This option does not
+   disable optimizations, so the generated model has the same optimization
+   settings as without this option.  An explicit :vlopt:`--verilate-jobs`
+   setting takes precedence. Use :vlopt:`--no-fast-compile` to restore the
+   default single Verilation job and legacy statement-reordering algorithm.
+
 .. option:: -fdfg-synthesize-all
 
    Rarely needed. Attempt to synthesize all combinational logic in DFG.

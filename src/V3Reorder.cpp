@@ -65,6 +65,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -235,6 +236,23 @@ public:
 // Reorder class functions
 
 class ReorderVisitor final : public VNVisitor {
+    struct EdgeKey final {
+        const V3GraphVertex* m_fromp;
+        const V3GraphVertex* m_top;
+
+        bool operator==(const EdgeKey& rhs) const {
+            return m_fromp == rhs.m_fromp && m_top == rhs.m_top;
+        }
+    };
+
+    struct EdgeKeyHash final {
+        size_t operator()(const EdgeKey& key) const {
+            const size_t fromHash = std::hash<const V3GraphVertex*>{}(key.m_fromp);
+            const size_t toHash = std::hash<const V3GraphVertex*>{}(key.m_top);
+            return fromHash ^ (toHash + 0x9e3779b9U + (fromHash << 6U) + (fromHash >> 2U));
+        }
+    };
+
     // NODE STATE - Only under AstAlways
     // AstVarScope::user1p  -> ReorderVarStdVertex*.  Usage var, 0=not set yet
     // AstVarScope::user2p  -> ReorderVarPostVertex*.  Delayed assignment var, 0=not set yet
@@ -247,14 +265,40 @@ class ReorderVisitor final : public VNVisitor {
     bool m_inDly = false;  // Inside ASSIGNDLY
     const char* m_noReorderWhy = nullptr;  // Reason we can't reorder
     std::vector<ReorderLogicVertex*> m_stmtStackps;  // Current statements being tracked
+    std::unordered_set<EdgeKey, EdgeKeyHash> m_edgeKeys;  // Existing non-strict dependency edges
+    uint64_t m_duplicateEdges = 0;  // Number of dependency edges avoided in current always
 
     // METHODS
+    template <typename T_Edge>
+    void addDependencyEdge(V3GraphVertex* fromp, V3GraphVertex* top) {
+        if (!v3Global.opt.fastCompile() || m_edgeKeys.emplace(EdgeKey{fromp, top}).second) {
+            new T_Edge{m_graphp, fromp, top};
+        } else {
+            ++m_duplicateEdges;
+        }
+    }
+
+    void forgetDependencyEdges(const V3GraphVertex* vtxp) {
+        if (!v3Global.opt.fastCompile()) return;
+        for (const V3GraphEdge& edge : vtxp->outEdges()) {
+            m_edgeKeys.erase(EdgeKey{edge.fromp(), edge.top()});
+        }
+        for (const V3GraphEdge& edge : vtxp->inEdges()) {
+            m_edgeKeys.erase(EdgeKey{edge.fromp(), edge.top()});
+        }
+    }
+
     void cleanupBlockGraph(AstNode* nodep) {
         // Transform the graph into what we need
         UINFO(5, "ReorderBlock " << nodep);
 
-        // Simplify graph by removing redundant edges
-        m_graphp->removeRedundantEdgesMax(&V3GraphEdge::followAlwaysTrue);
+        // The fast path already suppresses parallel dependency edges as they are created.  There
+        // are no strict-order edges for this block yet, so scanning the entire graph again cannot
+        // remove anything.  Nested-block strict edges disappear with their temporary logic
+        // vertices before their parent block reaches this point.
+        if (!v3Global.opt.fastCompile()) {
+            m_graphp->removeRedundantEdgesMax(&V3GraphEdge::followAlwaysTrue);
+        }
         if (dumpGraphLevel() >= 9) m_graphp->dumpDotFilePrefixed("reorderg_nodup", false);
 
         // Mark all the logic for this step by setting Vertex::user() to true
@@ -386,7 +430,9 @@ class ReorderVisitor final : public VNVisitor {
 
         // Delete vertexes and edges only applying to this block
         for (AstNode* currp = nodep; currp; currp = currp->nextp()) {
-            currp->user3u().to<ReorderLogicVertex*>()->unlinkDelete(m_graphp);
+            ReorderLogicVertex* const vtxp = currp->user3u().to<ReorderLogicVertex*>();
+            forgetDependencyEdges(vtxp);
+            vtxp->unlinkDelete(m_graphp);
             currp->user3p(nullptr);
         }
     }
@@ -404,6 +450,8 @@ class ReorderVisitor final : public VNVisitor {
         m_impureVtxp = nullptr;
         m_inDly = false;
         m_noReorderWhy = nullptr;
+        m_edgeKeys.clear();
+        m_duplicateEdges = 0;
 
         const VNUser1InUse user1InUse;
         const VNUser2InUse user2InUse;
@@ -413,6 +461,7 @@ class ReorderVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "", "alwIn:");
         processBlock(nodep->stmtsp());
         UINFOTREE(9, nodep, "", "alwOut");
+        V3Stats::addStatSum("Optimizations, Reorder duplicate edges avoided", m_duplicateEdges);
 
         m_stmtStackps.clear();
     }
@@ -452,7 +501,8 @@ class ReorderVisitor final : public VNVisitor {
         // Reads of constants can be ignored - TODO: This should be "constexpr", not run-time const
         if (nodep->varp()->isConst()) return;
 
-        // SPEEDUP: We add duplicate edges, that should be fixed
+        // The legacy path adds duplicate edges and removes them before graph processing.
+        // --fast-compile avoids constructing those edges in the first place.
 
         AstVarScope* const vscp = nodep->varScopep();
 
@@ -463,7 +513,7 @@ class ReorderVisitor final : public VNVisitor {
         // Variable is read
         if (nodep->access().isReadOnly()) {
             for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderRVEdge{m_graphp, vtxp, vstdp};
+                addDependencyEdge<ReorderRVEdge>(vtxp, vstdp);
             }
             return;
         }
@@ -471,7 +521,7 @@ class ReorderVisitor final : public VNVisitor {
         // Variable is written, not NBA
         if (!m_inDly) {
             for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderLVEdge{m_graphp, vstdp, vtxp};
+                addDependencyEdge<ReorderLVEdge>(vstdp, vtxp);
             }
             return;
         }
@@ -480,11 +530,11 @@ class ReorderVisitor final : public VNVisitor {
         if (!vscp->user2p()) {
             ReorderVarPostVertex* const vpostp = new ReorderVarPostVertex{m_graphp, vscp};
             vscp->user2p(vpostp);
-            new ReorderPostEdge{m_graphp, vstdp, vpostp};
+            addDependencyEdge<ReorderPostEdge>(vstdp, vpostp);
         }
         ReorderVarPostVertex* const vpostp = vscp->user2u().to<ReorderVarPostVertex*>();
         for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-            new ReorderLVEdge{m_graphp, vpostp, vtxp};
+            addDependencyEdge<ReorderLVEdge>(vpostp, vtxp);
         }
     }
 
@@ -509,7 +559,7 @@ class ReorderVisitor final : public VNVisitor {
             if (!m_impureVtxp) m_impureVtxp = new ReorderImpureVertex{m_graphp, nodep};
             // This edge is only used to find weakly connected components, so one edge is enough
             for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderScorebdEdge{m_graphp, m_impureVtxp, vtxp};
+                addDependencyEdge<ReorderScorebdEdge>(m_impureVtxp, vtxp);
             }
         }
 

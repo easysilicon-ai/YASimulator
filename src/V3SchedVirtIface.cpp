@@ -42,10 +42,23 @@ private:
     using IfaceMember = std::pair<const AstIface*, std::string>;
     using IfaceCallable = std::pair<AstIface*, AstCFunc*>;
 
+    struct IfaceMemberLess final {
+        bool operator()(const IfaceMember& lhs, const IfaceMember& rhs) const {
+            if (lhs.first == rhs.first) return lhs.second < rhs.second;
+            if (!lhs.first || !rhs.first) {
+                return std::less<const AstIface*>{}(lhs.first, rhs.first);
+            }
+            if (lhs.first->name() != rhs.first->name()) {
+                return lhs.first->name() < rhs.first->name();
+            }
+            return std::less<const AstIface*>{}(lhs.first, rhs.first);
+        }
+    };
+
     // Set of (iface, member) pairs written through VIF -- defines which members need triggers
-    std::set<IfaceMember> m_vifWrittenMembers;
+    std::set<IfaceMember, IfaceMemberLess> m_vifWrittenMembers;
     // All candidate VarScopes of interface members (keyed by interface type + member name)
-    std::map<IfaceMember, std::vector<AstVarScope*>> m_candidateVscps;
+    std::map<IfaceMember, std::vector<AstVarScope*>, IfaceMemberLess> m_candidateVscps;
     std::set<std::pair<IfaceMember, AstVarScope*>> m_seenCandidateVscps;
     // VarScope index and callable worklist for VIF method-body writes.
     std::map<const AstVar*, std::vector<AstVarScope*>> m_vscpsByVar;

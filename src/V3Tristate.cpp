@@ -455,6 +455,17 @@ class TristateVisitor final : public TristateBaseVisitor {
     };
     using Assigns = std::vector<AstAssignW*>;
     using VarToAssignsMap = std::map<AstVar*, Assigns>;
+    struct AstVarNameLess final {
+        bool operator()(AstVar* const lhs, AstVar* const rhs) const {
+            if (lhs == rhs) return false;
+            const AstNodeModule* const lhsModp = findParentModule(lhs);
+            const AstNodeModule* const rhsModp = findParentModule(rhs);
+            UASSERT_OBJ(lhsModp && rhsModp, lhs, "Variable has no enclosing module");
+            if (lhsModp->name() != rhsModp->name()) return lhsModp->name() < rhsModp->name();
+            if (lhs->name() != rhs->name()) return lhs->name() < rhs->name();
+            return std::less<const AstVar*>{}(lhs, rhs);
+        }
+    };
     enum : uint8_t {
         U2_GRAPHING = 1,  // bit[0] if did m_graphing visit
         U2_NONGRAPH = 2,  // bit[1] if did !m_graphing visit
@@ -479,7 +490,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     const AstNode* m_logicp = nullptr;  // Current logic being built
     TristateGraph m_tgraph;  // Logic graph
     // Map: interface AstVar* -> per-module electrical contributions
-    std::map<AstVar*, std::vector<IfaceContribution>> m_ifaceContribs;
+    std::map<AstVar*, std::vector<IfaceContribution>, AstVarNameLess> m_ifaceContribs;
     std::set<const AstVar*> m_fourStateMaskVars;  // Hidden X/Z metadata, not electrical nets
     std::map<const AstNodeVarRef*, AstVar*> m_pinUnknowns;  // X mask paired with a pin driver
     std::map<AstVar*, AstVar*> m_fourstateComplementToValue;  // X/Z plane to value plane

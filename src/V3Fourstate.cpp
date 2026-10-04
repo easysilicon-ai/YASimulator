@@ -5284,6 +5284,15 @@ public:
                 }
             };
 
+            struct VarScopeNameLess final {
+                bool operator()(const AstVarScope* const lhs,
+                                const AstVarScope* const rhs) const {
+                    if (lhs == rhs) return false;
+                    if (lhs->name() != rhs->name()) return lhs->name() < rhs->name();
+                    return std::less<const AstVarScope*>{}(lhs, rhs);
+                }
+            };
+
             using DriverPair = std::pair<AstAssignW*, AstAssignW*>;
             struct DriverCopies final {
                 std::vector<AstAssignW*> valueps;
@@ -5348,7 +5357,7 @@ public:
                         .push_back(assignp);
                 }
 
-                std::map<AstVarScope*, std::vector<DriverPair>> targets;
+                std::map<AstVarScope*, std::vector<DriverPair>, VarScopeNameLess> targets;
                 for (const auto& driver : pairs) {
                     for (AstAssignW* const valuep : driver.second.valueps) {
                         AstVarRef* const valueRefp = VN_CAST(valuep->lhsp(), VarRef);
