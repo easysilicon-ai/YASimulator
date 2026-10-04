@@ -253,6 +253,7 @@ private:
     bool m_dpiHdrOnly = false;      // main switch: --dpi-hdr-only
     bool m_emitAccessors = false;   // main switch: --emit-accessors
     bool m_exe = false;             // main switch: --exe
+    bool m_fastCompile = false;     // main switch: --fast-compile
     bool m_flatten = false;         // main switch: --flatten
     bool m_fourstate = false;       // main switch: --fourstate
     bool m_hierarchical = false;    // main switch: --hierarchical
@@ -565,6 +566,7 @@ public:
     }
     bool emitAccessors() const { return m_emitAccessors; }
     bool exe() const { return m_exe; }
+    bool fastCompile() const { return m_fastCompile; }
     bool flatten() const { return m_flatten; }
     bool fourstate() const { return m_fourstate; }
     bool gmake() const { return m_gmake; }

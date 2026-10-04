@@ -1081,6 +1081,10 @@ void V3Options::notify() VL_MT_DISABLED {
     UASSERT(threads() >= 1, "'threads()' must return a value >= 1");
     if (m_outputGroups == -1) m_outputGroups = (m_buildJobs != -1) ? m_buildJobs : 0;
     if (m_buildJobs == -1) m_buildJobs = 1;
+    if (m_fastCompile && m_verilateJobs == -1) {
+        m_verilateJobs = static_cast<int>(
+            std::max(1U, std::min(4U, VlOs::getProcessDefaultParallelism())));
+    }
     if (m_verilateJobs == -1) m_verilateJobs = 1;
 
     // Preprocessor defines based on options used
@@ -1450,6 +1454,9 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-f", CbVal, [this, fl, &optdir](const char* valp) VL_MT_DISABLED {
         parseOptsFile(fl, parseFileArg(optdir, valp), false);
     }).notForRerun();
+    DECL_OPTION("-fast-compile", CbOnOff, [this](bool flag) {
+        m_fastCompile = flag;
+    });
     DECL_OPTION("-flatten", OnOff, &m_flatten);
     DECL_OPTION("-fourstate", OnOff, &m_fourstate).undocumented();
     DECL_OPTION("-future0", CbVal, [this](const char* valp) { addFuture0(valp); });
