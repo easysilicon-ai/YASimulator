@@ -55,6 +55,14 @@ before_snapshots = group_snapshots()
 if len(before) < 100:
     test.error("Expected class files in stable output groups")
 
+group_sizes = {}
+for group in before.values():
+    group_sizes[group] = group_sizes.get(group, 0) + 1
+ideal_group_size = (len(before) + len(group_sizes) - 1) // len(group_sizes)
+if max(group_sizes.values()) > ideal_group_size + 2:
+    test.error("Stable output groups place too many class fragments in one group: "
+               + str(sorted(group_sizes.values())))
+
 
 def header_snapshots():
     snapshots = {}

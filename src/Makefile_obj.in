@@ -417,6 +417,13 @@ $(TGT): $(PREDEP_H) $(OBJS)
 %.o: %.cpp
 	$(OBJCACHE) ${CXX} ${CXXFLAGS} ${CXXFLAGSOBJ} ${CPPFLAGSWALL} -c $< -o $@
 
+# V3Const__gen.cpp includes the non-MT PCH directly, but unlike the objects below it is generated
+# in the build directory and cannot use CXX_ASTNOMT_template.  Use the PCH explicitly so ccache
+# includes it in the cache key, and so a parallel build cannot compile against the old PCH.
+V3Const__gen.o: V3Const__gen.cpp V3PchAstNoMT.h.gch
+	$(OBJCACHE) ${CXX} ${CXXFLAGS} ${CXXFLAGSOBJ} ${CPPFLAGSWALL} \
+		${CFG_CXXFLAGS_PCH_I} V3PchAstNoMT.h${CFG_GCH_IF_CLANG} -c $< -o $@
+
 V3ParseLex.o: V3ParseLex.cpp V3Lexer.yy.cpp V3ParseBison.c
 	$(OBJCACHE) ${CXX} ${CXXFLAGS} ${CXXFLAGSOBJ} ${CPPFLAGSPARSER} -c $< -o $@
 
