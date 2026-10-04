@@ -708,7 +708,9 @@ static bool verilate(const string& argString) {
     UINFO(1, "Option --verilate: Start Verilation");
 
     // Can we skip doing everything if times are ok?
-    V3File::addSrcDepend(v3Global.opt.buildDepBin());
+    // Avoid hashing the potentially large compiler executable.  HDL inputs are hashed regardless
+    // of size so content-preserving source generators do not defeat --skip-identical.
+    V3File::addSrcDepend(v3Global.opt.buildDepBin(), false);
     if (v3Global.opt.skipIdentical().isTrue()
         && V3File::checkTimes(v3Global.opt.hierTopDataDir() + "/" + v3Global.opt.prefix()
                                   + "__verFiles.dat",

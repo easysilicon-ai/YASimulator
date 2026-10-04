@@ -61,7 +61,7 @@ public:
     }
 
     // Dependencies
-    static void addSrcDepend(const string& filename) VL_MT_SAFE;
+    static void addSrcDepend(const string& filename, bool hashContents = true) VL_MT_SAFE;
     static void addTgtDepend(const string& filename) VL_MT_SAFE;
     static void writeDepend(const string& filename);
     static std::vector<string> getAllDeps();

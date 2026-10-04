@@ -31,6 +31,13 @@ def check_times():
 
 test.scenarios('vlt')
 
+# Generated HDL can be large and is often rewritten without a content change.  Keep this source
+# above the former 1 MiB hash limit to ensure such rewrites still use the hash fallback.
+source_filename = test.top_filename
+test.top_filename = test.obj_dir + "/" + test.name + ".v"
+test.write_wholefile(test.top_filename,
+                     test.file_contents(source_filename) + "// " + ("x" * (1024 * 1024)) + "\n")
+
 test.setenv('VERILATOR_DEBUG_SKIP_HASH', "1")
 test.compile(verilator_flags2=['--stats'])
 

@@ -37,6 +37,7 @@ public:
     struct FilenameWithScore final {
         const std::string m_filename;  // Input filename
         const uint64_t m_score;  // Input file complexity
+        uint64_t m_groupingScore = 0;  // Complexity plus per-file compiler frontend overhead
     };
 
 private:
@@ -65,9 +66,16 @@ private:
     // The value has been chosen arbitrarily.
     static constexpr size_t MIN_FILES_PER_BUCKET = 4;
 
+    // C++ frontend cost is not proportional to emitted AST complexity alone.  In particular,
+    // compiling hundreds of small parameterized classes in one translation unit is much slower
+    // and uses much more memory than compiling the same number of emitted bytes spread over
+    // several units.  Model that fixed cost strongly enough to aim for this many small files per
+    // bucket when score balancing would otherwise put them all together.
+    static constexpr size_t TARGET_FILES_PER_BUCKET = 32;
+
     // MEMBERS
 
-    const std::vector<FilenameWithScore>
+    std::vector<FilenameWithScore>
         m_inputFiles;  // List of filenames from initial AstCFile list
     std::vector<FileOrConcatenatedFilesList>
         m_outputFiles;  // Output list of files and group files
@@ -78,13 +86,22 @@ private:
     std::unique_ptr<std::ofstream> m_logp;  // Dump file
     std::vector<WorkList*> m_concatenableListsByDescSize;  // Lists sorted by size, descending
     std::unordered_map<std::string, int> m_stableAssignments;  // Filename to group, or -1
+    size_t m_previousBucketsNum = 0;  // Bucket count read from a previous stable assignment
 
     EmitGroup(std::vector<FilenameWithScore> inputFiles, uint64_t totalScore,
               const std::string& groupFilePrefix, bool stable)
         : m_inputFiles{std::move(inputFiles)}
         , m_totalScore{totalScore}
         , m_groupFilePrefix{groupFilePrefix}
-        , m_stable{stable} {}
+        , m_stable{stable} {
+        const uint64_t idealBucketScore
+            = m_totalScore / static_cast<uint64_t>(v3Global.opt.outputGroups());
+        const uint64_t fileOverhead
+            = std::max<uint64_t>(1, idealBucketScore / TARGET_FILES_PER_BUCKET);
+        for (FilenameWithScore& file : m_inputFiles) {
+            file.m_groupingScore = file.m_score + fileOverhead;
+        }
+    }
 
     // Debug logging: prints scores histogram
     void dumpLogScoreHistogram(std::ostream& os) {
@@ -233,8 +250,8 @@ private:
             }
             // Add inputFile to the last list
             WorkList& list = m_workLists.back();
-            list.m_files.push_back({inputFile.m_filename, inputFile.m_score});
-            list.m_totalScore += inputFile.m_score;
+            list.m_files.push_back(inputFile);
+            list.m_totalScore += inputFile.m_groupingScore;
         }
         if (m_logp) *m_logp << '\n';
     }
@@ -334,13 +351,14 @@ private:
                 uint64_t bucketScore = 0;
 
                 for (; fileIt != list.m_files.end(); ++fileIt) {
+                    const uint64_t fileScore = fileIt->m_groupingScore;
                     const uint64_t diffNow
                         = std::abs(static_cast<int64_t>(listIdealBucketScore - bucketScore));
                     const uint64_t diffIfAdded = std::abs(static_cast<int64_t>(
-                        listIdealBucketScore - bucketScore - fileIt->m_score));
-                    if (bucketScore == 0 || fileIt->m_score == 0 || diffNow > diffIfAdded) {
+                        listIdealBucketScore - bucketScore - fileScore));
+                    if (bucketScore == 0 || diffNow > diffIfAdded) {
                         // Bucket score will be better with the file in it.
-                        bucketScore += fileIt->m_score;
+                        bucketScore += fileScore;
                         bucket.m_concatenatedFilenames.push_back(std::move(fileIt->m_filename));
                     } else {
                         // Best possible bucket score reached, process next bucket.
@@ -375,14 +393,40 @@ private:
                + m_groupFilePrefix + "stable.dat";
     }
 
+    void removeStableGroupFiles() const {
+        const size_t bucketsNum = std::max<size_t>(m_previousBucketsNum,
+                                                   v3Global.opt.outputGroups());
+        const std::string groupPrefix = v3Global.opt.makeDir() + "/" + v3Global.opt.prefix() + "_"
+                                        + m_groupFilePrefix;
+        for (size_t i = 0; i < bucketsNum; ++i) {
+            std::remove((groupPrefix + std::to_string(i) + ".cpp").c_str());
+        }
+    }
+
+    void removeUnusedStableGroupFiles() const {
+        const std::string groupPrefix = v3Global.opt.prefix() + "_" + m_groupFilePrefix;
+        for (int i = 0; i < v3Global.opt.outputGroups(); ++i) {
+            const std::string groupName = groupPrefix + std::to_string(i);
+            const bool used
+                = std::any_of(m_outputFiles.begin(), m_outputFiles.end(),
+                              [&](const FileOrConcatenatedFilesList& output) {
+                                  return output.m_filename == groupName;
+                              });
+            if (!used) {
+                std::remove((v3Global.opt.makeDir() + "/" + groupName + ".cpp").c_str());
+            }
+        }
+    }
+
     bool loadStableOutputList() {
         const size_t bucketsNum = static_cast<size_t>(v3Global.opt.outputGroups());
         const std::unique_ptr<std::ifstream> ifp{
             V3File::new_ifstream_nodepend(stableAssignmentsFilename())};
         std::string version;
         size_t storedBucketsNum = 0;
-        if (!(*ifp >> version >> storedBucketsNum) || version != "verilator-output-groups-v1"
-            || storedBucketsNum != bucketsNum) {
+        if (!(*ifp >> version >> storedBucketsNum)) return false;
+        m_previousBucketsNum = storedBucketsNum;
+        if (version != "verilator-output-groups-v2" || storedBucketsNum != bucketsNum) {
             return false;
         }
 
@@ -413,7 +457,7 @@ private:
                 continue;
             }
             buckets[previousBucket].push_back(file.m_filename);
-            bucketScores[previousBucket] += file.m_score;
+            bucketScores[previousBucket] += file.m_groupingScore;
         }
 
         const uint64_t concatenableFileMaxScore = m_totalScore / bucketsNum / 2;
@@ -428,7 +472,7 @@ private:
             const size_t leastLoaded = leastLoadedIt - bucketScores.begin();
             m_stableAssignments.emplace(file.m_filename, static_cast<int>(leastLoaded));
             buckets[leastLoaded].push_back(file.m_filename);
-            bucketScores[leastLoaded] += file.m_score;
+            bucketScores[leastLoaded] += file.m_groupingScore;
         }
 
         for (size_t i = 0; i < buckets.size(); ++i) {
@@ -470,7 +514,7 @@ private:
         const std::unique_ptr<std::ofstream> ofp{
             V3File::new_ofstream_nodepend(stableAssignmentsFilename())};
         if (ofp->fail()) v3fatal("Can't write file: " << stableAssignmentsFilename());
-        *ofp << "verilator-output-groups-v1 " << v3Global.opt.outputGroups() << '\n';
+        *ofp << "verilator-output-groups-v2 " << v3Global.opt.outputGroups() << '\n';
         for (const FilenameWithScore& file : m_inputFiles) {
             const auto assignmentIt = m_stableAssignments.find(file.m_filename);
             UASSERT(assignmentIt != m_stableAssignments.end(),
@@ -535,16 +579,19 @@ private:
         UASSERT(totalBucketsNum > 0, "More than 0 buckets required");
 
         if (fallbackNoGrouping(m_inputFiles.size())) {
+            if (m_stable) removeStableGroupFiles();
             assertFilesSame();
             if (m_stable) saveStableAssignments();
             return;
         }
 
         if (m_stable && loadStableOutputList()) {
+            removeUnusedStableGroupFiles();
             assertFilesSame();
             saveStableAssignments();
             return;
         }
+        if (m_stable) removeStableGroupFiles();
 
         if (debug() >= 6 || dumpLevel() >= 6) {
             const string filename = v3Global.debugFilename("outputgroup") + ".txt";
@@ -603,6 +650,7 @@ private:
         buildOutputList();
 
         if (m_logp) dumpOutputList(*m_logp);
+        if (m_stable) removeUnusedStableGroupFiles();
         assertFilesSame();
         if (m_stable) saveStableAssignments();
     }
@@ -663,7 +711,7 @@ public:
 
                     totalScore += cfilep->complexityScore();
                     files.push_back(
-                        {V3Os::filenameNonDirExt(cfilep->name()), cfilep->complexityScore()});
+                        {V3Os::filenameNonDirExt(cfilep->name()), cfilep->complexityScore(), 0});
                 }
             }
 

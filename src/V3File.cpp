@@ -60,8 +60,6 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 constexpr int INFILTER_IPC_BUFSIZ = (64 * 1024);  // For debug, try this as a small number
 constexpr int INFILTER_CACHE_MAX = (64 * 1024);  // Maximum bytes to cache if same file read twice
 
-constexpr off_t FILE_HASH_SIZE_MAX = 1 * 1024 * 1024;  // Maxium size file to hash
-
 //######################################################################
 // V3File Internal state
 
@@ -70,13 +68,15 @@ class V3FileDependImp final {
     class DependFile final {
         // A single file
         const bool m_target;  // True if write, else read
+        const bool m_hashContents;  // True to hash input contents
         bool m_exists = true;
         const string m_filename;  // Filename
         struct stat m_stat;  // Stat information
         VHashSha256 m_hash;  // SHA hash of file contents
     public:
-        DependFile(const string& filename, bool target)
+        DependFile(const string& filename, bool target, bool hashContents)
             : m_target{target}
+            , m_hashContents{hashContents}
             , m_filename{filename} {
             m_stat.st_ctime = 0;
             m_stat.st_mtime = 0;
@@ -106,9 +106,8 @@ class V3FileDependImp final {
                     m_exists = false;
                     // Not an error... This can occur due to `line directives in the .vpp files
                     UINFO(1, "-Info: File not statable: " << filename());
-                } else {
-                    // For speed, don't hash large files (e.g. verilator_bin)
-                    if (!target() && size() <= FILE_HASH_SIZE_MAX) m_hash.insertFile(filename());
+                } else if (!target() && m_hashContents) {
+                    m_hash.insertFile(filename());
                 }
             }
         }
@@ -130,11 +129,11 @@ class V3FileDependImp final {
 
 public:
     // ACCESSOR METHODS
-    void addSrcDepend(const string& filename) VL_MT_SAFE_EXCLUDES(m_mutex) {
+    void addSrcDepend(const string& filename, bool hashContents) VL_MT_SAFE_EXCLUDES(m_mutex) {
         const V3LockGuard lock{m_mutex};
         const auto itFoundPair = m_filenameSet.insert(filename);
         if (itFoundPair.second) {
-            DependFile df{filename, false};
+            DependFile df{filename, false, hashContents};
             df.loadStats();  // Get size now, in case changes during the run
             m_filenameList.insert(df);
         }
@@ -142,7 +141,7 @@ public:
     void addTgtDepend(const string& filename) VL_MT_SAFE_EXCLUDES(m_mutex) {
         const V3LockGuard lock{m_mutex};
         const auto itFoundPair = m_filenameSet.insert(filename);
-        if (itFoundPair.second) m_filenameList.insert(DependFile{filename, true});
+        if (itFoundPair.second) m_filenameList.insert(DependFile{filename, true, false});
     }
     void writeDepend(const string& filename);
     std::vector<string> getAllDeps() const;
@@ -306,8 +305,7 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
                          << chkCstime << "." << chkCnstime << " " << curStat.st_mtime << "."
                          << VL_STAT_MTIME_NSEC(curStat) << "=?" << chkMstime << "." << chkMnstime);
             if (skipHashing) return false;
-            // We didn't hash target output files, nor large files,
-            // as unlikely to find a match and can be large
+            // Target output files and explicitly excluded inputs are not hashed.
             if (chkHash == "unhashed") return false;
 
             VHashSha256 curHash;
@@ -325,7 +323,9 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
 //######################################################################
 // V3File
 
-void V3File::addSrcDepend(const string& filename) VL_MT_SAFE { dependImp.addSrcDepend(filename); }
+void V3File::addSrcDepend(const string& filename, bool hashContents) VL_MT_SAFE {
+    dependImp.addSrcDepend(filename, hashContents);
+}
 void V3File::addTgtDepend(const string& filename) VL_MT_SAFE { dependImp.addTgtDepend(filename); }
 void V3File::writeDepend(const string& filename) { dependImp.writeDepend(filename); }
 std::vector<string> V3File::getAllDeps() { return dependImp.getAllDeps(); }
