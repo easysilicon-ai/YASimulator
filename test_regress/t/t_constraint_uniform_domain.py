@@ -15,5 +15,6 @@ if not test.have_solver:
     test.skip("No constraint solver installed")
 
 test.compile()
-test.execute()
+for seed in [1, 2, 3]:
+    test.execute(all_run_flags=["+verilator+seed+" + str(seed)])
 test.passes()

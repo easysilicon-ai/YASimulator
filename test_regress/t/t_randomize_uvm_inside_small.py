@@ -35,10 +35,11 @@ test.execute(all_run_flags=[
     '+verilator+solver+file+' + solver_log,
 ])
 test.file_grep(test.run_log_filename, r'All Finished')
-# One startup probe, one primary solve, and no more than two bounded diversity attempts per call.
+# One startup probe and one uniformly pinned primary solve per call.  Finite-domain pins already
+# provide distribution diversity, so the solver must not perform redundant diversity attempts.
 solver_queries = len(re.findall(r'^  \(check-sat\)$',
                                 test.file_contents(solver_log), re.MULTILINE))
-if solver_queries < 201 or solver_queries > 301:
+if solver_queries != 101:
     test.error("Unexpected solver query count: " + str(solver_queries))
 
 test.passes()
