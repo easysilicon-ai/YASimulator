@@ -1293,6 +1293,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             // Assign drive value and enable to contribution vars.
             // External drivers use VarXRef; local drivers use VarRef.
+            AstAssignW* contribAssp = nullptr;
             {
                 AstNodeVarRef* const lhsp
                     = ifaceDottedPath.empty() ? static_cast<AstNodeVarRef*>(
@@ -1300,9 +1301,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                                               : static_cast<AstNodeVarRef*>(
                                                     newVarXRef(fl, contribOutp, ifaceDottedPath,
                                                                VAccess::WRITE, ifaceInlinedDots));
-                AstAssignW* const assp = new AstAssignW{fl, lhsp, orp};
-                assp->user2Or(U2_BOTH);
-                nodep->addStmtsp(new AstAlways{assp});
+                contribAssp = new AstAssignW{fl, lhsp, orp};
+                contribAssp->user2Or(U2_BOTH);
+                nodep->addStmtsp(new AstAlways{contribAssp});
             }
             {
                 AstNodeVarRef* const lhsp
@@ -1332,6 +1333,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
 
             m_ifaceContribs[invarp].push_back({contribEnp, contribOutp, contribUnknownp});
+            if (fourstateValuep && equalStrengths) {
+                FourstateNetResolution& resolution = m_fourstateNetResolutions[fourstateValuep];
+                FourstatePlaneResolution& plane = xzPlane ? resolution.m_xz : resolution.m_value;
+                UASSERT_OBJ(!plane.m_finalp, invarp,
+                            "Four-state interface net plane was resolved more than once");
+                plane.m_finalp = contribAssp;
+                plane.m_drivers = std::move(fourstateDrivers);
+            }
             return;
         }
 

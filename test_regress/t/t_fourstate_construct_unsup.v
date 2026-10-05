@@ -29,6 +29,7 @@ module t;
   logic [31:0] fourstate_fd;
   string selected;
   wire logic delayed;
+  wire logic delayed_multi;
   triand logic strength_net;
 
   FourOutput four_output(.value({pin_a, pin_b}));
@@ -39,6 +40,7 @@ module t;
 
   assign selected = condition ? "yes" : "no";
   assign #1 delayed = condition;
+  assign #(1, 2) delayed_multi = condition;
   assign (strong1, strong0) strength_net = condition ? 1'b1 : 1'bz;
   assign (weak1, weak0) strength_net = condition ? 1'b0 : 1'bz;
   initial $fflush(fourstate_fd);

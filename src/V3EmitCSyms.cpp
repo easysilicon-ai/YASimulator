@@ -362,12 +362,28 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         appendVarProperties(stmt, vlEnumType, varp->vlEnumDir(), udim, pdim, bounds, entSize);
         if (const AstVar* const xzp = varp->fourstateComplementp()) {
             const std::string scopeName = scopeRef(scopep);
-            stmt += "->fourStateAb(&(" + scopeName + "." + xzp->nameProtect() + "))";
+            const std::string xzAddress = "&(" + scopeName + "." + xzp->nameProtect() + ")";
+            stmt += "->fourStateAb(";
+            if (varp->isParam()) {
+                stmt += "const_cast<void*>(static_cast<const void*>(" + xzAddress + "))";
+            } else {
+                stmt += xzAddress;
+            }
+            stmt += ")";
         } else if (varp->fourStateUnknownp() && varp->fourStateZp()) {
             const std::string scopeName = scopeRef(scopep);
-            stmt += "->fourStateMasks(&(" + scopeName + "."
-                    + varp->fourStateUnknownp()->nameProtect() + "), &(" + scopeName + "."
-                    + varp->fourStateZp()->nameProtect() + "))";
+            const std::string unknownAddress
+                = "&(" + scopeName + "." + varp->fourStateUnknownp()->nameProtect() + ")";
+            const std::string zAddress
+                = "&(" + scopeName + "." + varp->fourStateZp()->nameProtect() + ")";
+            stmt += "->fourStateMasks(";
+            if (varp->isParam()) {
+                stmt += "const_cast<void*>(static_cast<const void*>(" + unknownAddress
+                        + ")), const_cast<void*>(static_cast<const void*>(" + zAddress + "))";
+            } else {
+                stmt += unknownAddress + ", " + zAddress;
+            }
+            stmt += ")";
         }
         return stmt;
     }
