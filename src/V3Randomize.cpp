@@ -2050,7 +2050,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstPowSU* nodep) override { handlePow(nodep); }
     void visit(AstPowUS* nodep) override { handlePow(nodep); }
     // SMT-LIB2 shift operations (bvshl/bvlshr/bvashr) require both operands
-    // to have the same bitvector width. Zero-extend the RHS if narrower.
+    // to have the same bitvector width.  Preserve the SystemVerilog shift-count
+    // semantics while making the widths equal.
     void handleShift(AstNodeBiop* nodep) {
         if (editFormat(nodep)) return;
         const int lhsWidth = nodep->lhsp()->width();
@@ -2062,6 +2063,31 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstExtend* const extendp = new AstExtend{fl, rhsp, lhsWidth};
             extendp->user1(rhsDependent);
             nodep->rhsp(extendp);
+        } else if (rhsWidth > lhsWidth) {
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+            const bool rhsDependent = rhsp->user1();
+
+            // Truncating a wide shift count directly is incorrect: for example, a 4-bit
+            // value shifted by 32 must produce zero, not behave as a shift by zero.  Clamp
+            // every count >= the LHS width to exactly that width, which has the same result
+            // for left, logical-right, and arithmetic-right shifts.
+            AstGte* const outOfRangep = new AstGte{
+                fl, rhsp->cloneTreePure(false),
+                new AstConst{fl, AstConst::WidthedValue{}, rhsWidth,
+                             static_cast<uint32_t>(lhsWidth)}};
+            outOfRangep->user1(rhsDependent);
+            AstSel* const truncatedp = new AstSel{fl, rhsp, 0, lhsWidth};
+            truncatedp->dtypeSetLogicSized(lhsWidth, VSigning::UNSIGNED);
+            truncatedp->user1(rhsDependent);
+            AstCond* const clampedp = new AstCond{
+                fl, outOfRangep,
+                new AstConst{fl, AstConst::WidthedValue{}, lhsWidth,
+                             static_cast<uint32_t>(lhsWidth)},
+                truncatedp};
+            clampedp->dtypeSetLogicSized(lhsWidth, VSigning::UNSIGNED);
+            clampedp->user1(rhsDependent);
+            nodep->rhsp(clampedp);
         }
         editSMT(nodep, nodep->lhsp(), nodep->rhsp());
     }
@@ -3427,8 +3453,14 @@ class ConstraintExprVisitor final : public VNVisitor {
             "Visit function missing? Constraint function missing for math node: " << nodep);
     }
 
-    // Silently omit this node as should not be considered here
-    void visit(AstCastWrap* nodep) override { iterateChildren(nodep); }
+    // The width pass has already applied the cast semantics to the operand.  The wrapper has no
+    // C++ or SMT representation of its own, so remove it after lowering the operand.
+    void visit(AstCastWrap* nodep) override {
+        iterateChildren(nodep);
+        AstNodeExpr* const exprp = nodep->lhsp()->unlinkFrBack();
+        nodep->replaceWith(exprp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
 
     void visit(AstNode* nodep) override {
         nodep->v3fatalSrc(

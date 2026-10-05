@@ -1121,11 +1121,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         FileLine* const fl = binp->fileline();
         const string suffix = sanitizeGeneratedName(coverpointp->name());
         AstVar* const lopVar
-            = new AstVar{fl, VVarType::MEMBER, "__VdynLo_" + suffix, VFlagLogicPacked{}, 64};
+            = new AstVar{fl, VVarType::MEMBER, "__VdynLo_" + suffix, VFlagBitPacked{}, 64};
         AstVar* const hipVar
-            = new AstVar{fl, VVarType::MEMBER, "__VdynHi_" + suffix, VFlagLogicPacked{}, 64};
+            = new AstVar{fl, VVarType::MEMBER, "__VdynHi_" + suffix, VFlagBitPacked{}, 64};
         AstVar* const countVar
-            = new AstVar{fl, VVarType::MEMBER, "__VdynCount_" + suffix, VFlagLogicPacked{}, 32};
+            = new AstVar{fl, VVarType::MEMBER, "__VdynCount_" + suffix, VFlagBitPacked{}, 32};
         m_covergroupp->addMembersp(lopVar);
         m_covergroupp->addMembersp(hipVar);
         m_covergroupp->addMembersp(countVar);

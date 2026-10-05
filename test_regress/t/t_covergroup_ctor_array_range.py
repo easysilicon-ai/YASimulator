@@ -9,6 +9,6 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(v_flags=['--coverage'])
+test.compile(v_flags=['--coverage', '--fourstate', '-Wno-FUTURE'])
 test.execute()
 test.passes()
