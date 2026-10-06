@@ -2707,8 +2707,8 @@ private:
                                                const std::vector<AstVar*>& attemptLocals) {
         std::vector<AstNodeExpr*> paths;
         expandFiniteRangePaths(sequencep, paths);
-        VL_DO_DANGLING(pushDeletep(sequencep), sequencep);
         UASSERT_OBJ(!paths.empty(), sequencep, "Materialized sequence property has no paths");
+        VL_DO_DANGLING(pushDeletep(sequencep), sequencep);
         if (paths.size() == 1) {
             FileLine* const flp = paths.front()->fileline();
             AstBegin* const bodyp = new AstBegin{flp, "", nullptr, true};

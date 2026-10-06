@@ -573,7 +573,7 @@ class SeqEventLowerVisitor final : public VNVisitor {
             nodep->replaceWith(matchedp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             if (enclosingWaitp && dynamicEventp && dynamicEventp->lifetime().isAutomatic()) {
-                UASSERT_OBJ(m_dynamicWaitEventsp, nodep,
+                UASSERT_OBJ(m_dynamicWaitEventsp, matchedp,
                             "Dynamic matched method outside active wait traversal");
                 m_dynamicWaitEventsp->push_back(dynamicEventp);
             }
@@ -588,7 +588,7 @@ class SeqEventLowerVisitor final : public VNVisitor {
         nodep->replaceWith(triggeredp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         if (enclosingWaitp && eventp->lifetime().isAutomatic()) {
-            UASSERT_OBJ(m_dynamicWaitEventsp, nodep,
+            UASSERT_OBJ(m_dynamicWaitEventsp, triggeredp,
                         "Dynamic triggered method outside active wait traversal");
             m_dynamicWaitEventsp->push_back(eventp);
         }
