@@ -3965,11 +3965,13 @@ void AstVFile::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 
 void AstCFile::dump(std::ostream& str) const {
     this->AstNodeFile::dump(str);
+    if (library()) str << " [LIB]";
     if (source()) str << " [SRC]";
     if (slow()) str << " [SLOW]";
 }
 
 void AstCFile::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, library);
     dumpJsonBoolFuncIf(str, source);
     dumpJsonBoolFuncIf(str, slow);
     dumpJsonGen(str);

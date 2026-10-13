@@ -2337,7 +2337,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             for (size_t i = 0; i < explicitBins.size(); ++i) {
                 if (i) cs->add(", ");
                 if (AstNodeExpr* const iffp = explicitBins[i]->iffp()) {
+                    cs->add("static_cast<bool>(");
                     cs->add(iffp->cloneTree(false));
+                    cs->add(")");
                 } else {
                     cs->add("true");
                 }

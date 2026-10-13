@@ -79,6 +79,22 @@ static AstClassRefDType* classRefDTypeOfNode(AstNode* nodep) {
     return dtp ? VN_CAST(dtp->skipRefOrNullp(), ClassRefDType) : nullptr;
 }
 
+// Return true when a module or class declaration originates wholly in a -v library.  Before
+// V3Class relocates classes, their containing package carries the source provenance.  $unit is
+// deliberately excluded because it combines declarations from library and project files.
+static bool moduleFromLibrary(const AstNodeModule* modp) {
+    if (!modp) return false;
+    if (const AstPackage* const packagep = VN_CAST(modp, Package)) {
+        if (packagep->isDollarUnit()) return false;
+    }
+    if (modp->internal()) return true;
+    if (const AstClass* const classp = VN_CAST(modp, Class)) {
+        if (classp->inLibrary()) return true;
+        if (classp->classOrPackagep()) return moduleFromLibrary(classp->classOrPackagep());
+    }
+    return v3Global.opt.isLibraryFile(modp->fileline()->filename(), modp->libname());
+}
+
 //######################################################################
 // Hierarchical block and parameter db (modules without parameters are also handled)
 
@@ -273,6 +289,11 @@ class ParamProcessor final {
             : m_modp{modp} {}
     };
     std::map<const std::string, ModInfo> m_modNameMap;  // Hash of created module flavors by name
+
+    // A parameter specialization is reusable across unrelated projects only when library code
+    // itself requires it.  Record all instantiation parents, then classify with a fixed point so
+    // the result is independent of module traversal order.
+    std::map<AstNodeModule*, std::set<const AstNodeModule*>> m_specializationParentps;
 
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
@@ -475,8 +496,8 @@ class ParamProcessor final {
                     if (!moduleExists(newname) && !m_longNameTargets.count(newname)) {
                         m_longMap.emplace(longname, newname);
                         m_longNameTargets.emplace(newname);
-                        UINFO(4, "Name: " << srcModp->name() << "->" << longname << "->"
-                                          << newname);
+                        UINFO(4,
+                              "Name: " << srcModp->name() << "->" << longname << "->" << newname);
                         return newname;
                     }
                 }
@@ -994,6 +1015,10 @@ class ParamProcessor final {
         // case it was inherited from a prior cloneTree (when srcModp was already
         // marked by an earlier specialization).
         newModp->parameterizedTemplate(false);
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            newModp->parameterizedSpecialization(true);
+            newModp->libraryIntrinsicSpecialization(false);
+        }
 
         // cloneTree(false) temporarily populates origNode->clonep() for every node under
         // srcModp.  The capture list still stores those orig AstRefDType* pointers, so walking
@@ -2125,6 +2150,10 @@ class ParamProcessor final {
                 storeOriginalParams(nodeCopyp);
             }
             newModp = srcModp;
+            if (v3Global.opt.outputGroupsLibrary() > 0 && srcModp->hasGParam()) {
+                srcModp->parameterizedSpecialization(true);
+                srcModp->libraryIntrinsicSpecialization(false);
+            }
         } else {
             const string newname
                 = srcModp->hierBlock() ? longname : moduleCalcName(srcModp, longname);
@@ -2161,6 +2190,15 @@ class ParamProcessor final {
 
         genericInterfaceVarSetup(paramsp, pinsp);
 
+        // Some class specializations are created recursively while canonicalizing another
+        // specialization's type parameters, so they bypass the public nodeDeparam() entry point.
+        // Record provenance at the common creation/reuse point to cover both queued references
+        // and those recursive paths.
+        if (v3Global.opt.outputGroupsLibrary() > 0 && newModp->parameterizedSpecialization()
+            && m_modp) {
+            m_specializationParentps[newModp].emplace(m_modp);
+        }
+
         // Delete the parameters from the cell; they're not relevant any longer.
         if (paramsp) paramsp->unlinkFrBackWithNext()->deleteTree();
         return newModp;
@@ -2176,6 +2214,7 @@ class ParamProcessor final {
         nodep->recursive(false);
         return newModp;
     }
+
     AstNodeModule* ifaceRefDeparam(AstIfaceRefDType* const nodep, AstNodeModule* srcModp) {
         // Check for self-reference pattern: typedef iface#(T) this_type inside interface iface
         // When processing inside a specialized interface, the IfaceRefDType should point to
@@ -2267,6 +2306,46 @@ class ParamProcessor final {
     }
 
 public:
+    void finalizeLibrarySpecializations() {
+        if (v3Global.opt.outputGroupsLibrary() <= 0) return;
+
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& entry : m_specializationParentps) {
+                AstNodeModule* const specializationp = entry.first;
+                if (specializationp->libraryIntrinsicSpecialization()
+                    || !moduleFromLibrary(specializationp)) {
+                    continue;
+                }
+                const bool intrinsic = std::any_of(
+                    entry.second.begin(), entry.second.end(), [](const AstNodeModule* parentp) {
+                        if (!moduleFromLibrary(parentp)) return false;
+                        return !parentp->parameterizedSpecialization()
+                               || parentp->libraryIntrinsicSpecialization();
+                    });
+                if (intrinsic) {
+                    specializationp->libraryIntrinsicSpecialization(true);
+                    changed = true;
+                }
+            }
+        } while (changed);
+
+        uint64_t intrinsic = 0;
+        uint64_t project = 0;
+        for (const auto& entry : m_specializationParentps) {
+            const AstNodeModule* const specializationp = entry.first;
+            if (!moduleFromLibrary(specializationp)) continue;
+            if (specializationp->libraryIntrinsicSpecialization()) {
+                ++intrinsic;
+            } else {
+                ++project;
+            }
+        }
+        V3Stats::addStat("Param, Library-intrinsic specializations", intrinsic);
+        V3Stats::addStat("Param, Project-triggered library specializations", project);
+    }
+
     // After an interface cell inside parentModp has been deparameterized
     // (rewired from template to clone), retarget REFDTYPEs that still
     // reference the old template's types so that $bits(iface_typedef)
@@ -3534,6 +3613,7 @@ public:
 
         // Relies on modules already being in top-down-order
         iterate(netlistp);
+        m_processor.finalizeLibrarySpecializations();
     }
     ~ParamVisitor() override = default;
     VL_UNCOPYABLE(ParamVisitor);

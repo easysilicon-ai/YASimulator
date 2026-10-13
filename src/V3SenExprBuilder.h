@@ -120,7 +120,8 @@ private:
             name = "__" + vscp->scopep()->nameDotless() + "__" + vscp->varp()->name();
             name = m_prevNames.get(name);
         } else {
-            name = m_prevNames.get(exprp);
+            name = v3Global.opt.outputGroupsLibrary() > 0 ? m_prevNames.getStable(exprp)
+                                                          : m_prevNames.get(exprp);
         }
         AstVarScope* const vscp = m_scopep->createTemp(name, exprp->dtypep());
         vscp->varp()->isInternal(true);
@@ -265,25 +266,19 @@ private:
             const auto prevBit = [&](int bit) { return new AstSel{flp, prevp(), bit, 1}; };
             const auto posedgep = [&]() -> AstNodeExpr* {
                 // IEEE edge table: 0->{X,Z,1}, and {X,Z}->1.
-                return new AstOr{
-                    flp,
-                    new AstAnd{flp, prevBit(0), new AstNot{flp, currBit(0)}},
-                    new AstAnd{flp, new AstNot{flp, prevBit(1)}, currBit(1)}};
+                return new AstOr{flp, new AstAnd{flp, prevBit(0), new AstNot{flp, currBit(0)}},
+                                 new AstAnd{flp, new AstNot{flp, prevBit(1)}, currBit(1)}};
             };
             const auto negedgep = [&]() -> AstNodeExpr* {
                 // IEEE edge table: 1->{X,Z,0}, and {X,Z}->0.
-                return new AstOr{
-                    flp,
-                    new AstAnd{flp, prevBit(1), new AstNot{flp, currBit(1)}},
-                    new AstAnd{flp, new AstNot{flp, prevBit(0)}, currBit(0)}};
+                return new AstOr{flp, new AstAnd{flp, prevBit(1), new AstNot{flp, currBit(1)}},
+                                 new AstAnd{flp, new AstNot{flp, prevBit(0)}, currBit(0)}};
             };
             AstNodeExpr* edgep = nullptr;
             switch (senItemp->edgeType()) {
             case VEdgeType::ET_POSEDGE: edgep = posedgep(); break;
             case VEdgeType::ET_NEGEDGE: edgep = negedgep(); break;
-            case VEdgeType::ET_BOTHEDGE:
-                edgep = new AstOr{flp, posedgep(), negedgep()};
-                break;
+            case VEdgeType::ET_BOTHEDGE: edgep = new AstOr{flp, posedgep(), negedgep()}; break;
             default: VL_UNREACHABLE;
             }
             return {wrapExprWithNullCheck(flp, edgep, baseClassRefp), false};
@@ -433,18 +428,14 @@ public:
         } else {
             switch (senItemp->edgeType()) {
             case VEdgeType::ET_CHANGED:
-            case VEdgeType::ET_HYBRID:
-                initialp = new AstConst{flp, AstConst::BitTrue{}};
-                break;
-            case VEdgeType::ET_BOTHEDGE:
-                initialp = new AstConst{flp, AstConst::BitTrue{}};
-                break;
+            case VEdgeType::ET_HYBRID: initialp = new AstConst{flp, AstConst::BitTrue{}}; break;
+            case VEdgeType::ET_BOTHEDGE: initialp = new AstConst{flp, AstConst::BitTrue{}}; break;
             case VEdgeType::ET_POSEDGE:
                 initialp = new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1};
                 break;
             case VEdgeType::ET_NEGEDGE:
-                initialp = new AstNot{
-                    flp, new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1}};
+                initialp
+                    = new AstNot{flp, new AstSel{flp, senItemp->sensp()->cloneTree(false), 0, 1}};
                 break;
             case VEdgeType::ET_EVENT:
             case VEdgeType::ET_INITIAL_NBA:

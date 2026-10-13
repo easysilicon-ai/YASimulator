@@ -465,7 +465,9 @@ static void startup_check() {
     if (startupStatus == 0 && std::atexit(final_check) != 0) startupStatus = __LINE__;
 }
 
-extern "C" void (*vlog_startup_routines[])() = {startup_check, nullptr};
+extern "C" {
+void (*vlog_startup_routines[])() = {startup_check, nullptr};
+}
 
 extern "C" int mon_check() {
     static unsigned calls = 0;

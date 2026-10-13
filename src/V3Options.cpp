@@ -358,6 +358,7 @@ void V3Options::checkParameters() {
 
 void V3Options::addCppFile(const string& filename) { m_cppFiles.insert(filename); }
 void V3Options::addCFlags(const string& filename) { m_cFlags.push_back(filename); }
+void V3Options::addModelCFlags(const string& flag) { m_modelCFlags.push_back(flag); }
 void V3Options::addLibMapFile(const string& filename) { m_libmapFiles.insert(filename); }
 void V3Options::addCompilerIncludes(const string& filename) {
     m_compilerIncludes.insert(filename);
@@ -1080,10 +1081,13 @@ void V3Options::notify() VL_MT_DISABLED {
     // Sanity check of expected configuration
     UASSERT(threads() >= 1, "'threads()' must return a value >= 1");
     if (m_outputGroups == -1) m_outputGroups = (m_buildJobs != -1) ? m_buildJobs : 0;
+    if (m_outputGroupsLibrary > 0 && m_outputGroups <= 0) {
+        cmdfl->v3error("--output-groups-library requires --output-groups to be positive");
+    }
     if (m_buildJobs == -1) m_buildJobs = 1;
     if (m_fastCompile && m_verilateJobs == -1) {
-        m_verilateJobs = static_cast<int>(
-            std::max(1U, std::min(4U, VlOs::getProcessDefaultParallelism())));
+        m_verilateJobs
+            = static_cast<int>(std::max(1U, std::min(4U, VlOs::getProcessDefaultParallelism())));
     }
     if (m_verilateJobs == -1) m_verilateJobs = 1;
 
@@ -1334,6 +1338,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         }
         m_buildJobs = val;
     });
+    DECL_OPTION("-build-model-cflags", CbVal, callStrSetter(&V3Options::addModelCFlags));
 
     DECL_OPTION("-CFLAGS", CbVal, callStrSetter(&V3Options::addCFlags));
     DECL_OPTION("-cc", CbCall, [this]() { ccSet(); });
@@ -1454,9 +1459,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-f", CbVal, [this, fl, &optdir](const char* valp) VL_MT_DISABLED {
         parseOptsFile(fl, parseFileArg(optdir, valp), false);
     }).notForRerun();
-    DECL_OPTION("-fast-compile", CbOnOff, [this](bool flag) {
-        m_fastCompile = flag;
-    });
+    DECL_OPTION("-fast-compile", CbOnOff, [this](bool flag) { m_fastCompile = flag; });
     DECL_OPTION("-flatten", OnOff, &m_flatten);
     DECL_OPTION("-fourstate", OnOff, &m_fourstate).undocumented();
     DECL_OPTION("-future0", CbVal, [this](const char* valp) { addFuture0(valp); });
@@ -1653,6 +1656,12 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-output-groups", CbVal, [this, fl](const char* valp) {
         m_outputGroups = std::atoi(valp);
         if (m_outputGroups < -1) fl->v3error("--output-groups must be >= -1: " << valp);
+    });
+    DECL_OPTION("-output-groups-library", CbVal, [this, fl](const char* valp) {
+        m_outputGroupsLibrary = std::atoi(valp);
+        if (m_outputGroupsLibrary < 0) {
+            fl->v3error("--output-groups-library must be >= 0: " << valp);
+        }
     });
     DECL_OPTION("-output-groups-stable", OnOff, &m_outputGroupsStable);
     DECL_OPTION("-output-split", Set, &m_outputSplit);

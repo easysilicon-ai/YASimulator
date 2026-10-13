@@ -8566,6 +8566,11 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         assertAtStatement(nodep);
         VL_RESTORER_COPY(m_insideTempNames);
+        VL_RESTORER_COPY(m_foreachHelperNames);
+        // Generated identifiers only need to be unique within their C++ module.  Keeping the
+        // counter local also prevents unrelated modules earlier in the design from perturbing
+        // reusable-library output.
+        m_foreachHelperNames.reset();
         if (AstClass* const classp = VN_CAST(nodep, Class)) {
             visitClass(classp);
         } else {
@@ -10583,10 +10588,25 @@ class WidthVisitor final : public VNVisitor {
             }
             AstInitArray* const initp = new AstInitArray{nodep->fileline(), vardtypep, nullptr};
             v3Global.rootp()->typeTablep()->addTypesp(vardtypep);
-            AstVar* const varp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
-                                            "__Venumtab_" + VString::downcase(attrType.ascii())
-                                                + cvtToStr(nodep->uniqueNum()),
-                                            vardtypep};
+            string tableId = cvtToStr(nodep->uniqueNum());
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                // Global AST allocation order changes when an unrelated consumer design is
+                // added.  Base reusable-library enum table names on their source definition.
+                string hashInput = nodep->fileline()->filename();
+                hashInput += ':' + cvtToStr(nodep->fileline()->firstLineno());
+                hashInput += ':' + cvtToStr(nodep->fileline()->firstColumn());
+                hashInput += ':' + cvtToStr(nodep->width());
+                hashInput += nodep->isSigned() ? ":signed" : ":unsigned";
+                for (const AstEnumItem* itemp = nodep->itemsp(); itemp;
+                     itemp = VN_AS(itemp->nextp(), EnumItem)) {
+                    const AstConst* const valuep = VN_AS(itemp->valuep(), Const);
+                    hashInput += ':' + itemp->name() + '=' + valuep->num().ascii(false);
+                }
+                tableId = "z" + VHashSha256{hashInput}.digestHex().substr(0, 16);
+            }
+            AstVar* const varp = new AstVar{
+                nodep->fileline(), VVarType::MODULETEMP,
+                "__Venumtab_" + VString::downcase(attrType.ascii()) + tableId, vardtypep};
             varp->lifetime(VLifetime::STATIC_EXPLICIT);
             varp->isConst(true);
             varp->isStatic(true);

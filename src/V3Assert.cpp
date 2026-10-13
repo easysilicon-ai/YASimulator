@@ -2469,8 +2469,11 @@ class AssertVisitor final : public VNVisitor {
         if (!nodep->exprp()->isPure()) {
             ++m_statLiftedCaseExprs;
             FileLine* const fl = nodep->exprp()->fileline();
-            AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, m_caseTempNames.get(nodep),
-                                            nodep->exprp()->dtypep()};
+            const string name = v3Global.opt.outputGroupsLibrary() > 0
+                                    ? m_caseTempNames.getStable(nodep)
+                                    : m_caseTempNames.get(nodep);
+            AstVar* const varp
+                = new AstVar{fl, VVarType::BLOCKTEMP, name, nodep->exprp()->dtypep()};
             AstNodeExpr* const origp = nodep->exprp()->unlinkFrBack();
             nodep->addHereThisAsNext(
                 new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, origp});
@@ -2562,8 +2565,8 @@ class AssertVisitor final : public VNVisitor {
                                                      icondp->cloneTreePure(false)};
                             } else {
                                 onep = AstEq::newTyped(icondp->fileline(),
-                                                      nodep->exprp()->cloneTreePure(false),
-                                                      icondp->cloneTreePure(false));
+                                                       nodep->exprp()->cloneTreePure(false),
+                                                       icondp->cloneTreePure(false));
                             }
                             // OR together all conditions within the same case item
                             if (onep) {
@@ -3044,6 +3047,7 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_modProceduralCaptureNum);
         VL_RESTORER(m_modAssertCtlNum);
         VL_RESTORER(m_modImplicitAssertNum);
+        VL_RESTORER_COPY(m_caseTempNames);
         VL_RESTORER(m_finalp);
         VL_RESTORER_CLEAR(m_modExpr2Sen2DelayedAlwaysp);
         m_modp = nodep;
@@ -3055,6 +3059,7 @@ class AssertVisitor final : public VNVisitor {
         m_modProceduralCaptureNum = 0;
         m_modAssertCtlNum = 0;
         m_modImplicitAssertNum = 0;
+        m_caseTempNames.reset();
         m_finalp = nullptr;
         iterateChildren(nodep);
     }

@@ -119,6 +119,7 @@
 
 #include "V3AstUserAllocator.h"
 #include "V3Const.h"
+#include "V3EmitCBase.h"
 #include "V3Stats.h"
 
 #include <deque>
@@ -1191,7 +1192,9 @@ class DelayedVisitor final : public VNVisitor {
 
         // Enqueue for clearing 'triggered' state on next eval
         AstCStmt* const cstmtp = new AstCStmt{flp};
-        cstmtp->add("vlSymsp->fireEvent(");
+        cstmtp->add(v3Global.opt.outputGroupsLibrary() > 0
+                        ? EmitCUtil::symsFireEventAccessorName() + "(vlSymsp, "
+                        : "vlSymsp->fireEvent(");
         cstmtp->add(eventp);
         cstmtp->add(");");
 

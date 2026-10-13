@@ -85,6 +85,21 @@ class ClassVisitor final : public VNVisitor {
         AstClassPackage* const packagep
             = new AstClassPackage{nodep->fileline(), nodep->origName(), nodep->libname()};
         packagep->name(nodep->name() + "__Vclpkg");
+        const bool library
+            = nodep->inLibrary()
+              || (m_modp
+                  && v3Global.opt.isLibraryFile(m_modp->fileline()->filename(), m_modp->libname()))
+              || v3Global.opt.isLibraryFile(nodep->fileline()->filename(), nodep->libname());
+        packagep->inLibrary(library);
+        const AstPackage* const owningPackagep = VN_CAST(m_modp, Package);
+        // $unit is compiler-created and marked internal, but the user classes it contains are
+        // project-owned.  Other internal packages, notably built-in std, do propagate their
+        // compiler-owned provenance to the generated class package.
+        packagep->internal(nodep->internal()
+                           || (m_modp && m_modp->internal()
+                               && !(owningPackagep && owningPackagep->isDollarUnit())));
+        packagep->parameterizedSpecialization(nodep->parameterizedSpecialization());
+        packagep->libraryIntrinsicSpecialization(nodep->libraryIntrinsicSpecialization());
         nodep->editCountInc();
         nodep->classOrPackagep(packagep);
         packagep->classp(nodep);

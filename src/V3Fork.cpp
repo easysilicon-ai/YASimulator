@@ -45,7 +45,9 @@
 #include "V3Fork.h"
 
 #include "V3AstNodeExpr.h"
+#include "V3EmitCBase.h"
 #include "V3MemberMap.h"
+#include "V3String.h"
 
 #include <limits>
 #include <set>
@@ -98,6 +100,7 @@ public:
 
         m_instance.m_classp
             = new AstClass{m_procp->fileline(), generateDynScopeClassName(), m_modp->libname()};
+        m_instance.m_classp->internal(true);
         UINFO(9, "new dynscope class " << m_instance.m_classp);
         m_instance.m_refDTypep
             = new AstClassRefDType{m_procp->fileline(), m_instance.m_classp, nullptr};
@@ -277,7 +280,21 @@ private:
         m_modp->addStmtsp(m_instance.m_classp);
     }
 
-    string generateDynScopeClassName() { return "__VDynScope_" + cvtToStr(m_class_id); }
+    string generateDynScopeClassName() {
+        if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp)) {
+            // m_class_id is netlist-global, so consumer modules otherwise renumber dynamic
+            // scope classes originating in an unchanged library.  m_id is reset for each
+            // module and source location distinguishes the owning procedure within it.
+            string hashInput = m_modp->name();
+            hashInput += ':' + m_procp->fileline()->filename();
+            hashInput += ':' + cvtToStr(m_procp->fileline()->firstLineno());
+            hashInput += ':' + cvtToStr(m_procp->fileline()->firstColumn());
+            hashInput += ':' + cvtToStr(m_id);
+            if (m_ownerTaskp) hashInput += ':' + m_ownerTaskp->name();
+            return "__VDynScope_z" + VHashSha256{hashInput}.digestHex().substr(0, 16);
+        }
+        return "__VDynScope_" + cvtToStr(m_class_id);
+    }
 
     string generateDynScopeHandleName(const AstNode* fromp) {
         return "__VDynScope_" + (!fromp->name().empty() ? (fromp->name() + "_") : "ANON_")

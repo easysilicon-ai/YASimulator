@@ -319,6 +319,8 @@ class AstNodeModule VL_NOT_FINAL : public AstNode {
     bool m_internal : 1;  // Internally created
     bool m_recursive : 1;  // Recursive module
     bool m_recursiveClone : 1;  // If recursive, what module it clones, otherwise nullptr
+    bool m_parameterizedSpecialization : 1;  // Materialized parameterized module/class instance
+    bool m_libraryIntrinsicSpecialization : 1;  // Specialization reachable from library code
     bool m_parameterizedTemplate : 1;  // True when at least one specialized clone exists;
                                        // set by V3Param::deepCloneModule. Suppresses
                                        // width/type errors on the unresolved template.
@@ -341,6 +343,8 @@ protected:
         , m_internal{false}
         , m_recursive{false}
         , m_recursiveClone{false}
+        , m_parameterizedSpecialization{false}
+        , m_libraryIntrinsicSpecialization{false}
         , m_parameterizedTemplate{false}
         , m_verilatorLib{false} {}
 
@@ -348,6 +352,11 @@ public:
     ASTGEN_MEMBERS_AstNodeModule;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        const AstNodeModule* const sp = VN_DBG_AS(samep, NodeModule);
+        return parameterizedSpecialization() == sp->parameterizedSpecialization()
+               && libraryIntrinsicSpecialization() == sp->libraryIntrinsicSpecialization();
+    }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }
     string name() const override VL_MT_STABLE { return m_name; }
     virtual bool timescaleMatters() const = 0;
@@ -388,6 +397,10 @@ public:
     void recursive(bool flag) { m_recursive = flag; }
     void recursiveClone(bool flag) { m_recursiveClone = flag; }
     bool recursiveClone() const { return m_recursiveClone; }
+    bool parameterizedSpecialization() const { return m_parameterizedSpecialization; }
+    void parameterizedSpecialization(bool flag) { m_parameterizedSpecialization = flag; }
+    bool libraryIntrinsicSpecialization() const { return m_libraryIntrinsicSpecialization; }
+    void libraryIntrinsicSpecialization(bool flag) { m_libraryIntrinsicSpecialization = flag; }
     bool parameterizedTemplate() const { return m_parameterizedTemplate; }
     void parameterizedTemplate(bool flag) { m_parameterizedTemplate = flag; }
     void verilatorLib(bool flag) { m_verilatorLib = flag; }
@@ -2949,12 +2962,14 @@ class AstCFile final : public AstNodeFile {
     // C++ output file
     // Parents:  NETLIST
     uint64_t m_complexityScore = 0;
+    bool m_library : 1;  ///< Implementation of a module originating in a -v library
     bool m_slow : 1;  ///< Compile w/o optimization
     bool m_source : 1;  ///< Source file (vs header file)
     bool m_support : 1;  ///< Support file (non systemc)
 public:
     AstCFile(FileLine* fl, const string& name)
         : ASTGEN_SUPER_CFile(fl, name)
+        , m_library{false}
         , m_slow{false}
         , m_source{false}
         , m_support{false} {}
@@ -2963,6 +2978,8 @@ public:
     void dumpJson(std::ostream& str = std::cout) const override;
     uint64_t complexityScore() const { return m_complexityScore; }
     void complexityScore(uint64_t newScore) { m_complexityScore = newScore; }
+    bool library() const { return m_library; }
+    void library(bool flag) { m_library = flag; }
     bool slow() const { return m_slow; }
     void slow(bool flag) { m_slow = flag; }
     bool source() const { return m_source; }

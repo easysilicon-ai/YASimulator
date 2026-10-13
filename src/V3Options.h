@@ -198,6 +198,7 @@ private:
     VStringList m_cFlags;      // argument: user CFLAGS
     VStringList m_ldLibs;      // argument: user LDFLAGS
     VStringList m_makeFlags;   // argument: user MAKEFLAGS
+    VStringList m_modelCFlags;  // argument: generated model CFLAGS
     VStringSet m_compilerIncludes; // argument: user --compiler-include
     VStringSet m_futures;      // argument: -Wfuture- list
     VStringSet m_future0s;     // argument: -future list
@@ -336,6 +337,7 @@ private:
     int         m_funcRecursion = 1000;  // main switch: --func-recursion-depth
     int         m_moduleRecursion = 100;  // main switch: --module-recursion-depth
     int         m_outputGroups = -1;  // main switch: --output-groups
+    int         m_outputGroupsLibrary = 0;  // main switch: --output-groups-library
     bool        m_outputGroupsStable = false;  // main switch: --output-groups-stable
     int         m_outputSplit = 20000;  // main switch: --output-split
     int         m_outputSplitCFuncs = -1;  // main switch: --output-split-cfuncs
@@ -480,6 +482,7 @@ public:
     // METHODS
     void addCppFile(const string& filename);
     void addCFlags(const string& filename);
+    void addModelCFlags(const string& flag);
     void addCompilerIncludes(const string& filename);
     void addLdLibs(const string& filename);
     void addMakeFlags(const string& filename);
@@ -645,6 +648,7 @@ public:
     int outputSplitCFuncs() const { return m_outputSplitCFuncs; }
     int outputSplitCTrace() const { return m_outputSplitCTrace; }
     int outputGroups() const { return m_outputGroups; }
+    int outputGroupsLibrary() const { return m_outputGroupsLibrary; }
     bool outputGroupsStable() const { return m_outputGroupsStable && m_outputGroups > 0; }
     int pinsBv() const VL_MT_SAFE { return m_pinsBv; }
     int reloopLimit() const { return m_reloopLimit; }
@@ -717,6 +721,7 @@ public:
     const VStringSet& compilerIncludes() const { return m_compilerIncludes; }
     const VStringList& ldLibs() const { return m_ldLibs; }
     const VStringList& makeFlags() const { return m_makeFlags; }
+    const VStringList& modelCFlags() const { return m_modelCFlags; }
     const VFileLibSet& libraryFiles() const { return m_libraryFiles; }
     const VStringSet& libmapFiles() const { return m_libmapFiles; }
     const VFileLibList& vFiles() const { return m_vFiles; }

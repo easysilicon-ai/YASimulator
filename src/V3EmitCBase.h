@@ -25,6 +25,7 @@
 
 #include <cmath>
 #include <cstdarg>
+#include <set>
 
 //######################################################################
 // Set user4p in all CFunc, Var, and coverage declarations to point to the
@@ -51,19 +52,74 @@ public:
 
 class EmitCUtil final {
 public:
+    static string libraryPrefix() VL_MT_STABLE { return "V__verilator_library"; }
+    static bool modInLibrary(const AstNodeModule* modp) VL_MT_STABLE {
+        // AstNodeModule::inLibrary() is also set on every package so packages cannot become
+        // top modules.  It therefore does not describe -v provenance.  ClassPackage nodes are
+        // compiler-created and carry the explicit provenance copied by V3Class; all original
+        // source modules must be checked against the command-line library-file set instead.
+        if (VN_IS(modp, ClassPackage)) return modp->inLibrary() || modp->internal();
+        const AstClass* const classp = VN_CAST(modp, Class);
+        return (classp
+                && (classp->inLibrary()
+                    || (classp->classOrPackagep() && modInLibrary(classp->classOrPackagep()))))
+               || v3Global.opt.isLibraryFile(modp->fileline()->filename(), modp->libname());
+    }
+    static bool modIsSingleton(const AstNodeModule* modp) VL_MT_STABLE {
+        if (modp->isTop()) return true;
+        int instances = 0;
+        for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (VN_IS(stmtp, Scope) && ++instances > 1) return false;
+        }
+        return instances == 1;
+    }
+    static std::set<const AstVar*>
+    libraryAbiVarps(const std::set<const AstNodeModule*>& libraryModules);
+    static std::set<const AstNodeModule*> reusableLibraryModules();
     static string voidSelfAssign(const AstNodeModule* modp) {
         const string className = prefixNameProtect(modp);
         return className + "* const __restrict vlSelf VL_ATTR_UNUSED = static_cast<" + className
                + "*>(voidSelf);\n";
     }
     static string pchClassName() VL_MT_STABLE { return v3Global.opt.prefix() + "__pch"; }
-    static string classStoreClassName() VL_MT_STABLE {
-        return symClassName() + "__ClassStore";
-    }
+    static string classStoreClassName() VL_MT_STABLE { return symClassName() + "__ClassStore"; }
     static string classPackageAccessorName(const AstNode* nodep) VL_MT_STABLE {
         return prefixNameProtect(nodep) + "__Vget";
     }
+    static string libraryAbiClassName() VL_MT_STABLE { return libraryPrefix() + "__LibAbi"; }
+    static string libraryProjectAbiClassName() VL_MT_STABLE {
+        return libraryPrefix() + "__ProjectAbi";
+    }
+    static string symsContextAccessorName() VL_MT_STABLE {
+        return libraryPrefix() + "__VsymsContext";
+    }
+    static string symsDeleterAccessorName() VL_MT_STABLE {
+        return libraryPrefix() + "__VsymsDeleter";
+    }
+    static string symsFireEventAccessorName() VL_MT_STABLE {
+        return libraryPrefix() + "__VsymsFireEvent";
+    }
+    static string symsNameAccessorName() VL_MT_STABLE { return libraryPrefix() + "__VsymsName"; }
+    static string moduleVarAccessorName(const AstNodeModule* modp,
+                                        const AstVar* varp) VL_MT_STABLE {
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            // Library classes can contain identically named task temporaries, so retain the
+            // stable library module name in their accessor symbols.  Project-owned internal
+            // state still needs a top-name-independent bridge for cross-project reuse.
+            if (modInLibrary(modp)) {
+                return prefixNameProtect(modp) + "__Vget_" + varp->nameProtect();
+            }
+            if (isConstPoolMod(modp)) {
+                return libraryPrefix() + "__ConstPool__Vget_" + varp->nameProtect();
+            }
+            if (varp->isInternal() || (varp->isStatic() && varp->isConst())) {
+                return libraryPrefix() + "__Vget_" + varp->nameProtect();
+            }
+        }
+        return prefixNameProtect(modp) + "__Vget_" + varp->nameProtect();
+    }
     static string symClassName() VL_MT_STABLE {
+        if (v3Global.opt.outputGroupsLibrary() > 0) return libraryPrefix() + "__Syms";
         return v3Global.opt.prefix() + "_" + VIdProtect::protect("_Syms");
     }
     static string symClassVar() { return symClassName() + "* __restrict vlSymsp"; }

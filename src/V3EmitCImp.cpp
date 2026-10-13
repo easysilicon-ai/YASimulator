@@ -35,16 +35,31 @@ class EmitCImp final : public EmitCFunc {
     // Base module (For non-classes, same as m_modp. For classes, it's the ClassPackage.)
     const AstNodeModule* const m_fileModp;
     const bool m_slow;  // Creating __Slow file
+    const bool m_reusableLibrary;  // Implementation may enter the cross-project cache
     V3UniqueNames m_uniqueNames;  // Generates unique file names
     const std::string m_fileBaseName = EmitCUtil::prefixNameProtect(m_fileModp);
 
     // METHODS
+    bool usesLibraryAbi(const AstNodeModule* modp) const {
+        return v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp);
+    }
     void openNextOutputFile(const std::string& fileName) {
         openNewOutputSourceFile(fileName, m_slow, false, "Design implementation internals");
-        puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
+        const bool librarySource = usesLibraryAbi(m_modp);
+        if (librarySource) {
+            puts("// Generated reusable library implementation\n");
+        } else {
+            puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
+        }
         puts("\n");
-        puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
-        if (v3Global.opt.outputGroupsStable()) {
+        if (librarySource) {
+            const string abiName = m_reusableLibrary ? EmitCUtil::libraryAbiClassName()
+                                                     : EmitCUtil::libraryProjectAbiClassName();
+            puts("#include \"" + abiName + ".h\"\n");
+        } else {
+            puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+        }
+        if (v3Global.opt.outputGroupsStable() || librarySource) {
             puts("#include \"" + m_fileBaseName + ".h\"\n");
             emitModCUse(m_fileModp, VUseType::IMP_INCLUDE);
             if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
@@ -176,7 +191,10 @@ class EmitCImp final : public EmitCFunc {
         if (modp->isTop()) {
             puts("vlNamep = strdup(namep);\n");
         } else {
-            puts("vlNamep = strdup(Verilated::catName(vlSymsp->name(), namep));\n");
+            puts("vlNamep = strdup(Verilated::catName(");
+            puts(usesLibraryAbi(modp) ? EmitCUtil::symsNameAccessorName() + "(vlSymsp)"
+                                      : "vlSymsp->name()");
+            puts(", namep));\n");
         }
 
         putsDecoration(modp, "// Reset structure values\n");
@@ -231,7 +249,10 @@ class EmitCImp final : public EmitCFunc {
             // report each hierarchy independently.
             puts("if (!enable && !localCounter) count32p = &fake_zero_count;\n");
             puts("*count32p = 0;\n");
-            puts("VL_COVER_INSERT(vlSymsp->_vm_contextp__->coveragep(), vlNamep, count32p,");
+            puts("VL_COVER_INSERT(");
+            puts(usesLibraryAbi(m_modp) ? EmitCUtil::symsContextAccessorName() + "(vlSymsp)"
+                                        : "vlSymsp->_vm_contextp__");
+            puts("->coveragep(), vlNamep, count32p,");
             puts("  \"filename\",filenamep,");
             puts("  \"lineno\",lineno,");
             puts("  \"column\",column,\n");
@@ -278,7 +299,10 @@ class EmitCImp final : public EmitCFunc {
             // report each hierarchy independently.
             puts("if (!enable && !localCounter) count32p = &fake_zero_count;\n");
             puts("*count32p = 0;\n");
-            puts("VL_COVER_INSERT(vlSymsp->_vm_contextp__->coveragep(), vlNamep, count32p,");
+            puts("VL_COVER_INSERT(");
+            puts(usesLibraryAbi(m_modp) ? EmitCUtil::symsContextAccessorName() + "(vlSymsp)"
+                                        : "vlSymsp->_vm_contextp__");
+            puts("->coveragep(), vlNamep, count32p,");
             puts("  \"filename\",filenamep,");
             puts("  \"lineno\",lineno,");
             puts("  \"column\",column,\n");
@@ -337,7 +361,10 @@ class EmitCImp final : public EmitCFunc {
                 // If multiple models save the same context we'll save it multiple
                 // times, but is harmless, and doing it otherwise would break
                 // backwards compatibility.
-                puts("os " + op + " vlSymsp->_vm_contextp__;\n");
+                puts("os " + op + " ");
+                puts(usesLibraryAbi(modp) ? EmitCUtil::symsContextAccessorName() + "(vlSymsp)"
+                                          : "vlSymsp->_vm_contextp__");
+                puts(";\n");
 
                 // Save all members
                 for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
@@ -504,9 +531,10 @@ class EmitCImp final : public EmitCFunc {
         EmitCFunc::visit(nodep);
     }
 
-    explicit EmitCImp(const AstNodeModule* modp, bool slow)
+    explicit EmitCImp(const AstNodeModule* modp, bool slow, bool reusableLibrary)
         : m_fileModp{modp}
-        , m_slow{slow} {
+        , m_slow{slow}
+        , m_reusableLibrary{reusableLibrary} {
         UINFO(5, "  Emitting implementation of " << EmitCUtil::prefixNameProtect(modp));
 
         m_modp = modp;
@@ -525,9 +553,12 @@ class EmitCImp final : public EmitCFunc {
     ~EmitCImp() override = default;
 
 public:
-    static std::vector<AstCFile*> main(const AstNodeModule* modp, bool slow) VL_MT_STABLE {
-        EmitCImp emitCImp{modp, slow};
-        return emitCImp.getAndClearCfileps();
+    static std::vector<AstCFile*> main(const AstNodeModule* modp, bool slow,
+                                       bool reusableLibrary) VL_MT_STABLE {
+        EmitCImp emitCImp{modp, slow, reusableLibrary};
+        std::vector<AstCFile*> cfileps = emitCImp.getAndClearCfileps();
+        for (AstCFile* const cfilep : cfileps) cfilep->library(reusableLibrary);
+        return cfileps;
     }
 };
 
@@ -1003,18 +1034,27 @@ void V3EmitC::emitcImp() {
     {
         // Make parent module pointers available.
         const EmitCParentModule emitCParentModule;
+        std::set<const AstNodeModule*> reusableLibraries;
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            reusableLibraries = EmitCUtil::reusableLibraryModules();
+        }
         V3ThreadScope threadScope;
 
         // Process each module in turn
         for (const AstNode* nodep = v3Global.rootp()->modulesp(); nodep; nodep = nodep->nextp()) {
             if (VN_IS(nodep, Class)) continue;  // Imped with ClassPackage
             const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+            const bool reusableLibrary = reusableLibraries.count(modp);
             cfiles.emplace_back();
             std::vector<AstCFile*>& slow = cfiles.back();
-            threadScope.enqueue([modp, &slow] { slow = EmitCImp::main(modp, /* slow: */ true); });
+            threadScope.enqueue([modp, reusableLibrary, &slow] {
+                slow = EmitCImp::main(modp, /* slow: */ true, reusableLibrary);
+            });
             cfiles.emplace_back();
             std::vector<AstCFile*>& fast = cfiles.back();
-            threadScope.enqueue([modp, &fast] { fast = EmitCImp::main(modp, /* slow: */ false); });
+            threadScope.enqueue([modp, reusableLibrary, &fast] {
+                fast = EmitCImp::main(modp, /* slow: */ false, reusableLibrary);
+            });
         }
 
         // Emit trace routines (currently they can only exist in the top module)

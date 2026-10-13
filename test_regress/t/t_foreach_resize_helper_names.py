@@ -14,12 +14,17 @@ test.scenarios('vlt')
 test.compile()
 
 # Two specializations each need two distinct resize helpers.  The generated
-# names must not collide after the class methods' lexical scopes are flattened.
-helpers = set()
-for filename in glob.glob(test.obj_dir + "/*Vclpkg__0.cpp"):
+# names must not collide within a class method after its lexical scopes are
+# flattened.  Different specializations may reuse stable source-based names.
+filenames = glob.glob(test.obj_dir + "/*Vclpkg__0.cpp")
+if len(filenames) != 2:
+    test.error("Expected two class specialization files, got " + str(len(filenames)))
+for filename in filenames:
     with open(filename, encoding="utf-8") as fh:
-        helpers.update(re.findall(r"__VforeachWidth_i__Vloopsize__\d+", fh.read()))
-if len(helpers) != 4:
-    test.error("Expected four distinct foreach resize helpers, got " + str(len(helpers)))
+        helpers = set(
+            re.findall(r"__VforeachWidth_i__Vloopsize__(?:[A-Za-z0-9]+__)?\d+", fh.read()))
+    if len(helpers) != 2:
+        test.error("Expected two distinct foreach resize helpers in " + filename + ", got " +
+                   str(len(helpers)))
 
 test.passes()

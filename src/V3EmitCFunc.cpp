@@ -312,7 +312,7 @@ void EmitCFunc::displayNode(AstNode* nodep, AstSFormatF* fmtp,  // fmtp is nullp
         UASSERT_OBJ(scopenamep, nodep, "Display with %m but no AstScopeName");
         const string suffix = scopenamep->scopePrettySymName();
         ofp()->puts(", '"s + VFormatAttr{VFormatAttr::SCOPE}.ascii() + "'");
-        ofp()->puts(",vlSymsp->name(),");
+        ofp()->puts("," + symsNameExpr() + ",");
         ofp()->putsQuoted(suffix);
     }
 
@@ -340,15 +340,12 @@ void EmitCFunc::displayNode(AstNode* nodep, AstSFormatF* fmtp,  // fmtp is nullp
         ofp()->putbs("");
         AstSFormatArg* const fargp = VN_CAST(argp, SFormatArg);
         AstNode* const subargp = fargp ? fargp->exprp() : argp;
-        AstFourstateExpr* const fourstatep
-            = isScan ? VN_CAST(subargp, FourstateExpr) : nullptr;
-        AstNodeExpr* const valuep
-            = fourstatep ? fourstatep->valuep() : VN_AS(subargp, NodeExpr);
+        AstFourstateExpr* const fourstatep = isScan ? VN_CAST(subargp, FourstateExpr) : nullptr;
+        AstNodeExpr* const valuep = fourstatep ? fourstatep->valuep() : VN_AS(subargp, NodeExpr);
         const VFormatAttr formatAttr
-            = fourstatep
-                  ? VFormatAttr{valuep->isSigned() ? VFormatAttr::FOURSTATE_SIGNED
-                                                  : VFormatAttr::FOURSTATE_UNSIGNED}
-                  : AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep());
+            = fourstatep ? VFormatAttr{valuep->isSigned() ? VFormatAttr::FOURSTATE_SIGNED
+                                                          : VFormatAttr::FOURSTATE_UNSIGNED}
+                         : AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep());
         puts(", '"s + formatAttr.ascii() + '\'');
         if (formatAttr.isSigned() || formatAttr.isUnsigned() || formatAttr.isEnum())
             puts("," + cvtToStr(valuep->widthMin()));

@@ -7942,12 +7942,14 @@ classFront<classp>:             // IEEE: part of class_declaration
                 classVirtualE yCLASS final_specifierE lifetimeE idAny/*class_identifier*/
                         { $$ = new AstClass{$2, *$5, PARSEP->libname()};
                           $$->baseOverride($3);
+                          $$->inLibrary(PARSEP->inLibrary());
                           $$->isVirtual($1);
                           v3Global.setHasClasses(); }
         //                      // IEEE: part of interface_class_declaration
         //                      // IEEE 1800-2023: lifetimeE removed
         |       yINTERFACE yCLASS idAny/*class_identifier*/
                         { $$ = new AstClass{$2, *$3, PARSEP->libname()};
+                          $$->inLibrary(PARSEP->inLibrary());
                           $$->isInterfaceClass(true);
                           v3Global.setHasClasses(); }
         ;
