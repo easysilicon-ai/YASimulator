@@ -258,6 +258,7 @@ VL_INST_PUBLIC_BIN_FILES = \
 VL_INST_PRIVATE_SCRIPT_FILES = \
   verilator_ccache_report \
   verilator_includer \
+  verilator_library_cache \
   verilator_pch_cache \
 
 VL_INST_INC_BLDDIR_FILES = \
@@ -521,6 +522,7 @@ PY_PROGRAMS = \
   bin/verilator_difftree \
   bin/verilator_gantt \
   bin/verilator_includer \
+  bin/verilator_library_cache \
   bin/verilator_pch_cache \
   bin/verilator_profcfunc \
   docs/bin/vl_sphinx_extract \

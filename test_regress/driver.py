@@ -1253,7 +1253,7 @@ class VlTest:
             param['context_threads'] = param['threads'] if (param['threads'] >= 1) else 1
         if re.search(r'( -?-main\b| -?-binary\b)', checkflags):
             param['make_main'] = False
-        if re.search(r'( -?-build\b| -?-binary\b)', checkflags):
+        if re.search(r'( -?-build(?:\s|$)| -?-binary\b)', checkflags):
             param['verilator_make_cmake'] = False
             param['verilator_make_gmake'] = False
         self.threads = param['threads']

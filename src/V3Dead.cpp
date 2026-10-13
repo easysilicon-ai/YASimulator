@@ -37,6 +37,7 @@
 
 #include "V3Dead.h"
 
+#include "V3EmitCBase.h"
 #include "V3Stats.h"
 
 #include <queue>
@@ -290,6 +291,10 @@ class DeadVisitor final : public VNVisitor {
         iterateChildren(nodep);
         checkAll(nodep);
         if (nodep->scopep()) nodep->scopep()->user1Inc();
+        if (v3Global.opt.outputGroupsLibrary() > 0 && m_modp && EmitCUtil::modInLibrary(m_modp)
+            && nodep->varp()->lifetime().isStatic()) {
+            nodep->user1Inc();
+        }
         if (mightElimVar(nodep->varp())) m_vscsp.push_back(nodep);
     }
     void visit(AstVar* nodep) override {
@@ -299,6 +304,15 @@ class DeadVisitor final : public VNVisitor {
         iterateChildren(nodep);
         checkAll(nodep);
         if (m_foreachHeaderp) nodep->user1Inc();
+        // Static storage is part of a reusable package's generated ABI.  Keep it independent
+        // of whether the consuming project happens to call the task that references it.
+        if (v3Global.opt.outputGroupsLibrary() > 0 && m_modp && EmitCUtil::modInLibrary(m_modp)
+            && nodep->lifetime().isStatic()) {
+            // Library routines emitted in a different translation unit need a stable, visible
+            // C++ name for package static storage whether or not this design calls the routine.
+            nodep->sigPublic(true);
+            nodep->user1Inc();
+        }
         if (mightElimVar(nodep)) {
             m_varsp.push_back(nodep);
         } else {
@@ -334,7 +348,10 @@ class DeadVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         iterateChildren(nodep);
         checkAll(nodep);
-        if (nodep->taskPublic() || nodep->dpiExport() || nodep->dpiImport()) {
+        const bool reusableLibraryTask
+            = v3Global.opt.outputGroupsLibrary() > 0 && m_modp && EmitCUtil::modInLibrary(m_modp);
+        if (nodep->taskPublic() || nodep->dpiExport() || nodep->dpiImport()
+            || reusableLibraryTask) {
             if (m_modp && !m_modp->dead() && !m_modp->verilatorLib())
                 m_modp->user1Inc();  // Keep container
         } else {

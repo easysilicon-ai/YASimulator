@@ -34,6 +34,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 class EmitCHeader final : public EmitCConstInit {
     V3UniqueNames m_names;
+    const std::set<const AstVar*>& m_libraryAbiVarps;
     // METHODS
 
     class CoverCountVisitor final : public VNVisitorConst {
@@ -66,8 +67,7 @@ class EmitCHeader final : public EmitCConstInit {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
                 // Stable builds keep class-package instances behind accessors so adding a class
                 // does not change this model-wide header.
-                if (v3Global.opt.outputGroupsStable()
-                    && VN_IS(cellp->modp(), ClassPackage)) {
+                if (v3Global.opt.outputGroupsStable() && VN_IS(cellp->modp(), ClassPackage)) {
                     continue;
                 }
                 decorateFirst(first, "// CELLS\n");
@@ -673,12 +673,17 @@ class EmitCHeader final : public EmitCConstInit {
         emitSystemCSection(modp, VSystemCSectionType::HDR_POST);
     }
 
-    explicit EmitCHeader(const AstNodeModule* modp) {
+    EmitCHeader(const AstNodeModule* modp, const std::set<const AstVar*>& libraryAbiVarps)
+        : m_libraryAbiVarps{libraryAbiVarps} {
         UINFO(5, "  Emitting header for " << EmitCUtil::prefixNameProtect(modp));
 
         // Open output file
         openNewOutputHeaderFile(EmitCUtil::prefixNameProtect(modp), "Design internal header");
-        puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
+        if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp)) {
+            puts("// Generated reusable library declaration\n");
+        } else {
+            puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
+        }
 
         ofp()->putsGuard();
 
@@ -692,9 +697,13 @@ class EmitCHeader final : public EmitCConstInit {
         if (v3Global.opt.coverage()) puts("#include \"verilated_cov.h\"\n");
         if (v3Global.opt.coverage() || v3Global.useCovergroup())
             puts("#include \"verilated_covergroup.h\"\n");
+        const bool reusableLibraryHeader
+            = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp);
         if (v3Global.usesTiming()) puts("#include \"verilated_timing.h\"\n");
         if (v3Global.useRandomizeMethods()) puts("#include \"verilated_random.h\"\n");
-        if (v3Global.usesForce()) puts("#include \"verilated_force.h\"\n");
+        // A consumer's use of force must not change otherwise reusable library headers.
+        if (v3Global.usesForce() || reusableLibraryHeader)
+            puts("#include \"verilated_force.h\"\n");
 
         std::set<string> cuse_set;
         auto add_to_cuse_set = [&](string s) { cuse_set.insert(s); };
@@ -713,10 +722,28 @@ class EmitCHeader final : public EmitCConstInit {
         if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
             // Put the non-static class implementation in same h file for speed
             emitAll(packagep->classp());
-            if (v3Global.opt.outputGroupsStable()) {
-                const std::string packageName = EmitCUtil::prefixNameProtect(packagep);
-                puts("\n" + packageName + "* "
-                     + EmitCUtil::classPackageAccessorName(packagep) + "("
+        }
+        const bool stableClassPackage
+            = v3Global.opt.outputGroupsStable() && VN_IS(modp, ClassPackage);
+        const bool stableLibraryTarget
+            = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modIsSingleton(modp);
+        if (stableClassPackage || stableLibraryTarget) {
+            const std::string moduleName = EmitCUtil::prefixNameProtect(modp);
+            puts("\n" + moduleName + "* " + EmitCUtil::classPackageAccessorName(modp) + "("
+                 + EmitCUtil::symClassName() + "* vlSymsp);\n");
+        }
+        if (stableLibraryTarget) {
+            const std::string moduleName = EmitCUtil::prefixNameProtect(modp);
+            for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                const AstVar* const varp = VN_CAST(nodep, Var);
+                if (!varp
+                    || !(varp->isIO() || varp->isSignal() || varp->isClassMember()
+                         || varp->isTemp() || varp->isGenVar())
+                    || !m_libraryAbiVarps.count(varp)) {
+                    continue;
+                }
+                puts("decltype(" + moduleName + "::" + varp->nameProtect() + ")& "
+                     + EmitCUtil::moduleVarAccessorName(modp, varp) + "("
                      + EmitCUtil::symClassName() + "* vlSymsp);\n");
             }
         }
@@ -729,18 +756,132 @@ class EmitCHeader final : public EmitCConstInit {
     ~EmitCHeader() override = default;
 
 public:
-    static void main(const AstNodeModule* modp) { const EmitCHeader emitCHeader{modp}; }
+    static void main(const AstNodeModule* modp, const std::set<const AstVar*>& libraryAbiVarps) {
+        const EmitCHeader emitCHeader{modp, libraryAbiVarps};
+    }
 };
 
 //######################################################################
 // EmitC class functions
 
+static bool libraryAbiVar(const AstVar* varp) {
+    return varp->isIO() || varp->isSignal() || varp->isClassMember() || varp->isTemp()
+           || varp->isGenVar() || varp->constPoolEntry();
+}
+
+static bool libraryAbiBridgeModule(const AstNodeModule* modp) {
+    if (modp->isTop()) return true;
+    if (EmitCUtil::isConstPoolMod(modp)) return true;
+    const AstPackage* const packagep = VN_CAST(modp, Package);
+    return packagep && packagep->isDollarUnit();
+}
+
+static std::vector<std::pair<const AstNodeModule*, const AstVar*>>
+libraryAbiBridgeVars(const std::set<const AstVar*>& varps,
+                     const std::set<const AstVar*>* const excludeVarps = nullptr) {
+    std::vector<std::pair<const AstNodeModule*, const AstVar*>> bridgeVars;
+    const auto gatherBridgeVars
+        = [&bridgeVars, &varps, excludeVarps](const AstNodeModule* const modp) {
+              if (!EmitCUtil::modIsSingleton(modp) || !libraryAbiBridgeModule(modp)) return;
+              for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                  const AstVar* const varp = VN_CAST(nodep, Var);
+                  if (!varp || !libraryAbiVar(varp) || !varps.count(varp)) continue;
+                  if (excludeVarps && excludeVarps->count(varp)) continue;
+                  bridgeVars.emplace_back(modp, varp);
+              }
+          };
+    for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        gatherBridgeVars(modp);
+    }
+    gatherBridgeVars(v3Global.rootp()->constPoolp()->modp());
+    std::sort(bridgeVars.begin(), bridgeVars.end(), [](const auto& lhs, const auto& rhs) {
+        return EmitCUtil::moduleVarAccessorName(lhs.first, lhs.second)
+               < EmitCUtil::moduleVarAccessorName(rhs.first, rhs.second);
+    });
+    return bridgeVars;
+}
+
+static void emitLibraryAbiVarDeclarations(
+    V3OutCFile& of,
+    const std::vector<std::pair<const AstNodeModule*, const AstVar*>>& bridgeVars) {
+    for (const auto& entry : bridgeVars) {
+        const AstNodeModule* const modp = entry.first;
+        const AstVar* const varp = entry.second;
+        // Pass a non-empty namespace only to suppress the variable's static storage qualifier;
+        // this is a free accessor function declaration, not a static member.
+        of.puts((varp->constPoolEntry() ? "const " : "")
+                + varp->vlArgType(false, false, false, "__VlibraryAbi", true) + " "
+                + EmitCUtil::moduleVarAccessorName(modp, varp) + "(" + EmitCUtil::symClassName()
+                + "* vlSymsp);\n");
+    }
+}
+
+static void emitLibraryAbiHeader(const std::set<const AstVar*>& stableVarps) {
+    V3OutCFile of{v3Global.opt.makeDir() + "/" + EmitCUtil::libraryAbiClassName() + ".h"};
+    of.putsHeader();
+    of.puts("// DESCRIPTION: Verilator output: Stable library/project ABI\n\n");
+    of.putsGuard();
+    of.puts("\n#include \"verilated.h\"\n");
+    if (v3Global.usesTiming()) of.puts("#include \"verilated_timing.h\"\n");
+    for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        const AstPackage* const packagep = VN_CAST(modp, Package);
+        if (packagep && !packagep->isDollarUnit() && EmitCUtil::modInLibrary(packagep)) {
+            of.puts("#include \"" + EmitCUtil::prefixNameProtect(packagep) + ".h\"\n");
+        }
+    }
+    of.puts("\nclass " + EmitCUtil::symClassName() + ";\n");
+    of.puts("\nconst char* " + EmitCUtil::symsNameAccessorName() + "(" + EmitCUtil::symClassName()
+            + "* vlSymsp);\n");
+    of.puts("VerilatedContext* " + EmitCUtil::symsContextAccessorName() + "("
+            + EmitCUtil::symClassName() + "* vlSymsp);\n");
+    of.puts("VlDeleter& " + EmitCUtil::symsDeleterAccessorName() + "(" + EmitCUtil::symClassName()
+            + "* vlSymsp);\n");
+    if (v3Global.hasEvents()) {
+        of.puts("void " + EmitCUtil::symsFireEventAccessorName() + "(" + EmitCUtil::symClassName()
+                + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
+                + " event);\n");
+    }
+    emitLibraryAbiVarDeclarations(of, libraryAbiBridgeVars(stableVarps));
+    of.putsEndGuard();
+}
+
+static void emitLibraryProjectAbiHeader(const std::set<const AstVar*>& stableVarps,
+                                        const std::set<const AstVar*>& allLibraryVarps) {
+    V3OutCFile of{v3Global.opt.makeDir() + "/" + EmitCUtil::libraryProjectAbiClassName() + ".h"};
+    of.putsHeader();
+    of.puts("// DESCRIPTION: Verilator output: Project-specific library ABI extension\n\n");
+    of.putsGuard();
+    of.puts("\n#include \"" + EmitCUtil::libraryAbiClassName() + ".h\"\n");
+    emitLibraryAbiVarDeclarations(of, libraryAbiBridgeVars(allLibraryVarps, &stableVarps));
+    of.putsEndGuard();
+}
+
 void V3EmitC::emitcHeaders() {
     UINFO(2, __FUNCTION__ << ":");
+
+    std::set<const AstNodeModule*> reusableModules;
+    std::set<const AstNodeModule*> allLibraryModules;
+    std::set<const AstVar*> stableVarps;
+    std::set<const AstVar*> allLibraryVarps;
+    if (v3Global.opt.outputGroupsLibrary() > 0) {
+        reusableModules = EmitCUtil::reusableLibraryModules();
+        for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (EmitCUtil::modInLibrary(modp)) allLibraryModules.emplace(modp);
+        }
+        stableVarps = EmitCUtil::libraryAbiVarps(reusableModules);
+        allLibraryVarps = EmitCUtil::libraryAbiVarps(allLibraryModules);
+    }
 
     // Process each module in turn
     for (const AstNode* nodep = v3Global.rootp()->modulesp(); nodep; nodep = nodep->nextp()) {
         if (VN_IS(nodep, Class)) continue;  // Declared with the ClassPackage
-        EmitCHeader::main(VN_AS(nodep, NodeModule));
+        EmitCHeader::main(VN_AS(nodep, NodeModule), allLibraryVarps);
+    }
+    if (v3Global.opt.outputGroupsLibrary() > 0) {
+        emitLibraryAbiHeader(stableVarps);
+        emitLibraryProjectAbiHeader(stableVarps, allLibraryVarps);
     }
 }

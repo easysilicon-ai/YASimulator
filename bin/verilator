@@ -408,6 +408,7 @@ detailed descriptions of these arguments.
     --build                     Build model executable/library after Verilation
     --build-dep-bin <filename>  Override build dependency Verilator binary
     --build-jobs <jobs>         Parallelism for --build
+    --build-model-cflags <flags>  C++ flags for generated model files only
     --cc                        Create C++ output
      -CFLAGS <flags>            C++ compiler arguments for makefile
     --compiler <compiler-name>  Tune for specified C++ compiler
@@ -522,6 +523,7 @@ detailed descriptions of these arguments.
      -O3                        High-performance optimizations
      -O<optimization-letter>    Selectable optimizations
     --output-groups <numfiles>  Group .cpp files into larger ones
+    --output-groups-library <numfiles>  Group -v library .cpp files separately
     --output-groups-stable      Preserve output group assignments
     --output-split <statements>          Split .cpp files into pieces
     --output-split-cfuncs <statements>   Split model functions

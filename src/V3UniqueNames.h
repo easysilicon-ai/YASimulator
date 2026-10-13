@@ -23,6 +23,7 @@
 #include "verilatedos.h"
 
 #include "V3Hasher.h"
+#include "V3String.h"
 
 #include <map>
 #include <string>
@@ -73,6 +74,22 @@ public:
     std::string get(const AstNode* nodep) {
         if (nodep == nullptr) { return get(""); }
         return get(V3Hasher::uncachedHash(nodep).toString());
+    }
+
+    // Return a name based only on source identity, not on an AST hash.  AST hashes can contain
+    // elaboration-specific type identities, which makes otherwise unchanged library code depend
+    // on unrelated consumer modules.  Multiplicity still disambiguates generated nodes sharing
+    // one token location.
+    std::string getStable(const AstNode* nodep, const std::string& discriminator = "") {
+        if (nodep == nullptr) return get(discriminator);
+        const FileLine* const flp = nodep->fileline();
+        VHashSha256 hash{flp->filename()};
+        hash.insert(":" + cvtToStr(flp->firstLineno()));
+        hash.insert(":" + cvtToStr(flp->firstColumn()));
+        hash.insert(":" + cvtToStr(flp->lastLineno()));
+        hash.insert(":" + cvtToStr(flp->lastColumn()));
+        hash.insert(":" + std::string{nodep->typeName()});
+        return get(discriminator + hash.digestSymbol());
     }
 
     // Reset to initial state (as if just constructed)

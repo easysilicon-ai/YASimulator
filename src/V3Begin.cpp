@@ -529,9 +529,10 @@ static AstNode* createForeachLoop(AstNodeForeach* /*nodep*/, AstNode* bodysp, bo
         // Multiple foreach loops may share an index name after their lexical scopes are
         // flattened (notably in parameterized class methods).  Keep each generated helper
         // distinct so V3Scope does not see duplicate VarScopes.
-        sizeVarp
-            = new AstVar{fl, VVarType::BLOCKTEMP, helperNames.get(varp->name() + "__Vloopsize"),
-                         varp->findUInt32DType()};
+        const string name = v3Global.opt.outputGroupsLibrary() > 0
+                                ? helperNames.getStable(varp, varp->name() + "__Vloopsize__")
+                                : helperNames.get(varp->name() + "__Vloopsize");
+        sizeVarp = new AstVar{fl, VVarType::BLOCKTEMP, name, varp->findUInt32DType()};
         sizeVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         sizeVarp->usedLoopIdx(true);  // Not technically an index, but used only inside loop
         varp->addNext(sizeVarp);

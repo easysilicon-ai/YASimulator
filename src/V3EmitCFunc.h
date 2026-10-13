@@ -44,6 +44,7 @@ class EmitCLazyDecls final : public VNVisitorConst {
     std::unordered_set<string> m_emittedManually;  // Set of names already declared manually.
     EmitCBaseVisitorConst& m_emitter;  // For access to file output
     bool m_needsBlankLine = false;  // Emit blank line if any declarations were emitted (cosmetic)
+    bool m_usesLibraryAbi = false;  // Current function belongs to reusable library output
     std::set<AstNode*> m_emitted;  // -> in set. Already emitted decl for symbols.
 
     // METHODS
@@ -85,7 +86,8 @@ class EmitCLazyDecls final : public VNVisitorConst {
     void visit(AstVarRef* nodep) override {
         AstVar* const varp = nodep->varp();
         // Only constant pool symbols are lazy declared for now ...
-        if (EmitCUtil::isConstPoolMod(EmitCParentModule::get(varp))) {
+        if (!m_usesLibraryAbi && !nodep->selfPointer().isVarAccessor()
+            && EmitCUtil::isConstPoolMod(EmitCParentModule::get(varp))) {
             lazyDeclareConstPoolVar(varp);
         }
     }
@@ -95,8 +97,9 @@ class EmitCLazyDecls final : public VNVisitorConst {
 public:
     explicit EmitCLazyDecls(EmitCBaseVisitorConst& emitter)
         : m_emitter{emitter} {}
-    void emit(AstNode* nodep) {
+    void emit(AstNode* nodep, bool usesLibraryAbi) {
         m_needsBlankLine = false;
+        m_usesLibraryAbi = usesLibraryAbi;
         iterateChildrenConst(nodep);
         if (m_needsBlankLine) m_emitter.puts("\n");
     }
@@ -140,6 +143,22 @@ protected:
     bool m_instantiatesOwnProcess = false;
     const AstClassPackage* m_classOrPackage = nullptr;  // Pointer to current class or package
     string m_classOrPackageHash;  // Hash of class or package name
+
+    bool usesLibraryAbi() const {
+        return v3Global.opt.outputGroupsLibrary() > 0 && m_modp && EmitCUtil::modInLibrary(m_modp);
+    }
+    string symsContextExpr() const {
+        return usesLibraryAbi() ? EmitCUtil::symsContextAccessorName() + "(vlSymsp)"
+                                : "vlSymsp->_vm_contextp__";
+    }
+    string symsDeleterExpr() const {
+        return usesLibraryAbi() ? EmitCUtil::symsDeleterAccessorName() + "(vlSymsp)"
+                                : "vlSymsp->__Vm_deleter";
+    }
+    string symsNameExpr() const {
+        return usesLibraryAbi() ? EmitCUtil::symsNameAccessorName() + "(vlSymsp)"
+                                : "vlSymsp->name()";
+    }
 
     bool constructorNeedsProcess(const AstClass* const classp) {
         const AstNode* const newp = m_memberMap.findMember(classp, "new");
@@ -382,8 +401,17 @@ public:
                            const std::string& separator) {
         for (AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
             if (const AstText* const textp = VN_CAST(nodep, Text)) {
-                const std::string text
-                    = VSelfPointerText::replaceThis(useSelfForThis, textp->text());
+                std::string text = VSelfPointerText::replaceThis(useSelfForThis, textp->text());
+                if (usesLibraryAbi()) {
+                    text = VString::replaceSubstr(text, "vlSymsp->_vm_contextp__",
+                                                  symsContextExpr());
+                    text
+                        = VString::replaceSubstr(text, "vlSymsp->__Vm_deleter", symsDeleterExpr());
+                    text = VString::replaceSubstr(text, "vlSymsp->name()", symsNameExpr());
+                    text = VString::replaceSubstr(text, "vlSymsp->fireEvent(",
+                                                  EmitCUtil::symsFireEventAccessorName()
+                                                      + "(vlSymsp, ");
+                }
                 if (tracking) {
                     puts(text);
                 } else {
@@ -436,7 +464,7 @@ public:
         splitSizeInc(nodep);
 
         puts("\n");
-        m_lazyDecls.emit(nodep);
+        m_lazyDecls.emit(nodep, usesLibraryAbi());
         if (nodep->ifdef() != "") putns(nodep, "#ifdef " + nodep->ifdef() + "\n");
         emitCFuncHeader(nodep, m_modp, /* withScope: */ true);
 
@@ -448,7 +476,9 @@ public:
 
         // "+" in the debug indicates a print from the model
         puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+  ");
-        for (int i = 0; i < m_modp->level(); ++i) puts("  ");
+        // Consumer hierarchy depth must not perturb reusable library object contents.
+        const int debugLevel = usesLibraryAbi() ? 0 : m_modp->level();
+        for (int i = 0; i < debugLevel; ++i) puts("  ");
         puts(EmitCUtil::prefixNameProtect(m_modp));
         puts(nodep->isLoose() ? "__" : "::");
         puts(nodep->nameProtect() + "\\n\"); );\n");
@@ -825,10 +855,16 @@ public:
             return;
         }
         // assignment case;
-        putns(nodep, "VL_NEW(" + EmitCUtil::prefixNameProtect(nodep->dtypep()) + ", "
-                         + optionalProcArg(nodep->dtypep()) + "vlSymsp");
+        if (usesLibraryAbi()) {
+            putns(nodep, "VlClassRef<" + EmitCUtil::prefixNameProtect(nodep->dtypep()) + ">{"
+                             + symsDeleterExpr() + ", " + optionalProcArg(nodep->dtypep())
+                             + "vlSymsp");
+        } else {
+            putns(nodep, "VL_NEW(" + EmitCUtil::prefixNameProtect(nodep->dtypep()) + ", "
+                             + optionalProcArg(nodep->dtypep()) + "vlSymsp");
+        }
         putCommaIterateNext(nodep->argsp(), true);
-        puts(")");
+        puts(usesLibraryAbi() ? "}" : ")");
     }
     void visit(AstCMethodHard* nodep) override {
         iterateConst(nodep->fromp());
@@ -1010,7 +1046,7 @@ public:
     void visit(AstDumpCtl* nodep) override {
         switch (nodep->ctlType()) {
         case VDumpCtlType::FILE:
-            putns(nodep, "vlSymsp->_vm_contextp__->dumpfile(");
+            putns(nodep, symsContextExpr() + "->dumpfile(");
             iterateConst(nodep->exprp());
             puts(");\n");
             break;
@@ -1476,7 +1512,7 @@ public:
         putsQuoted(protect(nodep->prettyName()));
         puts(", ");
         putsQuoted(nodep->timeunit().ascii());
-        puts(", vlSymsp->_vm_contextp__);\n");
+        puts(", " + symsContextExpr() + ");\n");
     }
     void visit(AstRand* nodep) override {
         emitOpName(nodep, nodep->emitC(), nodep->seedp(), nullptr, nullptr);
@@ -1501,7 +1537,7 @@ public:
         puts(")");
     }
     void visit(AstGetInitialRandomSeed* nodep) override {
-        putns(nodep, "vlSymsp->_vm_contextp__->randSeed()");
+        putns(nodep, symsContextExpr() + "->randSeed()");
     }
     void visit(AstTimeFormat* nodep) override {
         putns(nodep, "VL_TIMEFORMAT_IINI(");
@@ -1532,10 +1568,10 @@ public:
         } else {
             puts("false, 0");
         }
-        puts(", vlSymsp->_vm_contextp__);\n");
+        puts(", " + symsContextExpr() + ");\n");
     }
     void visit(AstTimePrecision* nodep) override {
-        putns(nodep, "vlSymsp->_vm_contextp__->timeprecision()");
+        putns(nodep, symsContextExpr() + "->timeprecision()");
     }
 
     // Nodes involing AstText
@@ -1719,7 +1755,7 @@ public:
         putsQuoted(protect(nodep->fileline()->filename()));
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
-        puts(").clone(vlSymsp->__Vm_deleter)");
+        puts(").clone(" + symsDeleterExpr() + ")");
     }
     void visit(AstSel* nodep) override {
         // Note ASSIGN checks for this on a LHS
@@ -1853,7 +1889,16 @@ public:
     void visit(AstVarRef* nodep) override {
         const AstVar* const varp = nodep->varp();
         const AstNodeModule* const varModp = EmitCParentModule::get(varp);
-        if (EmitCUtil::isConstPoolMod(varModp)) {
+        if (nodep->selfPointer().isVarAccessor()) {
+            // A library ABI accessor is the complete variable expression.  It must take
+            // precedence over static-member emission, as $unit enum lookup tables are static
+            // variables but still need to be resolved by the consuming design.
+            putns(nodep, nodep->selfPointerProtect(m_useSelfForThis));
+            return;
+        } else if (EmitCUtil::isConstPoolMod(varModp) && usesLibraryAbi()) {
+            putns(nodep, EmitCUtil::moduleVarAccessorName(varModp, varp) + "(vlSymsp)");
+            return;
+        } else if (EmitCUtil::isConstPoolMod(varModp)) {
             // Reference to constant pool variable
             putns(nodep, EmitCUtil::topClassName() + "__ConstPool__");
         } else if (varp->isStatic()) {

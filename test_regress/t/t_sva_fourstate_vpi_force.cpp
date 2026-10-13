@@ -14,7 +14,9 @@
 #include <cstdio>
 
 static void startup() {}
-extern "C" void (*vlog_startup_routines[])() = {startup, nullptr};
+extern "C" {
+void (*vlog_startup_routines[])() = {startup, nullptr};
+}
 
 static vpiHandle findHandle(const char* namep) {
     static const char* const formats[] = {"TOP.t.%s", "t.%s", "TOP.%s", "%s"};

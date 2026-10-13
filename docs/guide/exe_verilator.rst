@@ -194,6 +194,18 @@ Summary:
 
    See also :vlopt:`-j`.
 
+.. option:: --build-model-cflags <flags>
+
+   Add specified C++ compiler arguments only when compiling generated model
+   files and their precompiled headers. These arguments are applied after
+   :vlopt:`-CFLAGS`, so they may select a lower optimization level for faster
+   model builds without changing the optimization of user C++ files, the
+   Verilated runtime, or separately cached generated library objects.
+
+   For example, ``--build-model-cflags -O1`` can substantially reduce compiler
+   optimization time for very large generated compilation units. It may reduce
+   simulation performance and is disabled by default.
+
 .. option:: --cc
 
    Specify C++ without SystemC output mode; see also the :vlopt:`--sc`
@@ -1331,6 +1343,48 @@ Summary:
    Zero disables this feature. Negative one, the default, sets the groups
    to the value from :vlopt:`--build-jobs`, or from :vlopt:`-j`, or zero in
    that priority.
+
+.. option:: --output-groups-library <numfiles>
+
+   With :vlopt:`--output-groups`, concatenate generated class implementation
+   files originating from ``-v`` library inputs into a separate set of the
+   given number of effective C++ files. This allows stable libraries, such as a
+   UVM package, to use a small number of large unity compilation units while
+   user testbench and RTL code retain finer-grained output groups for
+   incremental rebuilding.
+
+   Library groups use canonical ``V__verilator_library_*`` unity filenames,
+   are compiled without the project precompiled header, and are placed in a
+   separate ``<prefix>__LIBRARY.a`` archive. By default their objects use a
+   content-addressed cache under the user's cache directory. A
+   cached object is reused only when its unity source, complete compiler
+   dependency closure, compiler identity, code-generation command, target platform,
+   and relevant environment settings match. Compiler cache launchers such as
+   ``ccache`` do not affect the key. A mismatch automatically compiles the object
+   normally and populates a new cache entry. If the cache is not
+   accessible or cannot be populated, the build warns and keeps the locally
+   compiled object instead of failing.
+
+   Builds with compiler coverage, profile-guided optimization, split DWARF,
+   save-temporaries, compiler auxiliary-output options, native-CPU tuning, or
+   external compiler plugins, modules, and response files automatically bypass
+   this object-only cache. Those modes create or consume inputs and outputs not
+   represented by a normal object and dependency file. Debug objects remain
+   cacheable within one build directory, but are not shared across directories
+   because their debug information may contain physical paths.
+
+   Implementations whose generated code depends on project-owned types, calls,
+   or whole-design lowering decisions are conservatively left in the project
+   archive. Their declarations remain available to cached library code.
+
+   Set the make variable ``VM_LIBRARY_CACHE`` to a directory to select another
+   cache location, or to an empty value to disable caching. Set
+   ``VM_LIBRARY_CACHE_MAX_MIB`` to change the default 4096 MiB size limit.
+
+   The default is zero, which keeps library and non-library files in the same
+   output groups. A positive value requires :vlopt:`--output-groups` to be
+   positive. With :vlopt:`--output-groups-stable`, library and non-library
+   assignments are preserved independently.
 
 .. option:: --output-groups-stable
 

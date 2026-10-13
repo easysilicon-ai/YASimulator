@@ -346,6 +346,13 @@ private:
             m_curVxp->noInline(true);
             m_curVxp->mayFinish(true);
         }
+        // A consumer can add an override containing $finish to a virtual method declared by a
+        // reusable library.  Conservatively seed finish propagation at the library declaration
+        // so its callers and generated implementation do not depend on the consumer hierarchy.
+        if (v3Global.opt.outputGroupsLibrary() > 0 && nodep->isVirtual() && m_classp
+            && EmitCUtil::modInLibrary(m_classp)) {
+            m_curVxp->mayFinish(true);
+        }
         if (nodep->classMethod()) m_curVxp->noInline(true);  // Until V3Task supports it
         if (nodep->forkTask()) m_curVxp->noInline(true);
         if (nodep->recursive()) m_curVxp->noInline(true);
@@ -472,9 +479,7 @@ struct TaskDpiUtils final {
         // DPI types using Primitive C types
         if (basicp->keyword() == VBasicDTypeKwd::CHANDLE) return {"VL_CVT_VP_Q(", false};
         if (basicp->keyword() == VBasicDTypeKwd::STRING) return {"VL_CVT_N_CSTR(", false};
-        if (fourStatePair && basicp->isDpiPrimitive()) {
-            return {"VL_SET_C_SVLOGIC_A(", false};
-        }
+        if (fourStatePair && basicp->isDpiPrimitive()) { return {"VL_SET_C_SVLOGIC_A(", false}; }
         if (basicp->isDpiPrimitive()) return {"(", false};
 
         // DPI types using svBitVecVal/svLogicVecVal
@@ -1142,6 +1147,15 @@ class TaskVisitor final : public VNVisitor {
         prep->add("}\n");
         // If the find fails, it will throw an error
         prep->add("const VerilatedScope* const __Vscopep = Verilated::dpiScope();\n");
+        // A DPI export enters SystemVerilog from C and therefore has no explicit process
+        // argument.  Reuse the current process when called from simulation, otherwise create a
+        // temporary root process.  The internal callback always takes this process so calls into
+        // reusable library code have a stable ABI.
+        prep->add("const bool __VownProcess = (VlProcess::currentp() == nullptr);\n");
+        prep->add("VlProcessRef vlProcess = __VownProcess\n");
+        prep->add("    ? std::make_shared<VlProcess>()\n");
+        prep->add("    : VlProcess::currentp()->shared_from_this();\n");
+        prep->add("VlProcess::currentp(vlProcess.get());\n");
         // If 'dpiScope()' fails and '__Vscopep' is null; the exportFind function throws an error
         // If __Vcb is null the exportFind function throws and error
         const std::string cbtype
@@ -1164,8 +1178,8 @@ class TaskVisitor final : public VNVisitor {
             return vscp;
         };
         // Call callback
-        callp->add("(*__Vcb)(");
-        // First argument is the Syms
+        callp->add("(*__Vcb)(vlProcess, ");
+        // Second argument is the Syms
         callp->add("(" + EmitCUtil::symClassName() + "*)(__Vscopep->symsp())");
         std::map<const AstVar*, AstVarScope*> internalArgs;
         AstVar* const rtnComplementp = rtnvarp ? rtnvarp->fourstateComplementp() : nullptr;
@@ -1244,6 +1258,17 @@ class TaskVisitor final : public VNVisitor {
                 }
             }
         }
+        // Do not leave currentp pointing at the temporary process after its shared_ptr dies.
+        // Output conversion does not need process context, but keep it active through the SV
+        // callback so any object constructed there inherits the correct random state.
+        string processCleanup = "if (__VownProcess) {\n";
+        // state() is implemented in verilated_timing.cpp.  A no-timing model has no suspended
+        // work that can outlive this DPI call and intentionally does not link that runtime file.
+        if (v3Global.usesTiming()) {
+            processCleanup += "    vlProcess->state(VlProcess::FINISHED);\n";
+        }
+        processCleanup += "    VlProcess::currentp(nullptr);\n}";
+        funcp->addStmtsp(new AstCStmt{flp, processCleanup});
         // Convert return value
         if (rtnvarp) {
             funcp->addStmtsp(createDpiTemp(rtnvarp, ""));
@@ -1592,7 +1617,12 @@ class TaskVisitor final : public VNVisitor {
         cfuncp->dpiPure(nodep->dpiPure());
         if (nodep->name() == "new") cfuncp->isConstructor(true);
         if (nodep->isCovergroupSample()) cfuncp->isCovergroupSample(true);
-        if (cfuncp->dpiExportImpl()) cfuncp->cname(nodep->cname());
+        if (cfuncp->dpiExportImpl()) {
+            cfuncp->cname(nodep->cname());
+            // The corresponding C dispatcher always supplies a process.  Keeping the internal
+            // callback ABI process-aware also prevents consumer call graphs from changing it.
+            cfuncp->setNeedProcess();
+        }
 
         if (cfuncp->dpiImportWrapper()) cfuncp->cname(nodep->cname());
 
@@ -1991,8 +2021,7 @@ class TaskVisitor final : public VNVisitor {
             // or interface-local member access, which is not truly external).
             // Will likely not schedule correctly.
             // TODO: Why not if recursive? It will not work ...
-            if (noInline && !nodep->classMethod() && !nodep->forkTask()
-                && !nodep->recursive()) {
+            if (noInline && !nodep->classMethod() && !nodep->forkTask() && !nodep->recursive()) {
                 if (AstNode* const impurep = m_statep->checkImpure(nodep)) {
                     if (!isIfaceLocalImpure(nodep, impurep)) {
                         nodep->v3warn(IMPURE, "Unsupported: External variable referenced by "
@@ -2523,7 +2552,9 @@ string V3Task::assignInternalToDpi(AstVar* portp, bool isPtr, const string& frSu
                                     && portp->fourStateUnknownp() && portp->fourStateZp();
         stmt += (isBit ? "VL_SET_SVBV_"s : "VL_SET_SVLV_"s)
                 + portp->dtypep()->skipRefp()->charIQWN()
-                + (fourStatePair ? "_AB(" : fourStateLogic ? "_XZ(" : "(")
+                + (fourStatePair    ? "_AB("
+                   : fourStateLogic ? "_XZ("
+                                    : "(")
                 + cvtToStr(portp->width()) + ", ";
         stmt += toName;
         if (needsFor) {
@@ -2537,8 +2568,7 @@ string V3Task::assignInternalToDpi(AstVar* portp, bool isPtr, const string& frSu
         };
         stmt += ", " + internalValue(frName);
         if (fourStatePair) {
-            const string xzName
-                = frPrefix + portp->fourstateComplementp()->name() + frSuffix;
+            const string xzName = frPrefix + portp->fourstateComplementp()->name() + frSuffix;
             stmt += ", " + internalValue(xzName);
         } else if (fourStateLogic) {
             const string unknownName = frPrefix + portp->fourStateUnknownp()->name() + frSuffix;
@@ -2646,9 +2676,9 @@ std::string V3Task::assignDpiToInternal(const std::string& lhsPrefix, AstVar* va
             if (varp->basicp()->isDpiPrimitive()) {
                 statements += lhs + " = VL_SET_C_SVLOGIC_X(" + varp->name() + elem + ");\n";
             } else {
-                statements += "VL_SET_"s + sizeChar + "_SVLV_X("
-                              + std::to_string(varp->width()) + ", " + lhs + ", " + varp->name()
-                              + " + " + std::to_string(i * widthWords) + ");\n";
+                statements += "VL_SET_"s + sizeChar + "_SVLV_X(" + std::to_string(varp->width())
+                              + ", " + lhs + ", " + varp->name() + " + "
+                              + std::to_string(i * widthWords) + ");\n";
             }
         }
     }

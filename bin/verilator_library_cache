@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+# mypy: disallow-untyped-defs
+# pylint: disable=C0114
+# DESCRIPTION: Verilator: Cache stable generated library objects by complete inputs
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of either the GNU Lesser General Public License Version 3
+# or the Perl Artistic License Version 2.0.
+# SPDX-FileCopyrightText: 2026 Wilson Snyder
+# SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shlex
+import shutil
+import stat
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def update_hash(hasher: Any, value: bytes) -> None:
+    """Add a length-delimited byte string to a cache-key hash."""
+    hasher.update(len(value).to_bytes(8, byteorder="big"))
+    hasher.update(value)
+
+
+def file_digest(filename: str) -> Tuple[str, int]:
+    """Return a file's SHA-256 digest and size."""
+    hasher = hashlib.sha256()
+    size = 0
+    with open(filename, "rb") as input_file:
+        chunk = input_file.read(1024 * 1024)
+        while chunk:
+            hasher.update(chunk)
+            size += len(chunk)
+            chunk = input_file.read(1024 * 1024)
+    return hasher.hexdigest(), size
+
+
+def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
+    """Return stable logical and physical dependency path pairs."""
+    with open(depfile, encoding="utf8") as input_file:
+        contents = input_file.read().replace("\\\r\n", "").replace("\\\n", "")
+    colon = contents.find(":")
+    if colon < 0:
+        raise RuntimeError("Malformed dependency file: " + depfile)
+
+    depdir = os.path.dirname(os.path.abspath(depfile))
+    dependencies = []
+    seen = set()
+    for name in shlex.split(contents[colon + 1:], posix=True):
+        normalized = os.path.normpath(name)
+        logical_name = normalized.replace(os.sep, "/")
+        if logical_name in seen:
+            continue
+        seen.add(logical_name)
+        filename = normalized if os.path.isabs(normalized) else os.path.join(depdir, normalized)
+        dependencies.append((logical_name, filename))
+    return sorted(dependencies)
+
+
+def compiler_identity(compiler: str) -> bytes:
+    """Describe the compiler executable and version for cache isolation."""
+    resolved = shutil.which(compiler) or compiler
+    realpath = os.path.realpath(resolved)
+    try:
+        version = subprocess.run([resolved, "--version"],
+                                 check=True,
+                                 capture_output=True,
+                                 timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        version = b""
+    try:
+        compiler_stat = os.stat(realpath)
+        metadata = f"{realpath}:{compiler_stat.st_size}:{compiler_stat.st_mtime_ns}"
+    except OSError:
+        metadata = realpath
+    return metadata.encode("utf8") + b"\0" + version
+
+
+def cache_environment() -> Dict[str, str]:
+    """Return environment settings that can affect preprocessing or code generation."""
+    names = [
+        "COMPILER_PATH",
+        "CPATH",
+        "CPLUS_INCLUDE_PATH",
+        "DEPENDENCIES_OUTPUT",
+        "GCC_EXEC_PREFIX",
+        "LIBRARY_PATH",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "PATH",
+        "SDKROOT",
+        "SOURCE_DATE_EPOCH",
+        "TMPDIR",
+    ]
+    result = {name: os.environ.get(name, "") for name in names}
+    # LC_ALL overrides every locale category, while LC_CTYPE overrides LANG for the character
+    # category used by the compiler.  Hash the effective setting so an ignored lower-precedence
+    # variable cannot cause a false cache miss.
+    if os.environ.get("LC_ALL"):
+        result["LC_ALL"] = os.environ["LC_ALL"]
+    else:
+        result["LC_CTYPE"] = os.environ.get("LC_CTYPE", os.environ.get("LANG", ""))
+    return result
+
+
+def preprocess(args: argparse.Namespace) -> Tuple[str, int]:
+    """Generate dependencies and hash the exact preprocessed translation unit."""
+    command = []
+    skip_next = False
+    for argument in args.command:
+        if skip_next:
+            skip_next = False
+        elif argument in ("-MF", "-MQ", "-MT", "-o"):
+            skip_next = True
+        elif argument not in ("-E", "-M", "-MD", "-MMD", "-MM", "-c"):
+            command.append(argument)
+    command.extend(["-E", "-P", "-MD", "-MF", args.depfile, "-MT", args.object, args.source])
+    hasher = hashlib.sha256()
+    size = 0
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        chunk = process.stdout.read(1024 * 1024)
+        while chunk:
+            hasher.update(chunk)
+            size += len(chunk)
+            chunk = process.stdout.read(1024 * 1024)
+        if process.wait() != 0:
+            raise subprocess.CalledProcessError(process.returncode, command)
+    return hasher.hexdigest(), size
+
+
+def codegen_command(command: List[str], compiler: str) -> List[str]:
+    """Return code-generation options with launchers and preprocessor-only options removed."""
+    # Object-cache launchers such as ccache and sccache do not affect generated code.  Make the
+    # library cache portable between projects that enable such a launcher and projects that do
+    # not.  The actual compiler still participates through both this command and compiler_identity.
+    compiler_realpath = os.path.realpath(shutil.which(compiler) or compiler)
+    for index, argument in enumerate(command):
+        resolved = shutil.which(argument) or argument
+        if os.path.realpath(resolved) == compiler_realpath:
+            command = command[index:]
+            break
+
+    result = []
+    skip_next = False
+    separate_preprocessor_options = {
+        "-D",
+        "-U",
+        "-I",
+        "-idirafter",
+        "-imacros",
+        "-include",
+        "-iprefix",
+        "-iquote",
+        "-isystem",
+        "-isysroot",
+        "-iwithprefix",
+        "-iwithprefixbefore",
+        "-MF",
+        "-MQ",
+        "-MT",
+    }
+    joined_preprocessor_prefixes = (
+        "-D",
+        "-U",
+        "-I",
+        "-idirafter",
+        "-imacros",
+        "-include",
+        "-iprefix",
+        "-iquote",
+        "-isystem",
+        "-isysroot",
+        "-iwithprefix",
+        "-iwithprefixbefore",
+        "-MF",
+        "-MQ",
+        "-MT",
+        "--sysroot=",
+    )
+    for argument in command:
+        if skip_next:
+            skip_next = False
+        elif argument in separate_preprocessor_options:
+            skip_next = True
+        elif (argument.startswith(joined_preprocessor_prefixes)
+              or argument in ("-M", "-MD", "-MM", "-MMD", "-MP")):
+            continue
+        else:
+            result.append(argument)
+    return result
+
+
+def uncacheable_command_reason(command: List[str]) -> str:
+    """Return why an object-only cache cannot safely represent this compilation."""
+    auxiliary_output_options = (
+        "--coverage",
+        "--save-temps",
+        "-aux-info",
+        "-fauto-profile",
+        "-fcallgraph-info",
+        "-fcoverage-mapping",
+        "-fprofile-arcs",
+        "-fprofile-generate",
+        "-fprofile-instr-generate",
+        "-fprofile-instr-use",
+        "-fprofile-sample-use",
+        "-fprofile-use",
+        "-fstack-usage",
+        "-ftime-trace",
+        "-gsplit-dwarf",
+        "-MJ",
+        "-save-temps",
+        "-serialize-diagnostics",
+        "-ftest-coverage",
+    )
+    external_input_options = (
+        "-B",
+        "-fmodule-file",
+        "-fmodules-cache-path",
+        "-fpass-plugin",
+        "-fplugin",
+        "-include-pch",
+        "-specs",
+    )
+    reason = ""
+    for argument in command:
+        if argument in auxiliary_output_options:
+            reason = argument
+        elif any(argument.startswith(option + "=") for option in auxiliary_output_options):
+            reason = argument
+        elif argument.startswith("-fdump-"):
+            reason = argument
+        elif argument in external_input_options:
+            reason = argument
+        elif any(argument.startswith(option + "=") for option in external_input_options):
+            reason = argument
+        elif argument.startswith("-B") and argument != "-B":
+            reason = argument
+        elif argument.startswith("@"):
+            reason = argument
+        elif argument in ("-march=native", "-mcpu=native", "-mtune=native"):
+            reason = argument
+        if reason:
+            break
+    return reason
+
+
+def command_has_debug_info(command: List[str]) -> bool:
+    """Return whether compiler output may contain build-directory debug paths."""
+    return any(argument.startswith("-g") and argument != "-g0" for argument in command)
+
+
+def input_manifest(args: argparse.Namespace) -> Tuple[str, Dict[str, Any]]:
+    """Hash all object inputs and return the cache key and descriptive manifest."""
+    identity = compiler_identity(args.compiler)
+    preprocessed_sha256, preprocessed_size = preprocess(args)
+    dependencies: List[Dict[str, Any]] = []
+    for logical_name, filename in dependency_paths(args.depfile):
+        digest, size = file_digest(filename)
+        if os.path.abspath(filename) == os.path.abspath(args.source):
+            logical_name = "<library-source>"
+        dependencies.append({"path": logical_name, "sha256": digest, "size": size})
+    # dependency_paths sorts before the project-specific generated source name is normalized.
+    # Sort again afterwards so different model prefixes cannot change only the manifest order.
+    dependencies.sort(key=lambda dependency: dependency["path"])
+
+    manifest = {
+        "schema": "verilator-library-cache-v2",
+        "platform": platform.system(),
+        "machine": platform.machine(),
+        "compiler_sha256": hashlib.sha256(identity).hexdigest(),
+        "codegen_command": codegen_command(args.command, args.compiler),
+        "environment": cache_environment(),
+        "preprocessed_sha256": preprocessed_sha256,
+        "preprocessed_size": preprocessed_size,
+        "dependencies": dependencies,
+    }
+    # Debug information normally records the compiler working directory and physical include
+    # paths.  Keep such entries reusable within one build tree, but never transplant another
+    # project's debug paths into the current model.
+    if command_has_debug_info(args.command):
+        manifest["working_directory"] = os.getcwd()
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf8")
+    hasher = hashlib.sha256()
+    update_hash(hasher, encoded)
+    return hasher.hexdigest(), manifest
+
+
+def regular_nonempty_file(filename: str) -> bool:
+    """Return whether a path names a nonempty regular file."""
+    try:
+        file_stat = os.lstat(filename)
+        return stat.S_ISREG(file_stat.st_mode) and file_stat.st_size > 0
+    except OSError:
+        return False
+
+
+def read_manifest(filename: str) -> Dict[str, Any]:
+    """Read a JSON manifest, returning an empty dictionary on invalid input."""
+    try:
+        with open(filename, encoding="utf8") as input_file:
+            value = json.load(input_file)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def validated_cached_manifest(object_file: str, manifest_file: str, key: str,
+                              expected: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Validate a cached object and every recorded input, returning its manifest."""
+    if not regular_nonempty_file(object_file) or not regular_nonempty_file(manifest_file):
+        return None
+    manifest = read_manifest(manifest_file)
+    if manifest.get("key") != key or manifest.get("inputs") != expected:
+        return None
+    try:
+        object_digest, object_size = file_digest(object_file)
+    except OSError:
+        return None
+    if (manifest.get("object_sha256") != object_digest
+            or manifest.get("object_size") != object_size):
+        return None
+    return manifest
+
+
+def replace_from_cache(source: str, destination: str, expected_digest: str,
+                       expected_size: int) -> None:
+    """Atomically replace a local object after revalidating the copied contents."""
+    directory = os.path.dirname(os.path.abspath(destination))
+    file_descriptor, temporary = tempfile.mkstemp(prefix=".library-object-", dir=directory)
+    os.close(file_descriptor)
+    try:
+        shutil.copyfile(source, temporary)
+        copied_digest, copied_size = file_digest(temporary)
+        if copied_digest != expected_digest or copied_size != expected_size:
+            raise RuntimeError("cached object changed while being copied")
+        os.replace(temporary, destination)
+        temporary = ""
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
+def write_json_atomic(filename: str, contents: Dict[str, Any]) -> None:
+    """Atomically write a deterministic JSON file."""
+    directory = os.path.dirname(os.path.abspath(filename))
+    os.makedirs(directory, exist_ok=True)
+    file_descriptor, temporary = tempfile.mkstemp(prefix=".library-manifest-",
+                                                  dir=directory,
+                                                  text=True)
+    try:
+        with os.fdopen(file_descriptor, "w", encoding="utf8") as output:
+            json.dump(contents, output, indent=2, sort_keys=True)
+            output.write("\n")
+        os.replace(temporary, filename)
+        temporary = ""
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
+def compile_object(args: argparse.Namespace) -> None:
+    """Compile the object locally with the original build command."""
+    subprocess.run(args.command + ["-c", args.source, "-o", args.object], check=True)
+    if not regular_nonempty_file(args.object):
+        raise RuntimeError("Compiler did not create object: " + args.object)
+
+
+def compile_uncacheable(args: argparse.Namespace) -> bool:
+    """Compile locally when an object-only cache cannot represent all outputs."""
+    reason = uncacheable_command_reason(args.command)
+    if not reason:
+        return False
+    # Preprocessing creates the dependency file expected by the generated make rules.  The real
+    # compile then creates every compiler-specific side file alongside the local object.
+    preprocess(args)
+    print("Verilator library cache bypass: " + reason + " requires project-local compiler outputs",
+          flush=True)
+    compile_object(args)
+    try:
+        os.unlink(args.manifest)
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def install_cache_entry(source: str, cached_object: str, cached_manifest: str,
+                        manifest: Dict[str, Any]) -> None:
+    """Atomically install an object and its validating manifest."""
+    directory = os.path.dirname(cached_object)
+    os.makedirs(directory, exist_ok=True)
+    file_descriptor, temporary = tempfile.mkstemp(prefix=".library-object-", dir=directory)
+    os.close(file_descriptor)
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, cached_object)
+        temporary = ""
+        write_json_atomic(cached_manifest, manifest)
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
+def default_cache_dir() -> str:
+    """Return the platform-appropriate per-user library cache directory."""
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "verilator", "library")
+
+
+def prune_cache(cache_dir: str, maximum_mib: int, keep: str) -> None:
+    """Remove oldest cache entries until the configured size limit is met."""
+    if maximum_mib <= 0:
+        return
+    entries = []
+    total = 0
+    for root, _dirs, files in os.walk(cache_dir):
+        for basename in files:
+            if not basename.endswith(".o"):
+                continue
+            filename = os.path.join(root, basename)
+            try:
+                file_stat = os.lstat(filename)
+            except OSError:
+                continue
+            if not stat.S_ISREG(file_stat.st_mode):
+                continue
+            total += file_stat.st_size
+            entries.append((file_stat.st_mtime_ns, file_stat.st_size, filename))
+    maximum = maximum_mib * 1024 * 1024
+    for _mtime, size, filename in sorted(entries):
+        if total <= maximum:
+            break
+        if filename == keep:
+            continue
+        try:
+            os.unlink(filename)
+            total -= size
+        except OSError:
+            continue
+        try:
+            os.unlink(filename[:-2] + ".json")
+        except OSError:
+            pass
+
+
+def main() -> None:
+    """Validate, reuse, or rebuild one stable generated library object."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache-dir", required=True)
+    parser.add_argument("--compiler", required=True)
+    parser.add_argument("--depfile", required=True)
+    parser.add_argument("--manifest", required=True)
+    parser.add_argument("--max-mib", type=int, default=4096)
+    parser.add_argument("--object", required=True)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.command and args.command[0] == "--":
+        args.command = args.command[1:]
+    if not args.command:
+        raise RuntimeError("Missing compiler command")
+
+    if compile_uncacheable(args):
+        return
+
+    key, inputs = input_manifest(args)
+    cache_dir = default_cache_dir() if args.cache_dir == "auto" else args.cache_dir
+    cache_dir = os.path.abspath(os.path.expanduser(cache_dir))
+    entry_dir = os.path.join(cache_dir, key[:2])
+    cached_object = os.path.join(entry_dir, key[2:] + ".o")
+    cached_manifest = os.path.join(entry_dir, key[2:] + ".json")
+
+    manifest = validated_cached_manifest(cached_object, cached_manifest, key, inputs)
+    if manifest is not None:
+        try:
+            replace_from_cache(cached_object, args.object, manifest["object_sha256"],
+                               manifest["object_size"])
+            write_json_atomic(args.manifest, manifest)
+            try:
+                os.utime(cached_object, None)
+            except OSError:
+                pass
+            print("Verilator library cache hit: " + args.source, flush=True)
+            return
+        except (OSError, RuntimeError) as error:
+            # Another build may prune an entry after validation but before it is copied.  Treat
+            # every cache-side race as a miss; the original compiler command remains authoritative.
+            print("%Warning: Verilator library cache entry unavailable, rebuilding locally: " +
+                  str(error),
+                  flush=True)
+
+    print("Verilator library cache miss: " + args.source, flush=True)
+    compile_object(args)
+    object_digest, object_size = file_digest(args.object)
+    manifest = {
+        "key": key,
+        "inputs": inputs,
+        "object_sha256": object_digest,
+        "object_size": object_size,
+    }
+    write_json_atomic(args.manifest, manifest)
+    try:
+        install_cache_entry(args.object, cached_object, cached_manifest, manifest)
+        prune_cache(cache_dir, args.max_mib, cached_object)
+    except OSError as error:
+        print("%Warning: Verilator library cache unavailable, using local object: " + str(error),
+              flush=True)
+
+
+if __name__ == "__main__":
+    main()

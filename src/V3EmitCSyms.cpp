@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -147,9 +148,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     }
     static std::string scopeRef(const AstScope* scopep) {
         const std::string name = scopeMemberName(scopep);
-        return indirectClassPackage(scopep->modp())
-                   ? "(*__VclassStorep->" + name + "p)"
-                   : name;
+        return indirectClassPackage(scopep->modp()) ? "(*__VclassStorep->" + name + "p)" : name;
     }
     static std::string scopeAddress(const AstScope* scopep) {
         const std::string name = scopeMemberName(scopep);
@@ -533,8 +532,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
 
         const std::string varName = scopeRef(scopep) + "." + protect(varp->name());
         const AstVar* const xzp = varp->fourstateComplementp();
-        const std::string xzVarName
-            = xzp ? scopeRef(scopep) + "." + xzp->nameProtect() : "";
+        const std::string xzVarName = xzp ? scopeRef(scopep) + "." + xzp->nameProtect() : "";
 
         assert(!varp->isParam());  // Forceable params do not make sense
         stmt += ", &(";
@@ -1153,6 +1151,20 @@ void EmitCSyms::emitSymHdr() {
     }
     puts("};\n");
 
+    if (v3Global.opt.outputGroupsLibrary() > 0) {
+        puts("\nconst char* " + EmitCUtil::symsNameAccessorName() + "(" + symClassName()
+             + "* vlSymsp);\n");
+        puts("VerilatedContext* " + EmitCUtil::symsContextAccessorName() + "(" + symClassName()
+             + "* vlSymsp);\n");
+        puts("VlDeleter& " + EmitCUtil::symsDeleterAccessorName() + "(" + symClassName()
+             + "* vlSymsp);\n");
+        if (v3Global.hasEvents()) {
+            puts("void " + EmitCUtil::symsFireEventAccessorName() + "(" + symClassName()
+                 + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
+                 + " event);\n");
+        }
+    }
+
     ofp()->putsEndGuard();
     closeOutputFile();
 }
@@ -1175,8 +1187,8 @@ void EmitCSyms::emitClassStoreHdr() {
         const AstScope* const scopep = itpair.first;
         const AstNodeModule* const modp = itpair.second;
         if (!indirectClassPackage(modp)) continue;
-        putns(scopep, "    " + EmitCUtil::prefixNameProtect(modp) + "* "
-                          + scopeMemberName(scopep) + "p = nullptr;\n");
+        putns(scopep, "    " + EmitCUtil::prefixNameProtect(modp) + "* " + scopeMemberName(scopep)
+                          + "p = nullptr;\n");
     }
     puts("};\n");
     ofp()->putsEndGuard();
@@ -1378,8 +1390,8 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
         // first is used by AstCoverDecl's call to __vlCoverInsert
         const bool first = !modp->user1();
         modp->user1(true);
-        add(scopeRef(scopep) + "." + protect("__Vconfigure") + "("
-            + (first ? "true" : "false") + ");");
+        add(scopeRef(scopep) + "." + protect("__Vconfigure") + "(" + (first ? "true" : "false")
+            + ");");
     }
 
     // Every scope has the same construction shape, so all fold into one table with no
@@ -1424,8 +1436,7 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
                             "Missing assertion state scope for class package");
                 stateScopep = it->first;
             }
-            const std::string state
-                = scopeRef(stateScopep) + "." + data.stateVarp->nameProtect();
+            const std::string state = scopeRef(stateScopep) + "." + data.stateVarp->nameProtect();
             const std::string scopep = protect("__Vscopep_" + scopeSymString(data.scope));
             add("_vm_contextp__->assertionVpiRegister(&(" + state + "), " + scopep + ", "
                 + std::to_string(data.assertType) + ", " + std::to_string(data.directive) + ", "
@@ -1552,10 +1563,9 @@ std::vector<std::string> EmitCSyms::getSymCtorStmts() {
                     m_varTables.emplace_back(tableName, std::move(rows));
                 }
 
-                std::string call
-                    = protect("__Vscopep_" + scopeName) + "->varsInsertFromTable(" + tableName
-                      + ", " + std::to_string(rowCount) + ", " + scopeAddress(instScopep)
-                      + ");";
+                std::string call = protect("__Vscopep_" + scopeName) + "->varsInsertFromTable("
+                                   + tableName + ", " + std::to_string(rowCount) + ", "
+                                   + scopeAddress(instScopep) + ");";
                 add(call);
             }
             for (const std::string& r : residual) add(r);
@@ -1649,6 +1659,16 @@ void EmitCSyms::emitSplit(std::vector<std::string>& stmts, const std::string& na
 void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
     UINFO(6, __FUNCTION__ << ": ");
 
+    std::set<const AstVar*> libraryAbiVarps;
+    if (v3Global.opt.outputGroupsLibrary() > 0) {
+        std::set<const AstNodeModule*> libraryModules;
+        for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (EmitCUtil::modInLibrary(modp)) libraryModules.emplace(modp);
+        }
+        libraryAbiVarps = EmitCUtil::libraryAbiVarps(libraryModules);
+    }
+
     // Get the body of the constructor and destructor
     std::vector<std::string> ctorStmts = getSymCtorStmts();
     std::vector<std::string> dtorStmts = getSymDtorStmts();
@@ -1723,16 +1743,77 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
     if (v3Global.opt.outputGroupsStable()) puts("    delete __VclassStorep;\n");
     puts("}\n");
 
-    if (v3Global.opt.outputGroupsStable()) {
+    if (v3Global.opt.outputGroupsLibrary() > 0) {
+        puts("\nconst char* " + EmitCUtil::symsNameAccessorName() + "(" + symClassName()
+             + "* vlSymsp) {\n");
+        puts("    return vlSymsp->name();\n}\n");
+        puts("\nVerilatedContext* " + EmitCUtil::symsContextAccessorName() + "(" + symClassName()
+             + "* vlSymsp) {\n");
+        puts("    return vlSymsp->_vm_contextp__;\n}\n");
+        puts("\nVlDeleter& " + EmitCUtil::symsDeleterAccessorName() + "(" + symClassName()
+             + "* vlSymsp) {\n");
+        puts("    return vlSymsp->__Vm_deleter;\n}\n");
+        if (v3Global.hasEvents()) {
+            puts("\nvoid " + EmitCUtil::symsFireEventAccessorName() + "(" + symClassName()
+                 + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
+                 + " event) {\n");
+            puts("    vlSymsp->fireEvent(event);\n}\n");
+        }
+    }
+
+    if (v3Global.opt.outputGroupsStable() || v3Global.opt.outputGroupsLibrary() > 0) {
         for (const ScopeModPair& itpair : m_scopes) {
             const AstScope* const scopep = itpair.first;
             const AstNodeModule* const modp = itpair.second;
-            if (!indirectClassPackage(modp)) continue;
-            const std::string packageName = EmitCUtil::prefixNameProtect(modp);
-            puts("\n" + packageName + "* " + EmitCUtil::classPackageAccessorName(modp) + "("
+            const bool stableClassPackage = indirectClassPackage(modp);
+            const bool stableLibraryTarget
+                = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modIsSingleton(modp);
+            if (!stableClassPackage && !stableLibraryTarget) continue;
+            const std::string moduleName = EmitCUtil::prefixNameProtect(modp);
+            puts("\n" + moduleName + "* " + EmitCUtil::classPackageAccessorName(modp) + "("
                  + symClassName() + "* vlSymsp) {\n");
-            puts("    return vlSymsp->__VclassStorep->" + scopeMemberName(scopep) + "p;\n");
+            if (indirectClassPackage(modp)) {
+                puts("    return vlSymsp->" + scopeAddress(scopep) + ";\n");
+            } else {
+                puts("    return &(vlSymsp->" + scopeMemberName(scopep) + ");\n");
+            }
             puts("}\n");
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                    const AstVar* const varp = VN_CAST(nodep, Var);
+                    if (!varp
+                        || !(varp->isIO() || varp->isSignal() || varp->isClassMember()
+                             || varp->isTemp() || varp->isGenVar())
+                        || !libraryAbiVarps.count(varp)) {
+                        continue;
+                    }
+                    puts("\ndecltype(" + moduleName + "::" + varp->nameProtect() + ")& "
+                         + EmitCUtil::moduleVarAccessorName(modp, varp) + "(" + symClassName()
+                         + "* vlSymsp) {\n");
+                    if (varp->isStatic()) {
+                        puts("    return " + moduleName + "::" + varp->nameProtect() + ";\n");
+                    } else {
+                        puts("    return " + EmitCUtil::classPackageAccessorName(modp)
+                             + "(vlSymsp)->" + varp->nameProtect() + ";\n");
+                    }
+                    puts("}\n");
+                }
+            }
+        }
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            const AstNodeModule* const modp = v3Global.rootp()->constPoolp()->modp();
+            for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                const AstVar* const varp = VN_CAST(nodep, Var);
+                if (!varp || !varp->constPoolEntry() || !libraryAbiVarps.count(varp)) continue;
+                const std::string constName
+                    = topClassName() + "__ConstPool__" + varp->nameProtect();
+                puts("\nextern const " + varp->dtypep()->cType(constName, false, false) + ";\n");
+                puts("\nconst " + varp->vlArgType(false, false, false, "__VlibraryAbi", true) + " "
+                     + EmitCUtil::moduleVarAccessorName(modp, varp) + "(" + symClassName()
+                     + "* vlSymsp) {\n");
+                puts("    (void)vlSymsp;\n");
+                puts("    return " + constName + ";\n}\n");
+            }
         }
     }
 

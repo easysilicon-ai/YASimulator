@@ -67,6 +67,7 @@ CFG_LDLIBS_DYNAMIC = @CFG_LDLIBS_DYNAMIC@
 VERILATOR_COVERAGE = $(PERL) $(VERILATOR_ROOT)/bin/verilator_coverage
 VERILATOR_INCLUDER = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_includer
 VERILATOR_CCACHE_REPORT = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_ccache_report
+VERILATOR_LIBRARY_CACHE = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_library_cache
 VERILATOR_PCH_CACHE = $(PYTHON3) $(VERILATOR_ROOT)/bin/verilator_pch_cache
 
 ######################################################################
@@ -92,6 +93,12 @@ ifeq ($(VM_PCH_CACHE),auto)
     endif
   endif
 endif
+
+# Stable generated library groups are compiled without the project PCH and
+# cached by compiler identity, command line, and complete dependency contents.
+# An empty value disables this cache; "auto" selects the user's cache directory.
+VM_LIBRARY_CACHE ?= auto
+VM_LIBRARY_CACHE_MAX_MIB ?= 4096
 
 ######################################################################
 # Make checks
@@ -123,6 +130,13 @@ VK_CPPFLAGS_ALWAYS += \
   -DVM_TRACE_SAIF=$(VM_TRACE_SAIF) \
   -DVM_VPI=$(VM_VPI) \
   $(CFG_CXXFLAGS_NO_UNUSED) \
+
+# Conservatively stable VlProcess signatures in reusable-library inheritance families can make
+# unrelated SystemVerilog overloads hide a C++ base overload.  This is intentional generated code,
+# not a user-side virtual dispatch error.
+ifeq ($(VM_OUTPUT_GROUPS_LIBRARY),1)
+  VK_CPPFLAGS_ALWAYS += -Wno-overloaded-virtual
+endif
 
 ifeq ($(CFG_WITH_CCWARN),yes)  # Local... Else don't burden users
   VK_CPPFLAGS_WALL += -Wall $(CFG_CXXFLAGS_WEXTRA) -Werror
@@ -219,6 +233,8 @@ endif
 
 VM_FAST += $(VM_CLASSES_FAST) $(VM_SUPPORT_FAST)
 VM_SLOW += $(VM_CLASSES_SLOW) $(VM_SUPPORT_SLOW)
+VM_LIBRARY_FAST += $(VM_CLASSES_LIBRARY_FAST)
+VM_LIBRARY_SLOW += $(VM_CLASSES_LIBRARY_SLOW)
 
 # Precompiled header filename
 VK_PCH_H = $(VM_PREFIX)__pch.h
@@ -231,6 +247,10 @@ VK_PCH_I_SLOW = $(CFG_CXXFLAGS_PCH_I) $(VM_PREFIX)__pch.h.slow$(CFG_GCH_IF_CLANG
 
 VK_OBJS_FAST = $(addsuffix .o, $(VM_FAST))
 VK_OBJS_SLOW = $(addsuffix .o, $(VM_SLOW))
+VK_LIBRARY_OBJS_FAST = $(addsuffix .o, $(VM_LIBRARY_FAST))
+VK_LIBRARY_OBJS_SLOW = $(addsuffix .o, $(VM_LIBRARY_SLOW))
+VK_LIBRARY_OBJS = $(VK_LIBRARY_OBJS_FAST) $(VK_LIBRARY_OBJS_SLOW)
+VM_LIBRARY_ARCHIVE = $(if $(strip $(VK_LIBRARY_OBJS)),$(VM_PREFIX)__LIBRARY.a)
 
 VK_USER_OBJS = $(addsuffix .o, $(VM_USER_CLASSES))
 
@@ -259,6 +279,8 @@ ifneq ($(VM_PARALLEL_BUILDS),1)
   VK_OBJS += $(VM_PREFIX)__ALL.o
   $(VM_PREFIX)__ALL.cpp: $(addsuffix .cpp, $(VM_FAST) $(VM_SLOW))
 	$(VERILATOR_INCLUDER) -DVL_INCLUDE_OPT=include $^ > $@
+  $(VM_PREFIX)__ALL.o: $(VM_PREFIX)__ALL.cpp $(VM_MODEL_CFLAGS_STAMP)
+	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) -c -o $@ $<
   all_cpp: $(VM_PREFIX)__ALL.cpp
 else
   # Parallel build: Each .cpp file by itself. This can be somewhat slower for
@@ -300,7 +322,9 @@ endif
 %.verilator_deplist.tmp:
 	@echo "" > $@
 
-$(VM_PREFIX)__ALL.a: $(VK_OBJS) $(VM_HIER_LIBS)
+$(VM_PREFIX)__LIBRARY.a: $(VK_LIBRARY_OBJS)
+
+$(VM_PREFIX)__ALL.a: $(VK_OBJS) $(VM_HIER_LIBS) $(VM_LIBRARY_ARCHIVE)
 
 ######################################################################
 ### Compile rules
@@ -316,10 +340,18 @@ ifneq ($(VM_DEFAULT_RULES),0)
 	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<
 
   $(VK_OBJS_FAST): %.o: %.cpp $(VK_PCH_H).fast.gch
-	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(VK_PCH_I_FAST) -c $<
+	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(VK_PCH_I_FAST) -c $<
 
   $(VK_OBJS_SLOW): %.o: %.cpp $(VK_PCH_H).slow.gch
-	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(VK_PCH_I_SLOW) -c $<
+	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(VK_PCH_I_SLOW) -c $<
+
+  $(VK_OBJS_FAST) $(VK_OBJS_SLOW): $(VM_MODEL_CFLAGS_STAMP)
+
+  $(VK_LIBRARY_OBJS_FAST): %.o: %.cpp
+	$(if $(strip $(VM_LIBRARY_CACHE)),$(VERILATOR_LIBRARY_CACHE) --cache-dir "$(VM_LIBRARY_CACHE)" --max-mib $(VM_LIBRARY_CACHE_MAX_MIB) --object $@ --source $< --depfile $(patsubst %.o,%.d,$@) --manifest $(patsubst %.o,%.manifest.json,$@) --compiler "$(firstword $(CXX))" -- $(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS),$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<)
+
+  $(VK_LIBRARY_OBJS_SLOW): %.o: %.cpp
+	$(if $(strip $(VM_LIBRARY_CACHE)),$(VERILATOR_LIBRARY_CACHE) --cache-dir "$(VM_LIBRARY_CACHE)" --max-mib $(VM_LIBRARY_CACHE_MAX_MIB) --object $@ --source $< --depfile $(patsubst %.o,%.d,$@) --manifest $(patsubst %.o,%.manifest.json,$@) --compiler "$(firstword $(CXX))" -- $(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS),$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<)
 
   $(VK_GLOBAL_OBJS): %.o: %.cpp
 	$(OBJCACHE) $(CXX) $(OPT_GLOBAL) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<
@@ -327,10 +359,11 @@ ifneq ($(VM_DEFAULT_RULES),0)
 # Precompile a header file
 # PCH's compiler flags must match exactly the rules' above FAST/SLOW
 # arguments used for the .cpp files, or the PCH file won't be used.
+  $(VK_PCH_H).fast.gch $(VK_PCH_H).slow.gch: $(VM_MODEL_CFLAGS_STAMP)
   %.fast.gch: %
-	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
+	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_FAST) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
   %.slow.gch: %
-	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
+	$(if $(strip $(VM_PCH_CACHE)),$(VERILATOR_PCH_CACHE) --cache-dir "$(VM_PCH_CACHE)" --max-mib $(VM_PCH_CACHE_MAX_MIB) --pch $@ --depfile $(patsubst %.gch,%.d,$@) --header $< --compiler "$(firstword $(CXX))" -- $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(CFG_CXXFLAGS_PCH),$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CXXFLAGS) $(CPPFLAGS) $(VM_MODEL_CFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@)
 
 endif
 
@@ -359,10 +392,10 @@ ifneq ($(findstring ccache-report,$(MAKECMDGOALS)),)
   $(shell mkdir -p $(VK_CCACHE_LOGDIR))
 
   # Add ccache logging to compilation rules
-  $(VK_OBJS): export CCACHE_LOGFILE=$(VK_CCACHE_LOGDIR)/$@.log
+  $(VK_OBJS) $(VK_LIBRARY_OBJS): export CCACHE_LOGFILE=$(VK_CCACHE_LOGDIR)/$@.log
 
   # ccache-report runs last
-  $(VK_CCACHE_REPORT): $(VK_OBJS) $(VK_OTHER_GOALS)
+  $(VK_CCACHE_REPORT): $(VK_OBJS) $(VK_LIBRARY_OBJS) $(VK_OTHER_GOALS)
 	$(VERILATOR_CCACHE_REPORT) -o $@ $(VK_CCACHE_LOGDIR)
 
   .PHONY: ccache-report
@@ -384,8 +417,12 @@ debug-make::
 	@echo VK_OBJS: $(VK_OBJS)
 	@echo VK_OBJS_FAST: $(VK_OBJS_FAST)
 	@echo VK_OBJS_SLOW: $(VK_OBJS_SLOW)
+	@echo VK_LIBRARY_OBJS: $(VK_LIBRARY_OBJS)
+	@echo VM_LIBRARY_CACHE: $(VM_LIBRARY_CACHE)
 	@echo VM_CLASSES_FAST: $(VM_CLASSES_FAST)
 	@echo VM_CLASSES_SLOW: $(VM_CLASSES_SLOW)
+	@echo VM_CLASSES_LIBRARY_FAST: $(VM_CLASSES_LIBRARY_FAST)
+	@echo VM_CLASSES_LIBRARY_SLOW: $(VM_CLASSES_LIBRARY_SLOW)
 	@echo VM_GLOBAL_FAST: $(VM_GLOBAL_FAST)
 	@echo VM_GLOBAL_SLOW: $(VM_GLOBAL_SLOW)
 	@echo VM_PARALLEL_BUILDS:  $(VM_PARALLEL_BUILDS)

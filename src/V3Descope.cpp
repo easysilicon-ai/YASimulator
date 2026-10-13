@@ -55,18 +55,6 @@ class DescopeVisitor final : public VNVisitor {
 
     // METHODS
 
-    static bool modIsSingleton(const AstNodeModule* modp) {
-        // True iff there's exactly one instance of this module in the design (including top).
-        if (modp->isTop()) return true;
-        int instances = 0;
-        for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            if (VN_IS(stmtp, Scope)) {
-                if (++instances > 1) return false;
-            }
-        }
-        return (instances == 1);
-    }
-
     // Construct a 'this' self pointer for the given scope
     VSelfPointerText scopeThis(const AstScope* scopep) {
         auto& ret = m_scopeToSelf[scopep];
@@ -80,14 +68,21 @@ class DescopeVisitor final : public VNVisitor {
     }
     // Construct a 'vlSyms' self pointer for the given scope
     VSelfPointerText scopeVlSyms(const AstScope* scopep) {
+        const bool stableLibraryReference = v3Global.opt.outputGroupsLibrary() > 0
+                                            && EmitCUtil::modInLibrary(m_modp)
+                                            && EmitCUtil::modIsSingleton(scopep->modp());
+        if (stableLibraryReference) {
+            return VSelfPointerText{VSelfPointerText::VlSymsAccessor{},
+                                    EmitCUtil::classPackageAccessorName(scopep->modp())};
+        }
         auto& ret = m_scopeToSelf[scopep];
         if (ret.vlSymsPtr.isEmpty()) {
-            const bool indirect = v3Global.opt.outputGroupsStable()
-                                  && VN_IS(scopep->modp(), ClassPackage);
-            if (indirect) {
-                ret.vlSymsPtr = VSelfPointerText{
-                    VSelfPointerText::VlSymsAccessor{},
-                    EmitCUtil::classPackageAccessorName(scopep->modp())};
+            const bool stableClassPackage
+                = v3Global.opt.outputGroupsStable() && VN_IS(scopep->modp(), ClassPackage);
+            if (stableClassPackage) {
+                ret.vlSymsPtr
+                    = VSelfPointerText{VSelfPointerText::VlSymsAccessor{},
+                                       EmitCUtil::classPackageAccessorName(scopep->modp())};
             } else {
                 ret.vlSymsPtr
                     = VSelfPointerText{VSelfPointerText::VlSyms(), scopep->nameDotless()};
@@ -217,7 +212,7 @@ class DescopeVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         m_modp = nodep;
         m_modFuncs.clear();
-        m_modSingleton = modIsSingleton(m_modp);
+        m_modSingleton = EmitCUtil::modIsSingleton(m_modp);
         iterateChildren(nodep);
         makePublicFuncWrappers();
     }
@@ -233,6 +228,21 @@ class DescopeVisitor final : public VNVisitor {
     void visit(AstNodeVarRef* nodep) override {
         iterateChildren(nodep);
         if (!nodep->varScopep()) {
+            // Unscoped package/static references retain their semantic owner directly.  The
+            // EmitCParentModule user field is only populated later, during C++ emission.
+            const AstNodeModule* const varModp = nodep->classOrPackagep();
+            const AstPackage* const packagep = VN_CAST(varModp, Package);
+            if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp)
+                && nodep->varp()->isStatic() && packagep && packagep->isDollarUnit()) {
+                // Synthetic static variables such as enum lookup tables in $unit are created
+                // after scoping and therefore have no AstVarScope.  Library code must still
+                // resolve them through the consuming design's ABI rather than baking in its
+                // generated class layout.
+                nodep->selfPointer(
+                    VSelfPointerText{VSelfPointerText::VlSymsVarAccessor{},
+                                     EmitCUtil::moduleVarAccessorName(varModp, nodep->varp())});
+                return;
+            }
             UASSERT_OBJ(nodep->varp()->isFuncLocal(), nodep,
                         "unscoped reference can only appear to function locals at this point");
             return;
@@ -242,12 +252,27 @@ class DescopeVisitor final : public VNVisitor {
         UASSERT_OBJ(m_scopep, nodep, "Node not under scope");
         const AstVar* const varp = nodep->varScopep()->varp();
         const AstScope* const scopep = nodep->varScopep()->scopep();
+        const AstPackage* const scopePackagep = VN_CAST(scopep->modp(), Package);
+        const bool dollarUnitReference = scopePackagep && scopePackagep->isDollarUnit();
         if (varp->isFuncLocal()) {
             // Reference to function locals need no self pointer
             nodep->selfPointer(VSelfPointerText{VSelfPointerText::Empty()});
         } else if (scopep->modp() == v3Global.rootp()->constPoolp()->modp()) {
-            // Reference to constant pool value need no self pointer
-            nodep->selfPointer(VSelfPointerText{VSelfPointerText::Empty()});
+            if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp)) {
+                // Reusable library code must not bake the consuming model's prefix into
+                // constant-pool references.  Resolve them through the stable library ABI.
+                nodep->selfPointer(
+                    VSelfPointerText{VSelfPointerText::VlSymsVarAccessor{},
+                                     EmitCUtil::moduleVarAccessorName(scopep->modp(), varp)});
+            } else {
+                // Reference to constant pool value need no self pointer.
+                nodep->selfPointer(VSelfPointerText{VSelfPointerText::Empty()});
+            }
+        } else if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp)
+                   && (dollarUnitReference || !scopep->aboveScopep())) {
+            nodep->selfPointer(
+                VSelfPointerText{VSelfPointerText::VlSymsVarAccessor{},
+                                 EmitCUtil::moduleVarAccessorName(scopep->modp(), varp)});
         } else {
             nodep->selfPointer(descopedSelfPointer(scopep));
         }

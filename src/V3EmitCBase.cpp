@@ -20,6 +20,8 @@
 
 #include "V3Task.h"
 
+VL_DEFINE_DEBUG_FUNCTIONS;
+
 //######################################################################
 // EmitCParentModule implementation
 
@@ -41,8 +43,288 @@ EmitCParentModule::EmitCParentModule() {
 //######################################################################
 // EmitCUtil implementation
 
+namespace {
+
+const AstNodeModule* emittedModulep(const AstNodeModule* const modp) {
+    if (const AstClass* const classp = VN_CAST(modp, Class)) {
+        if (classp->classOrPackagep()) return classp->classOrPackagep();
+    }
+    return modp;
+}
+
+bool isBuiltinLibraryModule(const AstNodeModule* const modp) {
+    return modp->fileline()->filename() == V3Options::getStdPackagePath();
+}
+
+class LibraryProjectDependencyVisitor final : public VNVisitorConst {
+    const AstNodeModule* const m_modp;
+    std::set<const AstNodeDType*> m_visitedDTypes;
+    std::set<const AstNodeModule*> m_dependencies;
+
+    bool checkModule(const AstNodeModule* modp) {
+        modp = emittedModulep(modp);
+        if (!modp || modp == m_modp) return false;
+        if (!modp->internal()) m_dependencies.emplace(modp);
+        return true;
+    }
+
+    void visitDType(AstNodeDType* const nodep) {
+        if (!m_visitedDTypes.emplace(nodep).second) return;
+        if (nodep->dtypep() && nodep->dtypep() != nodep) iterateConst(nodep->dtypep());
+        if (nodep->virtRefDTypep()) iterateConst(nodep->virtRefDTypep());
+        if (nodep->virtRefDType2p()) iterateConst(nodep->virtRefDType2p());
+        iterateChildrenConst(nodep);
+    }
+
+    void visit(AstClassRefDType* nodep) override {
+        // The referenced class package is analyzed separately.  Following its dtype graph here
+        // makes every UVM class rewalk much of the complete UVM type closure, turning this pass
+        // quadratic.  The module dependency fixed point below propagates any project-owned type.
+        if (checkModule(nodep->classp()) || checkModule(nodep->classOrPackagep())) return;
+        visitDType(nodep);
+    }
+    void visit(AstIfaceRefDType* nodep) override {
+        if (checkModule(nodep->ifaceViaCellp())) return;
+        visitDType(nodep);
+    }
+    void visit(AstNodeUOrStructDType* nodep) override {
+        if (checkModule(nodep->classOrPackagep())) return;
+        visitDType(nodep);
+    }
+    void visit(AstRefDType* nodep) override {
+        if (checkModule(nodep->classOrPackagep())) return;
+        visitDType(nodep);
+    }
+    void visit(AstNodeDType* nodep) override { visitDType(nodep); }
+    void visit(AstNode* nodep) override {
+        if (nodep->dtypep()) iterateConst(nodep->dtypep());
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit LibraryProjectDependencyVisitor(const AstNodeModule* const modp)
+        : m_modp{modp} {
+        iterateConst(const_cast<AstNodeModule*>(modp));
+        if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+            iterateConst(packagep->classp());
+        }
+    }
+    const std::set<const AstNodeModule*>& dependencies() const { return m_dependencies; }
+};
+
+class LibraryAbiVarVisitor final : public VNVisitorConst {
+    std::set<const AstVar*> m_varps;
+
+    void visit(AstNodeVarRef* nodep) override {
+        if (nodep->selfPointer().isVarAccessor() || nodep->varp()->constPoolEntry()) {
+            m_varps.emplace(nodep->varp());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    explicit LibraryAbiVarVisitor(const std::set<const AstNodeModule*>& libraryModules) {
+        for (const AstNodeModule* modp : libraryModules) {
+            iterateConst(const_cast<AstNodeModule*>(modp));
+            if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+                iterateConst(packagep->classp());
+            }
+        }
+    }
+    const std::set<const AstVar*>& varps() const { return m_varps; }
+};
+
+bool hasDepthSplitTemporary(const AstNodeModule* const modp) {
+    bool sensitive = false;
+    const auto findDepthTemp = [&sensitive](const AstNode* const treep) {
+        treep->foreach([&](const AstVar* const varp) {
+            // V3Depth can choose a different split point after otherwise harmless whole-design
+            // optimization changes. Keep such implementations project-local; their stable
+            // declarations can still be used by cached library callers.
+            if (varp->name().rfind("__Vdeeptemp", 0) == 0) sensitive = true;
+        });
+    };
+    findDepthTemp(modp);
+    if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+        findDepthTemp(packagep->classp());
+    }
+    return sensitive;
+}
+
+}  // namespace
+
+std::set<const AstVar*>
+EmitCUtil::libraryAbiVarps(const std::set<const AstNodeModule*>& libraryModules) {
+    const LibraryAbiVarVisitor visitor{libraryModules};
+    return visitor.varps();
+}
+
+std::set<const AstNodeModule*> EmitCUtil::reusableLibraryModules() {
+    // Header and implementation emission both need this classification after all lowering is
+    // complete.  It is immutable at that point, and computing it twice is especially expensive
+    // for class-heavy libraries, so retain the process-local result.
+    static const std::set<const AstNodeModule*> s_reusable = [] {
+        std::map<std::string, const AstNodeModule*> modulesByName;
+        std::set<const AstNodeModule*> libraryCandidates;
+        for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            modulesByName.emplace(modp->name(), modp);
+            const AstPackage* const packagep = VN_CAST(modp, Package);
+            // $unit combines declarations from library and project source files, so its generated
+            // C++ can change whenever the user adds a top-level declaration even when the
+            // package's first source location came from a library file.
+            if (modInLibrary(modp) && (!modp->internal() || isBuiltinLibraryModule(modp))
+                && (!modp->parameterizedSpecialization() || modp->libraryIntrinsicSpecialization())
+                && !(packagep && packagep->isDollarUnit())) {
+                libraryCandidates.emplace(modp);
+            }
+        }
+
+        // A specialization originating in a library is not reusable when its emitted declaration
+        // exposes a user type, or when its implementation directly uses project-owned code.
+        // Header unsafety propagates through type references (for example
+        // uvm_pool<string, uvm_resource#(virtual user_if)>), but implementation unsafety does not:
+        // static archives may intentionally leave stable symbols to be resolved by the project.
+        std::map<const AstNodeModule*, std::set<const AstNodeModule*>> includeDependencies;
+        std::map<const AstNodeModule*, std::set<const AstNodeModule*>> typeDependencies;
+        std::set<const AstNodeModule*> headerUnsafe;
+        std::set<const AstNodeModule*> implementationUnsafe;
+        std::set<const AstNodeModule*> depthUnsafe;
+        for (const AstNodeModule* const modp : libraryCandidates) {
+            if (hasDepthSplitTemporary(modp)) {
+                implementationUnsafe.emplace(modp);
+                depthUnsafe.emplace(modp);
+            }
+            std::set<const AstNodeModule*>& moduleIncludes = includeDependencies[modp];
+            for (const AstNode* itemp = modp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                const AstCUse* const usep = VN_CAST(itemp, CUse);
+                if (!usep) continue;
+                const auto depIt = modulesByName.find(usep->name());
+                if (depIt == modulesByName.end()) {
+                    implementationUnsafe.emplace(modp);  // Unknown ownership: fail closed.
+                    continue;
+                }
+                const AstNodeModule* const depp = depIt->second;
+                if (depp != modp && !depp->internal()) {
+                    moduleIncludes.emplace(depp);
+                    if (!libraryCandidates.count(depp)) implementationUnsafe.emplace(modp);
+                }
+            }
+            const auto findProjectCall
+                = [&implementationUnsafe, &libraryCandidates, modp](const AstNode* const treep) {
+                      treep->foreach([&implementationUnsafe, &libraryCandidates,
+                                      modp](const AstCCall* const callp) {
+                          const AstNodeModule* const depp
+                              = emittedModulep(callp->funcp()->scopep()->modp());
+                          if (!depp->internal() && !libraryCandidates.count(depp)) {
+                              implementationUnsafe.emplace(modp);
+                          }
+                      });
+                  };
+            findProjectCall(modp);
+            if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+                findProjectCall(packagep->classp());
+            }
+            const LibraryProjectDependencyVisitor dependencyVisitor{modp};
+            std::set<const AstNodeModule*>& moduleTypes = typeDependencies[modp];
+            moduleTypes.insert(dependencyVisitor.dependencies().begin(),
+                               dependencyVisitor.dependencies().end());
+            moduleTypes.erase(modp);
+            const auto directUnsafeIt
+                = std::find_if(moduleTypes.begin(), moduleTypes.end(),
+                               [&libraryCandidates](const AstNodeModule* const depp) {
+                                   return !libraryCandidates.count(depp);
+                               });
+            if (directUnsafeIt != moduleTypes.end()) {
+                headerUnsafe.emplace(modp);
+                UINFO(4, "Library output direct project type: " << modp->name() << " -> "
+                                                                << (*directUnsafeIt)->name());
+            }
+        }
+
+        bool changed;
+        do {
+            changed = false;
+            for (const AstNodeModule* const modp : libraryCandidates) {
+                if (headerUnsafe.count(modp)) continue;
+                if (std::any_of(typeDependencies.at(modp).begin(), typeDependencies.at(modp).end(),
+                                [&headerUnsafe](const AstNodeModule* const depp) {
+                                    return headerUnsafe.count(depp);
+                                })) {
+                    headerUnsafe.emplace(modp);
+                    changed = true;
+                }
+            }
+        } while (changed);
+
+        std::set<const AstNodeModule*> reusable;
+        for (const AstNodeModule* const modp : libraryCandidates) {
+            const auto unsafeIncludeIt = std::find_if(
+                includeDependencies.at(modp).begin(), includeDependencies.at(modp).end(),
+                [&headerUnsafe](const AstNodeModule* const depp) {
+                    return headerUnsafe.count(depp);
+                });
+            if (!headerUnsafe.count(modp) && !implementationUnsafe.count(modp)
+                && unsafeIncludeIt == includeDependencies.at(modp).end()) {
+                reusable.emplace(modp);
+                continue;
+            }
+            string reason;
+            if (headerUnsafe.count(modp)) {
+                const auto unsafeTypeIt = std::find_if(
+                    typeDependencies.at(modp).begin(), typeDependencies.at(modp).end(),
+                    [&libraryCandidates, &headerUnsafe](const AstNodeModule* const depp) {
+                        return !libraryCandidates.count(depp) || headerUnsafe.count(depp);
+                    });
+                reason = " exposes project-dependent type ";
+                reason += unsafeTypeIt == typeDependencies.at(modp).end()
+                              ? "<unknown>"
+                              : (*unsafeTypeIt)->name();
+            } else if (depthUnsafe.count(modp)) {
+                reason = " has a whole-design-sensitive wide implementation";
+            } else if (implementationUnsafe.count(modp)) {
+                reason = " directly uses project-owned code";
+            } else {
+                reason = " includes project-dependent declaration " + (*unsafeIncludeIt)->name();
+            }
+            UINFO(4, "Library output kept project-local: " << modp->name() << reason);
+        }
+        return reusable;
+    }();
+    return s_reusable;
+}
+
 string EmitCUtil::prefixNameProtect(const AstNode* nodep) VL_MT_STABLE {
-    const string prefix = v3Global.opt.modPrefix() + "_" + VIdProtect::protect(nodep->name());
+    const AstNodeModule* modp = VN_CAST(nodep, NodeModule);
+    if (!modp) {
+        if (const AstNodeDType* const dtypep = VN_CAST(nodep, NodeDType)) {
+            if (const AstClassRefDType* const classRefp
+                = VN_CAST(dtypep->skipRefp(), ClassRefDType)) {
+                modp = classRefp->classp();
+            } else if (const AstNodeUOrStructDType* const structp
+                       = VN_CAST(dtypep->skipRefp(), NodeUOrStructDType)) {
+                modp = structp->classOrPackagep();
+            }
+        }
+    }
+    if (!modp) modp = VN_CAST(nodep->user4p(), NodeModule);
+    if (!modp) {
+        if (const AstCUse* const usep = VN_CAST(nodep, CUse)) {
+            for (const AstNodeModule* candidatep = v3Global.rootp()->modulesp(); candidatep;
+                 candidatep = VN_AS(candidatep->nextp(), NodeModule)) {
+                if (candidatep->name() == usep->name()) {
+                    modp = candidatep;
+                    break;
+                }
+            }
+        }
+    }
+    const string& basePrefix
+        = (v3Global.opt.outputGroupsLibrary() > 0 && modp && modInLibrary(modp))
+              ? libraryPrefix()
+              : v3Global.opt.modPrefix();
+    const string prefix = basePrefix + "_" + VIdProtect::protect(nodep->name());
     // If all-uppercase prefix conflicts with a previous usage of the
     // prefix with different capitalization, rename to avoid conflict.
     // This is to support OSes where filename compares are non-case significant.

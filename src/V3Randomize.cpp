@@ -2072,19 +2072,19 @@ class ConstraintExprVisitor final : public VNVisitor {
             // value shifted by 32 must produce zero, not behave as a shift by zero.  Clamp
             // every count >= the LHS width to exactly that width, which has the same result
             // for left, logical-right, and arithmetic-right shifts.
-            AstGte* const outOfRangep = new AstGte{
-                fl, rhsp->cloneTreePure(false),
-                new AstConst{fl, AstConst::WidthedValue{}, rhsWidth,
-                             static_cast<uint32_t>(lhsWidth)}};
+            AstGte* const outOfRangep
+                = new AstGte{fl, rhsp->cloneTreePure(false),
+                             new AstConst{fl, AstConst::WidthedValue{}, rhsWidth,
+                                          static_cast<uint32_t>(lhsWidth)}};
             outOfRangep->user1(rhsDependent);
             AstSel* const truncatedp = new AstSel{fl, rhsp, 0, lhsWidth};
             truncatedp->dtypeSetLogicSized(lhsWidth, VSigning::UNSIGNED);
             truncatedp->user1(rhsDependent);
-            AstCond* const clampedp = new AstCond{
-                fl, outOfRangep,
-                new AstConst{fl, AstConst::WidthedValue{}, lhsWidth,
-                             static_cast<uint32_t>(lhsWidth)},
-                truncatedp};
+            AstCond* const clampedp
+                = new AstCond{fl, outOfRangep,
+                              new AstConst{fl, AstConst::WidthedValue{}, lhsWidth,
+                                           static_cast<uint32_t>(lhsWidth)},
+                              truncatedp};
             clampedp->dtypeSetLogicSized(lhsWidth, VSigning::UNSIGNED);
             clampedp->user1(rhsDependent);
             nodep->rhsp(clampedp);
@@ -3898,6 +3898,10 @@ class RandomizeVisitor final : public VNVisitor {
     std::map<AstClass*, AstVar*>
         m_staticConstraintModeVars;  // Static constraint mode vars per class
     std::map<AstClass*, AstVar*> m_staticRandModeVars;  // Static rand mode vars per class
+    std::set<std::pair<AstNodeFTask*, AstVar*>>
+        m_ctorRandModeBindings;  // Already wired generator/mode pairs
+    std::set<std::pair<AstNodeFTask*, AstVar*>>
+        m_ctorStaticRandModeBindings;  // Already wired static generator/mode pairs
     std::map<AstClass*, std::pair<bool, bool>>
         m_prePostWrap;  // Per-handle-type pre/post virtual wrapper presence
     struct CheckpointFunction final {
@@ -4410,9 +4414,25 @@ class RandomizeVisitor final : public VNVisitor {
             new AstRange{nodep->fileline(), static_cast<int>(nodep->itemCount()), 0}};
         AstInitArray* const initp = new AstInitArray{nodep->fileline(), vardtypep, nullptr};
         v3Global.rootp()->typeTablep()->addTypesp(vardtypep);
-        AstVar* const varp
-            = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
-                         "__Venumvaltab_" + cvtToStr(m_enumValueTabCount++), vardtypep};
+        string tableId = cvtToStr(m_enumValueTabCount++);
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            // Global traversal order changes when an unrelated consumer design is added.  Base
+            // reusable-library enum value table names on their source definition so library
+            // objects have the same ABI in every consuming project.
+            string hashInput = nodep->fileline()->filename();
+            hashInput += ':' + cvtToStr(nodep->fileline()->firstLineno());
+            hashInput += ':' + cvtToStr(nodep->fileline()->firstColumn());
+            hashInput += ':' + cvtToStr(nodep->width());
+            hashInput += nodep->isSigned() ? ":signed" : ":unsigned";
+            for (const AstEnumItem* itemp = nodep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), EnumItem)) {
+                const AstConst* const valuep = VN_AS(itemp->valuep(), Const);
+                hashInput += ':' + itemp->name() + '=' + valuep->num().ascii(false);
+            }
+            tableId = "z" + VHashSha256{hashInput}.digestHex().substr(0, 16);
+        }
+        AstVar* const varp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
+                                        "__Venumvaltab_" + tableId, vardtypep};
         varp->isConst(true);
         varp->isStatic(true);
         varp->valuep(initp);
@@ -4649,11 +4669,10 @@ class RandomizeVisitor final : public VNVisitor {
         FileLine* const fl = valuep->fileline();
         AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
         if (dtypep->isNonPackedArray()) {
-            AstVar* const indexp = new AstVar{
-                fl, VVarType::BLOCKTEMP, "__VfourstateClearIndex",
-                VN_IS(dtypep, AssocArrayDType)
-                    ? VN_AS(dtypep, AssocArrayDType)->keyDTypep()
-                    : dtypep->findBasicDType(VBasicDTypeKwd::INT)};
+            AstVar* const indexp = new AstVar{fl, VVarType::BLOCKTEMP, "__VfourstateClearIndex",
+                                              VN_IS(dtypep, AssocArrayDType)
+                                                  ? VN_AS(dtypep, AssocArrayDType)->keyDTypep()
+                                                  : dtypep->findBasicDType(VBasicDTypeKwd::INT)};
             indexp->funcLocal(true);
             indexp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             AstVarRef* const indexRefp = new AstVarRef{fl, indexp, VAccess::READ};
@@ -4686,7 +4705,8 @@ class RandomizeVisitor final : public VNVisitor {
         readp->foreach([](AstNodeVarRef* const refp) { refp->access(VAccess::READ); });
         valuep->foreach([](AstNodeVarRef* const refp) { refp->access(VAccess::WRITE); });
         AstCastWrap* const castp = new AstCastWrap{fl, readp};
-        castp->dtypep(valuep->findBitDType(dtypep->width(), dtypep->widthMin(), dtypep->numeric()));
+        castp->dtypep(
+            valuep->findBitDType(dtypep->width(), dtypep->widthMin(), dtypep->numeric()));
         castp->didWidth(true);
         castp->fourstateRawValue(true);
         return new AstAssign{fl, valuep, castp};
@@ -6483,13 +6503,17 @@ class RandomizeVisitor final : public VNVisitor {
                 AstNodeFTask* const newp
                     = VN_AS(m_memberMap.findMember(randModeClassp, "new"), NodeFTask);
                 UASSERT_OBJ(newp, randModeClassp, "No new() in class");
-                addSetRandMode(newp, genp, randModeVarp);
+                if (m_ctorRandModeBindings.emplace(newp, genp).second) {
+                    addSetRandMode(newp, genp, randModeVarp);
+                }
             }
             if (AstVar* const staticRandModeVarp = getStaticRandModeVar(nodep)) {
                 // Wire the shared static rand_mode queue into the class generator.
                 AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(nodep, "new"), NodeFTask);
                 UASSERT_OBJ(newp, nodep, "No new() in class");
-                addSetStaticRandMode(newp, genp, staticRandModeVarp);
+                if (m_ctorStaticRandModeBindings.emplace(newp, genp).second) {
+                    addSetStaticRandMode(newp, genp, staticRandModeVarp);
+                }
             }
         } else {
             beginValp = new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
@@ -6551,12 +6575,12 @@ class RandomizeVisitor final : public VNVisitor {
             nodep->foreachMember([&](AstClass* const ownerp, AstVar* const varp) {
                 if (!varp->rand().isRandomizable() || !varp->user3()) return;
                 clearFourstatep = AstNode::addNextNull(
-                    clearFourstatep, newClearFourstateValuep(
-                                         new AstVarRef{fl, ownerp, varp, VAccess::READWRITE}));
+                    clearFourstatep,
+                    newClearFourstateValuep(new AstVarRef{fl, ownerp, varp, VAccess::READWRITE}));
             });
             if (clearFourstatep) {
-                AstIf* const clearIfp = new AstIf{
-                    fl, new AstVarRef{fl, fvarp, VAccess::READ}, clearFourstatep};
+                AstIf* const clearIfp
+                    = new AstIf{fl, new AstVarRef{fl, fvarp, VAccess::READ}, clearFourstatep};
                 randomizep->addStmtsp(clearIfp);
                 lowerRandomizeLoops(randomizep, clearIfp, "__VfourstateClear");
             }

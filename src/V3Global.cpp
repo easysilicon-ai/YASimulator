@@ -100,10 +100,15 @@ void V3Global::readFiles() {
 
         // Parse the std package
         if (v3Global.opt.stdPackage()) {
+            const bool reusableStdPackage = v3Global.opt.outputGroupsLibrary() > 0;
             parser.parseFile(
                 new FileLine{V3Options::getStdPackagePath()}, V3Options::getStdPackagePath(),
-                false, false, "work",
+                reusableStdPackage, false, "work",
                 "Cannot find verilated_std.sv containing built-in std:: definitions: ");
+            // The built-in std package is compiler-owned and identical for every design.  Mark
+            // it internal so reusable-library emission gives its classes a project-independent
+            // C++ ABI, just like other compiler-created runtime support.
+            if (reusableStdPackage) v3Global.rootp()->stdPackagep()->internal(true);
         }
 
         // Parse libmap files

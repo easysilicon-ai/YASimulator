@@ -65,6 +65,7 @@
 #include "V3Timing.h"
 
 #include "V3Const.h"
+#include "V3EmitCBase.h"
 #include "V3EmitV.h"
 #include "V3File.h"
 #include "V3Global.h"
@@ -318,6 +319,15 @@ class TimingSuspendableVisitor final : public VNVisitor {
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
+        // A consumer can make a library method need a VlProcess indirectly through a call to a
+        // consumer-defined override.  That requirement propagates back through ordinary (not
+        // only virtual) library methods and otherwise changes the precompiled library ABI from
+        // one consumer to another.  A process handle is cheap to pass, so make the entire
+        // reusable side conservative and project-independent.
+        if (v3Global.opt.outputGroupsLibrary() > 0 && !nodep->dpiExportDispatcher()
+            && nodep->scopep() && EmitCUtil::modInLibrary(nodep->scopep()->modp())) {
+            nodep->setNeedProcess();
+        }
         iterateChildren(nodep);
         if (nodep->needProcess()) addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
         DepVtx* const sVxp = getSuspendDepVtx(nodep);
@@ -586,6 +596,10 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statVariableDelays = 0;  // Number of delays with value unknown at compile time
 
     // METHODS
+    string temporaryName(V3UniqueNames& names, const AstNode* const nodep) const {
+        return v3Global.opt.outputGroupsLibrary() > 0 ? names.getStable(nodep) : names.get(nodep);
+    }
+
     // Transform an assignment with an intra timing control into a timing control with the
     // assignment under it
     AstNode* factorOutTimingControl(AstNodeAssign* nodep) const {
@@ -637,6 +651,7 @@ class TimingControlVisitor final : public VNVisitor {
             m_scopeTopp->fileline(), VBasicDTypeKwd::DELAY_SCHEDULER, VSigning::UNSIGNED};
         m_netlistp->typeTablep()->addTypesp(dlySchedDtp);
         m_delaySchedp = m_scopeTopp->createTemp("__VdlySched", dlySchedDtp);
+        m_delaySchedp->varp()->isInternal(true);
         // Delay scheduler has to be accessible from top
         m_delaySchedp->varp()->sigPublic(true);
         m_netlistp->delaySchedulerp(m_delaySchedp->varp());
@@ -663,6 +678,7 @@ class TimingControlVisitor final : public VNVisitor {
                                 VSigning::UNSIGNED};
         m_netlistp->typeTablep()->addTypesp(dynSchedDtp);
         m_dynamicSchedp = m_scopeTopp->createTemp("__VdynSched", dynSchedDtp);
+        m_dynamicSchedp->varp()->isInternal(true);
         return m_dynamicSchedp;
     }
     // Creates the scheduler that owns module/interface coroutines awaiting the Active region
@@ -671,6 +687,7 @@ class TimingControlVisitor final : public VNVisitor {
         AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
         m_netlistp->typeTablep()->addTypesp(dtypep);
         m_processSchedp = m_scopeTopp->createTemp("__VprocessSched", dtypep);
+        m_processSchedp->varp()->isInternal(true);
         m_netlistp->processSchedulerp(m_processSchedp);
         return m_processSchedp;
     }
@@ -680,6 +697,7 @@ class TimingControlVisitor final : public VNVisitor {
         AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
         m_netlistp->typeTablep()->addTypesp(dtypep);
         m_observedSchedp = m_scopeTopp->createTemp("__VobservedSched", dtypep);
+        m_observedSchedp->varp()->isInternal(true);
         m_netlistp->observedSchedulerp(m_observedSchedp);
         return m_observedSchedp;
     }
@@ -689,6 +707,7 @@ class TimingControlVisitor final : public VNVisitor {
         AstCDType* const dtypep = new AstCDType{m_scopeTopp->fileline(), "VlProcessScheduler"};
         m_netlistp->typeTablep()->addTypesp(dtypep);
         m_reactiveSchedp = m_scopeTopp->createTemp("__VreactiveSched", dtypep);
+        m_reactiveSchedp->varp()->isInternal(true);
         m_netlistp->reactiveSchedulerp(m_reactiveSchedp);
         return m_reactiveSchedp;
     }
@@ -727,6 +746,7 @@ class TimingControlVisitor final : public VNVisitor {
                                                         VBasicDTypeKwd::EVENT, VSigning::UNSIGNED};
             m_netlistp->typeTablep()->addTypesp(nbaEventDtp);
             m_netlistp->nbaEventp(m_scopeTopp->createTemp("__VnbaEvent", nbaEventDtp));
+            m_netlistp->nbaEventp()->varp()->isInternal(true);
             v3Global.setHasEvents();
         }
         return new AstEventControl{
@@ -740,6 +760,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstAssign* createNbaEventTriggerAssignment(FileLine* flp) {
         if (!m_netlistp->nbaEventTriggerp()) {
             m_netlistp->nbaEventTriggerp(m_scopeTopp->createTemp("__VnbaEventTrigger", 1));
+            m_netlistp->nbaEventTriggerp()->varp()->isInternal(true);
         }
         return new AstAssign{flp,
                              new AstVarRef{flp, m_netlistp->nbaEventTriggerp(), VAccess::WRITE},
@@ -766,6 +787,7 @@ class TimingControlVisitor final : public VNVisitor {
             }
             AstVarScope* const trigSchedp
                 = m_scopeTopp->createTemp(m_trigSchedNames.get(sentreep), m_trigSchedDtp);
+            trigSchedp->varp()->isInternal(true);
             sentreep->user1p(trigSchedp);
         }
         return VN_AS(sentreep->user1p(), VarScope);
@@ -992,6 +1014,20 @@ class TimingControlVisitor final : public VNVisitor {
         VL_RESTORER(m_classp);
         m_classp = VN_CAST(nodep, Class);
         VL_RESTORER(m_forkCnt);
+        VL_RESTORER_COPY(m_contAsgnTmpNames);
+        VL_RESTORER_COPY(m_contAsgnGenNames);
+        VL_RESTORER_COPY(m_dynTrigNames);
+        VL_RESTORER_COPY(m_dynSampleNames);
+        VL_RESTORER_COPY(m_intraValueNames);
+        VL_RESTORER_COPY(m_intraIndexNames);
+        VL_RESTORER_COPY(m_intraLsbNames);
+        m_contAsgnTmpNames.reset();
+        m_contAsgnGenNames.reset();
+        m_dynTrigNames.reset();
+        m_dynSampleNames.reset();
+        m_intraValueNames.reset();
+        m_intraIndexNames.reset();
+        m_intraLsbNames.reset();
         m_forkCnt = 0;
         iterateChildren(nodep);
     }
@@ -1083,11 +1119,14 @@ class TimingControlVisitor final : public VNVisitor {
         VL_RESTORER(m_hasProcess);
         VL_RESTORER(m_underIfaceCFunc);
         m_procp = nodep;
-        m_hasProcess = hasFlags(nodep, T_HAS_PROC);
+        const bool reusableLibrary = v3Global.opt.outputGroupsLibrary() > 0
+                                     && !nodep->dpiExportDispatcher() && nodep->scopep()
+                                     && EmitCUtil::modInLibrary(nodep->scopep()->modp());
+        m_hasProcess = hasFlags(nodep, T_HAS_PROC) || reusableLibrary;
         m_underIfaceCFunc = VN_IS(m_scopep->modp(), Iface);
         iterateChildren(nodep);
-        if (hasFlags(nodep, T_HAS_PROC)) addProcessScheduler(nodep);
-        if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedProcess();
+        if (hasFlags(nodep, T_HAS_PROC) || reusableLibrary) addProcessScheduler(nodep);
+        if (hasFlags(nodep, T_HAS_PROC) || reusableLibrary) nodep->setNeedProcess();
         if (!(hasFlags(nodep, T_SUSPENDEE))) return;
 
         nodep->rtnType("VlCoroutine");
@@ -1246,7 +1285,7 @@ class TimingControlVisitor final : public VNVisitor {
             DynamicSampleCollector{nodep->stmtsp(),
                                    [&](AstSampled* const sampledp) {
                                        return createTemp(sampledp->fileline(),
-                                                         m_dynSampleNames.get(sampledp),
+                                                         temporaryName(m_dynSampleNames, sampledp),
                                                          sampledp->dtypep(), nodep);
                                    },
                                    dynamicSampleUpdates};
@@ -1255,8 +1294,8 @@ class TimingControlVisitor final : public VNVisitor {
         if (nodep->stmtsp()) nodep->addNextHere(nodep->stmtsp()->unlinkFrBackWithNext());
         if (dynamicTrigger) {
             // Create the trigger variable and init it with 0
-            AstVarScope* const trigvscp
-                = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findBitDType(), nodep);
+            AstVarScope* const trigvscp = createTemp(flp, temporaryName(m_dynTrigNames, nodep),
+                                                     nodep->findBitDType(), nodep);
             auto* const initp = new AstAssign{flp, new AstVarRef{flp, trigvscp, VAccess::WRITE},
                                               new AstConst{flp, AstConst::BitFalse{}}};
             // Await the eval step with the dynamic trigger scheduler. First, create the method
@@ -1425,16 +1464,16 @@ class TimingControlVisitor final : public VNVisitor {
             // = b[j]; x[t1][t0] = y'.
             nodep->lhsp()->foreach([&](AstSel* selp) {
                 if (VN_IS(selp->lsbp(), Const)) return;
-                replaceWithIntermediate(selp->lsbp(), m_intraLsbNames.get(nodep));
+                replaceWithIntermediate(selp->lsbp(), temporaryName(m_intraLsbNames, nodep));
                 // widthp should be const
             });
             nodep->lhsp()->foreach([&](AstNodeSel* selp) {
                 if (VN_IS(selp->bitp(), Const)) return;
-                replaceWithIntermediate(selp->bitp(), m_intraIndexNames.get(nodep));
+                replaceWithIntermediate(selp->bitp(), temporaryName(m_intraIndexNames, nodep));
             });
         }
         // Replace the RHS with an intermediate value var
-        replaceWithIntermediate(nodep->rhsp(), m_intraValueNames.get(nodep));
+        replaceWithIntermediate(nodep->rhsp(), temporaryName(m_intraValueNames, nodep));
     }
     void visit(AstAssignW* nodep) override {
         FileLine* const flp = nodep->fileline();
@@ -1444,7 +1483,7 @@ class TimingControlVisitor final : public VNVisitor {
             if (nodep->timingControlp()) {
                 // If this assignment has a delay, create another one to handle the net delay
                 AstVarScope* const newvscp
-                    = createTemp(flp, m_contAsgnTmpNames.get(nodep), nodep->dtypep());
+                    = createTemp(flp, temporaryName(m_contAsgnTmpNames, nodep), nodep->dtypep());
                 AstAssignW* assignp = new AstAssignW{
                     nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                     new AstVarRef{flp, newvscp, VAccess::READ}, netDelayp->cloneTree(false)};
@@ -1503,8 +1542,8 @@ class TimingControlVisitor final : public VNVisitor {
         AstAssign* const postAssignp = VN_AS(preAssignp->nextp()->nextp(), Assign);
         UASSERT_OBJ(postAssignp, alwaysp, "Post-assign should be there from visit(AstFork)");
         // Increment generation and copy it to a local
-        AstVarScope* const generationVarp
-            = createTemp(flp, m_contAsgnGenNames.get(alwaysp), alwaysp->findUInt64DType());
+        AstVarScope* const generationVarp = createTemp(
+            flp, temporaryName(m_contAsgnGenNames, alwaysp), alwaysp->findUInt64DType());
         AstVarScope* const genLocalVarp
             = createTemp(flp, generationVarp->varp()->name() + "__local",
                          alwaysp->findUInt64DType(), preAssignp);
@@ -1522,8 +1561,8 @@ class TimingControlVisitor final : public VNVisitor {
                                 new AstVarRef{flp, genLocalVarp, VAccess::READ}},
                       postAssignp->unlinkFrBack()});
         // Save scheduled RHS value before delay
-        AstVarScope* const tmpVarp
-            = createTemp(flp, m_contAsgnTmpNames.get(alwaysp), preAssignp->rhsp()->dtypep());
+        AstVarScope* const tmpVarp = createTemp(flp, temporaryName(m_contAsgnTmpNames, alwaysp),
+                                                preAssignp->rhsp()->dtypep());
         AstVarRef* const tmpAssignRhsp = VN_AS(preAssignp->lhsp(), VarRef)->cloneTree(false);
         tmpAssignRhsp->access(VAccess::WRITE);
         preAssignp->addNextHere(
