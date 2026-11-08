@@ -231,6 +231,8 @@ extern std::string VL_TO_STRING(SData lhs);
 extern std::string VL_TO_STRING(IData lhs);
 extern std::string VL_TO_STRING(QData lhs);
 extern std::string VL_TO_STRING(double lhs);
+extern std::string VL_TO_STRING_FOURSTATE(QData value, QData xz, int bits) VL_MT_SAFE;
+extern std::string VL_TO_STRING_FOURSTATE(WDataInP value, WDataInP xz, int bits) VL_MT_SAFE;
 inline std::string VL_TO_STRING(const std::string& obj) { return "\"" + obj + "\""; }
 template <std::size_t N_Words>
 inline std::string VL_TO_STRING(const VlWide<N_Words>& obj) {
@@ -367,6 +369,8 @@ public:
 
     int state() const { return m_state; }
     void state(int s);
+    /// Mark normal completion without requiring the timing runtime.
+    void finish() { m_state = FINISHED; }
     void suspend() {
         if (!completed() && m_state != SUSPENDED) {
             m_stateBeforeSuspend = m_state;
@@ -458,6 +462,7 @@ class VlEvent final : public VlEventBase {
     // MEMBERS
     bool m_fired = false;  // Fired on this scheduling iteration
     bool m_triggered = false;  // Triggered state of event persisting until next time step
+    std::vector<CData*> m_firedFlagps;  // Static trigger groups watching this event
 
 public:
     // CONSTRUCTOR
@@ -467,26 +472,56 @@ public:
     friend std::string VL_TO_STRING(const VlEvent& e);
     friend class VlAssignableEvent;
     // METHODS
-    void fire() override { m_fired = m_triggered = true; }
+    void addFiredFlag(CData& flag) {
+        if (std::find(m_firedFlagps.cbegin(), m_firedFlagps.cend(), &flag)
+            == m_firedFlagps.cend()) {
+            m_firedFlagps.push_back(&flag);
+        }
+    }
+    void fire() override {
+        for (CData* const flagp : m_firedFlagps) *flagp = 1;
+        m_fired = m_triggered = true;
+    }
     bool isFired() const override { return m_fired; }
     bool isTriggered() const override { return m_triggered; }
     void clearFired() override { m_fired = false; }
     void clearTriggered() override { m_triggered = false; }
 };
 
+struct VlNull;
+
 class VlAssignableEvent final : public std::shared_ptr<VlEvent>, public VlEventBase {
 public:
     // Constructor
     VlAssignableEvent()
         : std::shared_ptr<VlEvent>(new VlEvent) {}
+    /// Construct a null SystemVerilog event handle.
+    // cppcheck-suppress noExplicitConstructor
+    VlAssignableEvent(const VlNull&)
+        : std::shared_ptr<VlEvent>{} {}
     ~VlAssignableEvent() override = default;
 
+    /// Detach this handle without changing any aliases of the original event.
+    VlAssignableEvent& operator=(const VlNull&) {
+        reset();
+        return *this;
+    }
+
     // METHODS
-    void fire() override { (*this)->m_fired = (*this)->m_triggered = true; }
-    bool isFired() const override { return (*this)->m_fired; }
-    bool isTriggered() const override { return (*this)->m_triggered; }
-    void clearFired() override { (*this)->m_fired = false; }
-    void clearTriggered() override { (*this)->m_triggered = false; }
+    void addFiredFlag(CData& flag) {
+        if (*this) (*this)->addFiredFlag(flag);
+    }
+    void fire() override {
+        if (*this) (*this)->fire();
+    }
+    bool isFired() const override { return *this && (*this)->m_fired; }
+    bool isTriggered() const override { return *this && (*this)->m_triggered; }
+    void clearFired() override {
+        if (*this) (*this)->m_fired = false;
+    }
+    void clearTriggered() override {
+        if (*this) (*this)->m_triggered = false;
+    }
 };
 
 inline std::string VL_TO_STRING(const VlEventBase& e);
@@ -496,7 +531,7 @@ inline std::string VL_TO_STRING(const VlEvent& e) {
 }
 
 inline std::string VL_TO_STRING(const VlAssignableEvent& e) {
-    return "&{ " + VL_TO_STRING(*e) + " }";
+    return e ? "&{ " + VL_TO_STRING(*e) + " }" : "null";
 }
 
 inline std::string VL_TO_STRING(const VlEventBase& e) {
@@ -1124,6 +1159,20 @@ std::string VL_TO_STRING(const VlQueue<T_Value, N_MaxSize>& obj) {
 }
 
 template <typename T_Value, size_t N_MaxSize>
+std::string VL_TO_STRING_FOURSTATE(const VlQueue<T_Value, N_MaxSize>& value,
+                                   const VlQueue<T_Value, N_MaxSize>& xz,
+                                   int elementBits) VL_MT_SAFE {
+    if (value.size() == 0) return "'{}";
+    std::string out = "'{";
+    std::string comma;
+    for (IData index = 0; index < value.size(); ++index) {
+        out += comma + VL_TO_STRING_FOURSTATE(value.at(index), xz.at(index), elementBits);
+        comma = ", ";
+    }
+    return out + "}";
+}
+
+template <typename T_Value, size_t N_MaxSize>
 struct VlContainsCustomStruct<VlQueue<T_Value, N_MaxSize>> : VlContainsCustomStruct<T_Value> {};
 
 //===================================================================
@@ -1233,6 +1282,13 @@ public:
     VlAssocArray& setDefault(const T_Value& value) {
         atDefault() = value;
         return *this;
+    }
+
+    // VCS-compatible set membership extension: search associative-array values.
+    bool inside(const T_Value& value) const {
+        return std::find_if(m_map.cbegin(), m_map.cend(),
+                            [&value](const auto& item) { return item.second == value; })
+               != m_map.cend();
     }
 
     // For save/restore
@@ -2392,6 +2448,20 @@ public:
     // METHODS
     // Push a new sample with the given timestamp to the end of the queue
     void push(uint64_t time, const T_Sampled& value) { m_queue.push_back({time, value}); }
+    // Keep only the history needed by this clockvar's fixed input skew. A stopped clock must
+    // not retain every input change. Preserve the last sample at or before the cutoff so a
+    // later clock edge can still sample a signal that has not changed recently.
+    void push(uint64_t time, const T_Sampled& value, uint64_t skew) {
+        if (time >= skew) {
+            const uint64_t cutoff = time - skew;
+            while (m_queue.size() > 1 && m_queue[1].m_timestamp <= cutoff) m_queue.pop_front();
+        }
+        if (!m_queue.empty() && m_queue.back().m_timestamp == time) {
+            m_queue.back().m_value = value;
+        } else {
+            push(time, value);
+        }
+    }
     // Get the latest sample with its timestamp less than or equal to the given skew
     void pop(uint64_t time, uint64_t skew, T_Sampled& value) {
         if (time < skew) return;

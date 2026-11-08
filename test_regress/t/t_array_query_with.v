@@ -20,6 +20,23 @@ class Cls;
   endfunction
 endclass
 
+class PatternData;
+  string name;
+
+  function new(string name);
+    this.name = name;
+  endfunction
+
+  function string get_name();
+    return name;
+  endfunction
+endclass
+
+class Pattern;
+  PatternData contents[$];
+  int found[$];
+endclass
+
 module t (  /*AUTOARG*/
 );
 
@@ -60,12 +77,38 @@ module t (  /*AUTOARG*/
     return q[1] == 2;
   endfunction
 
+  function automatic bit test_member_find_self_assign;
+    Pattern pattern = new;
+    PatternData keep = new("keep");
+    PatternData drop = new("drop");
+    pattern.contents = {keep, drop};
+    pattern.contents = pattern.contents.find(item) with (item.name != "drop");
+    return pattern.contents.size() == 1 && pattern.contents[0].name == "keep";
+  endfunction
+
+  function automatic bit test_member_find_indices;
+    Pattern pattern = new;
+    PatternData keep = new("keep");
+    PatternData drop = new("drop");
+    int found[$];
+    pattern.contents = {keep, drop, keep};
+    pattern.found = pattern.contents.find_index(item) with (item.get_name() == "keep");
+    found = pattern.found;
+    if (found.size() != 2 || found[0] != 0 || found[1] != 2) return 0;
+    found = pattern.contents.find_first_index(item) with (item.get_name() == "keep");
+    if (found.size() != 1 || found[0] != 0) return 0;
+    found = pattern.contents.find_last_index(item) with (item.get_name() == "keep");
+    return found.size() == 1 && found[0] == 2;
+  endfunction
+
   initial begin
     if (!test_find()) $stop;
     if (!test_find_index()) $stop;
     if (!test_find_first_index()) $stop;
     if (!test_find_first_index_by_func()) $stop;
     if (!test_sort()) $stop;
+    if (!test_member_find_self_assign()) $stop;
+    if (!test_member_find_indices()) $stop;
     if (!Cls::test_find_index_in_class()) $stop;
 
     $write("*-* All Finished *-*\n");

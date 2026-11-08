@@ -50,18 +50,52 @@ class Fnonrand;
   constraint c {b2 == F(k);}
 endclass
 
+class Fconfig;
+  int width = 64;
+  function int bytes();
+    return width / 8;
+  endfunction
+endclass
+
+class Fconditional;
+  Fconfig cfg;
+  rand int values[];
+  constraint c {
+    if (64 / cfg.bytes() == 0) {
+      values.size() == 1;
+      foreach (values[i]) values[i] == 1;
+    } else {
+      values.size() == 64 / cfg.bytes();
+      foreach (values[i]) values[i] inside {[1:64 / cfg.bytes()]};
+    }
+  }
+  function new();
+    cfg = new;
+  endfunction
+endclass
+
 module t;
   FassignBody o1;
   Freturn o2;
   Fmultiarg o3;
   Fnonrand o4;
+  Fconditional o5;
   int rand_ok;
 
   initial begin
+`ifdef VERILATOR
+    // Constraint expressions can be reused after registering them with either API.
+    $c("{ VlRandomizer randomizer; std::string expression{\"#b1\"};",
+       "const std::string fixed{\"#b1\"};",
+       "randomizer.hard(expression); randomizer.soft(expression);",
+       "randomizer.hard(fixed); randomizer.soft(fixed);",
+       "if (expression != \"#b1\") VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Consumed expression\"); }");
+`endif
     o1 = new;
     o2 = new;
     o3 = new;
     o4 = new;
+    o5 = new;
 
     repeat (20) begin
       rand_ok = o1.randomize();
@@ -80,6 +114,19 @@ module t;
       rand_ok = o4.randomize();
       `checkd(rand_ok, 1)
       `checkd(o4.b2, o4.k)
+
+      o5.cfg.width = 64;
+      rand_ok = o5.randomize();
+      `checkd(rand_ok, 1)
+      `checkd(o5.values.size(), 8)
+      foreach (o5.values[i]) begin
+        `checkd(o5.values[i] inside {[1:8]}, 1)
+      end
+      o5.cfg.width = 1024;
+      rand_ok = o5.randomize();
+      `checkd(rand_ok, 1)
+      `checkd(o5.values.size(), 1)
+      `checkd(o5.values[0], 1)
     end
 
     $write("*-* All Finished *-*\n");

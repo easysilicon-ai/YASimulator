@@ -14,9 +14,9 @@ module t (
     input clk
 );
 
-  typedef enum logic [59:0] {
-    E01 = 60'h1,
-    ELARGE = 60'h1234_4567_abcd
+  typedef enum logic [159:0] {
+    E01 = 160'h1,
+    ELARGE = 160'h1234_4567_abcd_1234_4567_abcd
   } my_t;
 
   integer cyc = 0;
@@ -53,15 +53,15 @@ module t (
     end
     //
     else if (cyc == 10) begin
-      i_cast <= $cast(e, 60'h1234);
+      i_cast <= $cast(e, 160'h1234);
     end
     else if (cyc == 11) begin
       `checkh(i_cast, 0);
-      i_cast <= $cast(e, 60'h1);
+      i_cast <= $cast(e, 160'h1);
     end
     else if (cyc == 12) begin
       `checkh(i_cast, 1);
-      i_cast <= $cast(e, 60'h1234_4567_abcd);
+      i_cast <= $cast(e, 160'h1234_4567_abcd_1234_4567_abcd);
     end
     else if (cyc == 13) begin
       `checkh(i_cast, 1);

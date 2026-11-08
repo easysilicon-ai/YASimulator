@@ -41,6 +41,24 @@ class BarArg extends FooArg;
   endfunction
 endclass
 
+class BarArgBegin extends FooArg;
+  function new(int a);
+    begin
+      super.new(a);
+      this.x++;
+    end
+  endfunction
+endclass
+
+class BarArgLocalInit extends FooArg;
+  int seen;
+  function new(int a);
+    int local_value = -1;
+    super.new(a);
+    seen = local_value;
+  endfunction
+endclass
+
 class BarArgWithReturnInIf extends FooArg;
   function new(int a);
     super.new(a);
@@ -126,6 +144,8 @@ module t (  /*AUTOARG*/
   BarInModule barInModule;
   BarUnusedArg barUnusedArg;
   BarArg barArg;
+  BarArgBegin barArgBegin;
+  BarArgLocalInit barArgLocalInit;
   BarExpr barExpr;
   Bar2Args bar2Args;
   NoNew noNew;
@@ -143,6 +163,11 @@ module t (  /*AUTOARG*/
     `checkh(barUnusedArg.x, 10);
     barArg = new(2);
     `checkh(barArg.x, 2);
+    barArgBegin = new(2);
+    `checkh(barArgBegin.x, 3);
+    barArgLocalInit = new(2);
+    `checkh(barArgLocalInit.x, 2);
+    `checkh(barArgLocalInit.seen, -1);
     barExpr = new(7, "ABCDEFGHI");
     `checkh(barExpr.x, 16);
     bar2Args = new(2, 12);

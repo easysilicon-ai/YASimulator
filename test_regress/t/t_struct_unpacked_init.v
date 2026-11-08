@@ -33,6 +33,11 @@ module t;
     `checkh(s.m_mid, 94'ha);
     `checkh(s.m_hi, 4'hb);
 
+    s = '{m_lo: 4'h3, m_mid: 94'hc, m_hi: 4'hd};
+    `checkh(s.m_lo, 4'h3);
+    `checkh(s.m_mid, 94'hc);
+    `checkh(s.m_hi, 4'hd);
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

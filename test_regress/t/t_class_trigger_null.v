@@ -28,6 +28,10 @@ package my_pkg;
     endfunction
   endclass
 
+  class my_driver_holder;
+    my_driver driver;
+  endclass
+
   // Task with sensitivity expressions on class member event and signals
   task automatic my_task(my_driver drv, output int ev_cnt, pos_cnt, neg_cnt);
     my_driver h = drv;
@@ -74,6 +78,8 @@ module t;
   int event_count;
   int posedge_count;
   int negedge_count;
+  int nested_event_count;
+  my_pkg::my_driver_holder holder;
 
   // Counter for instant (time 0) event detection
   int instant_event_count = 0;
@@ -90,6 +96,33 @@ module t;
     vif = intf;
     drv = new(vif);
     intf.sig = 0;
+  end
+
+
+  // The second wait is not active until the first one completes.  Its background sensitivity
+  // evaluation must still avoid dereferencing holder while holder is null.
+  initial begin
+    nested_event_count = 0;
+    fork
+      begin
+        wait (holder != null);
+        wait (holder.driver != null);
+        @(holder.driver.my_event);
+        nested_event_count++;
+      end
+      begin
+        #1;
+        holder = new;
+        #1;
+        holder.driver = new(vif);
+        #1;
+        ->holder.driver.my_event;
+      end
+    join
+    if (nested_event_count != 1) begin
+      $display("%%Error: nested_event_count = %0d, expected 1", nested_event_count);
+      $stop;
+    end
   end
 
   // Trigger event at time 0 (same timestep as construction) - "instant fall-through"

@@ -101,7 +101,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     AstCDType* m_vlCoverCrossDTypep = nullptr;  // Shared "VlCoverCross" C++ member type
     AstVar* m_registryVarp = nullptr;  // Per-type instance registry in the class package
     AstVar* m_instanceVarp = nullptr;  // RAII registration for this covergroup instance
+    AstVar* m_enclosingHandlep = nullptr;  // Embedded covergroup's enclosing-object pointer
     uint32_t m_binIffIndex = 0;  // Unique per-covergroup member name for bin iff snapshots
+    uint32_t m_binBoundIndex = 0;  // Unique per-covergroup frozen bin-bound member name
     uint32_t m_transitionSeqIndex = 0;  // Unique per-covergroup transition prefix state
     uint32_t m_transitionHitIndex = 0;  // Unique per-covergroup transition match flag
 
@@ -117,6 +119,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_cpVars.clear();
         m_crossVars.clear();
         m_binIffIndex = 0;
+        m_binBoundIndex = 0;
         m_transitionSeqIndex = 0;
         m_transitionHitIndex = 0;
         m_cpVarMap.clear();
@@ -512,20 +515,23 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         }
     }
 
-    // Single-pass categorization: determine whether any regular (non-ignore/illegal) bins exist
-    // and collect the set of excluded values from ignore/illegal bins.
+    // Determine whether implicit bins are needed before enumerating excluded values.
+    // Explicit bins use buildBinCondition, which supports dynamic bounds and wide constants;
+    // those expressions must not go through the uint64_t implicit-bin enumeration path.
     void categorizeBins(AstCoverpoint* coverpointp, bool& hasRegularOut,
                         std::set<uint64_t>& excludedOut, uint64_t maxVal) {
         hasRegularOut = false;
+        for (const AstNode* binp = coverpointp->binsp(); binp; binp = binp->nextp()) {
+            const VCoverBinsType btype = VN_AS(binp, CoverBin)->binsType();
+            if (btype != VCoverBinsType::BINS_IGNORE && btype != VCoverBinsType::BINS_ILLEGAL) {
+                hasRegularOut = true;
+                return;
+            }
+        }
         for (AstNode* binp = coverpointp->binsp(); binp; binp = binp->nextp()) {
             AstCoverBin* const cbinp = VN_AS(binp, CoverBin);
-            const VCoverBinsType btype = cbinp->binsType();
-            if (btype == VCoverBinsType::BINS_IGNORE || btype == VCoverBinsType::BINS_ILLEGAL) {
-                if (AstNode* rangep = cbinp->rangesp()) {
-                    extractValuesFromRange(rangep, excludedOut, maxVal);
-                }
-            } else {
-                hasRegularOut = true;
+            if (AstNode* const rangep = cbinp->rangesp()) {
+                extractValuesFromRange(rangep, excludedOut, maxVal);
             }
         }
     }
@@ -535,8 +541,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const int width = exprp->width();
         const uint64_t maxVal = (width >= 64) ? UINT64_MAX : ((1ULL << width) - 1);
 
-        // Single pass: check for regular bins and collect excluded values simultaneously.
-        // maxVal resolves any '$' (open-ended) bound in ignore_bins/illegal_bins ranges.
+        // Collect exclusions only when implicit bins are needed. maxVal resolves any '$'
+        // (open-ended) bound in ignore_bins/illegal_bins ranges.
         bool hasRegular = false;
         std::set<uint64_t> excluded;
         categorizeBins(coverpointp, hasRegular, excluded, maxVal);
@@ -744,6 +750,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         }
 
         if (generateConstructorRangeBins(coverpointp, exprp, atLeastValue, weight, goal)) return;
+        if (generateEmbeddedMultiArrayBins(coverpointp, exprp, atLeastValue, weight, goal)) return;
+        if (generateEmbeddedRangeArrayBins(coverpointp, exprp, atLeastValue, weight, goal)) return;
 
         // Reserve transition state even if a later bin is diagnosed as unsupported.
         // The coverpoint sample epilogue still updates its previous-value state.
@@ -864,7 +872,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             }
             return false;
         }
-        if (cbinp->isArray()) return appendArrayBinCrossSlots(cbinp, bins, slotCount);
+        if (cbinp->isArray()) return appendArrayBinCrossSlots(cbinp, maxVal, bins, slotCount);
         // Non-array bin: one slot covering the union of its intervals.
         ++slotCount;
         std::vector<std::pair<uint64_t, uint64_t>> ivs;
@@ -877,12 +885,64 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     // values into the requested number of slots, so their count is known without enumerating
     // a potentially enormous value range.  Unsized ranges are enumerated only up to the same
     // limit used by the lowering pass; larger arrays are ignored there and cannot add hits.
-    bool appendArrayBinCrossSlots(AstCoverBin* cbinp,
+    bool appendArrayBinCrossSlots(AstCoverBin* cbinp, uint64_t maxVal,
                                   std::vector<std::vector<std::pair<uint64_t, uint64_t>>>& bins,
                                   int& slotCount) {
         if (AstNodeExpr* const sizep = cbinp->arraySizep()) {
             if (const AstConst* const constp = VN_CAST(sizep, Const)) {
-                slotCount += std::max(0, constp->toSInt());
+                const int count = std::max(0, constp->toSInt());
+                slotCount += count;
+                if (!count || m_binFilters.count(cbinp)) return false;
+                std::vector<std::pair<uint64_t, uint64_t>> source;
+                if (!extractRangeIntervals(cbinp, maxVal, source)) return false;
+                if (source.size() == 1 && source[0].first == 0 && source[0].second == UINT64_MAX) {
+                    if (count == 1) {
+                        bins.push_back(source);
+                        return true;
+                    }
+                    const uint64_t divisor = static_cast<uint64_t>(count);
+                    uint64_t perBin = UINT64_MAX / divisor;
+                    uint64_t remainder = UINT64_MAX % divisor;
+                    if (++remainder == divisor) {
+                        ++perBin;
+                        remainder = 0;
+                    }
+                    uint64_t current = 0;
+                    for (int bin = 0; bin < count; ++bin) {
+                        const uint64_t take = bin == count - 1 ? perBin + remainder : perBin;
+                        const uint64_t high = bin == count - 1 ? UINT64_MAX : current + take - 1;
+                        bins.push_back({{current, high}});
+                        if (bin != count - 1) current = high + 1;
+                    }
+                    return true;
+                }
+                uint64_t total = 0;
+                for (const auto& range : source) {
+                    const uint64_t size = range.second - range.first + 1;
+                    if (size > UINT64_MAX - total) return false;
+                    total += size;
+                }
+                const uint64_t perBin
+                    = std::max<uint64_t>(1, total / static_cast<uint64_t>(count));
+                uint64_t left = total;
+                size_t interval = 0;
+                uint64_t current = source.empty() ? 0 : source.front().first;
+                for (int bin = 0; bin < count; ++bin) {
+                    uint64_t take = bin == count - 1 ? left : std::min(perBin, left);
+                    left -= take;
+                    std::vector<std::pair<uint64_t, uint64_t>> slot;
+                    while (take) {
+                        const uint64_t available = source[interval].second - current + 1;
+                        const uint64_t amount = std::min(take, available);
+                        slot.emplace_back(current, current + amount - 1);
+                        take -= amount;
+                        current += amount;
+                        if (current > source[interval].second && ++interval < source.size())
+                            current = source[interval].first;
+                    }
+                    bins.push_back(std::move(slot));
+                }
+                return true;
             }
             return false;
         }
@@ -1090,7 +1150,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     bool generateConstructorRangeBins(AstCoverpoint* coverpointp, AstNodeExpr* exprp,
                                       int atLeastValue, int weight, int goal) {
         AstCoverBin* const binp = VN_CAST(coverpointp->binsp(), CoverBin);
-        if (!binp || binp->nextp() || !binp->isArray() || !VN_IS(binp->arraySizep(), Unbounded)
+        const AstConst* const arraySizep
+            = binp && binp->isArray() ? VN_CAST(binp->arraySizep(), Const) : nullptr;
+        const bool sizedOne = arraySizep && arraySizep->toSInt() == 1;
+        if (!binp || binp->nextp() || !binp->isArray()
+            || (!VN_IS(binp->arraySizep(), Unbounded) && !sizedOne)
             || !binp->binsType().binIsNormal() || m_binFilters.count(binp) || binp->transp()
             || !VN_IS(binp->rangesp(), InsideRange) || binp->rangesp()->nextp()
             || exprp->width() > 64)
@@ -1111,7 +1175,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         AstNodeExpr* const lop = rangep->lhsp()->cloneTree(false);
         AstNodeExpr* const hip = rangep->rhsp()->cloneTree(false);
         ConstructorBinRefRewriter rewrite{argMembers};
-        const bool supported = rewrite.rewrite(lop) && rewrite.rewrite(hip) && rewrite.sawMember();
+        const bool supported
+            = m_enclosingHandlep
+              || (rewrite.rewrite(lop) && rewrite.rewrite(hip) && rewrite.sawMember());
         if (!supported) {
             lop->deleteTree();
             hip->deleteTree();
@@ -1138,22 +1204,28 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_constructorp->addStmtsp(
             new AstAssign{fl, memberRef(fl, hipVar, VAccess::WRITE), hiValuep});
 
-        AstCStmt* const countp = new AstCStmt{fl};
         const string compareType = exprp->dtypep()->isSigned() ? "int64_t" : "uint64_t";
-        countp->add("{ const bool __VinOrder = (static_cast<" + compareType + ">(");
-        countp->add(memberRef(fl, hipVar));
-        countp->add(") >= static_cast<" + compareType + ">(");
-        countp->add(memberRef(fl, lopVar));
-        countp->add(")); const uint64_t __Vsize = __VinOrder ? (");
-        countp->add(memberRef(fl, hipVar));
-        countp->add(" - ");
-        countp->add(memberRef(fl, lopVar));
-        countp->add(" + 1ULL) : 0ULL; if (__Vsize > " + std::to_string(COVER_BINS_LIMIT));
-        countp->add(" || (__VinOrder && !__Vsize)) "
-                    "VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Dynamic coverage bin range exceeds "
-                    "limit\"); ");
-        countp->add(memberRef(fl, countVar, VAccess::WRITE));
-        countp->add(" = static_cast<uint32_t>(__Vsize); }");
+        AstCStmt* const countp = new AstCStmt{fl};
+        if (sizedOne) {
+            countp->add(memberRef(fl, countVar, VAccess::WRITE));
+            countp->add(" = 1;");
+        } else {
+            countp->add("{ const bool __VinOrder = ");
+            countp->add(exprp->isSigned()
+                            ? static_cast<AstNodeExpr*>(
+                                  new AstGteS{fl, memberRef(fl, hipVar), memberRef(fl, lopVar)})
+                            : static_cast<AstNodeExpr*>(
+                                  new AstGte{fl, memberRef(fl, hipVar), memberRef(fl, lopVar)}));
+            countp->add("; const uint64_t __Vsize = __VinOrder ? (");
+            countp->add(memberRef(fl, hipVar));
+            countp->add(" - ");
+            countp->add(memberRef(fl, lopVar));
+            countp->add(" + 1ULL) : 0ULL; if (__Vsize > " + std::to_string(COVER_BINS_LIMIT));
+            countp->add(" || (__VinOrder && !__Vsize)) VL_FATAL_MT(__FILE__, __LINE__, \"\", "
+                        "\"Dynamic coverage bin range exceeds limit\"); ");
+            countp->add(memberRef(fl, countVar, VAccess::WRITE));
+            countp->add(" = static_cast<uint32_t>(__Vsize); }");
+        }
         m_constructorp->addStmtsp(countp);
 
         if (AstNodeExpr* const iffp = coverpointp->iffp()) {
@@ -1195,9 +1267,13 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         samplep->add(memberRef(fl, hipVar));
         samplep->add(")) ");
         samplep->add(memberRef(fl, cpVarp));
-        samplep->add(".incrementBin(static_cast<uint32_t>(__Vvalue - ");
-        samplep->add(memberRef(fl, lopVar));
-        samplep->add(")); }");
+        if (sizedOne) {
+            samplep->add(".incrementBin(0); }");
+        } else {
+            samplep->add(".incrementBin(static_cast<uint32_t>(__Vvalue - ");
+            samplep->add(memberRef(fl, lopVar));
+            samplep->add(")); }");
+        }
         m_sampleFuncp->addStmtsp(samplep);
 
         const bool prot = v3Global.opt.protectIds();
@@ -1221,6 +1297,312 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                     + std::to_string(fl->lineno()) + ", " + std::to_string(fl->firstColumn())
                     + ");");
         m_constructorp->addStmtsp(namerp);
+        if (v3Global.opt.coverage()) {
+            const string page
+                = VIdProtect::protectIf("v_covergroup/" + m_covergroupp->name(), prot);
+            AstCStmt* const regp = new AstCStmt{fl};
+            regp->add(memberRef(fl, cpVarp));
+            regp->add(".registerBins(vlSymsp->_vm_contextp__->coveragep(), \"" + page + "\", "
+                      + (m_covergroupp->cgPerInstance() ? "true" : "false") + ");");
+            m_constructorp->addStmtsp(regp);
+        }
+        return true;
+    }
+
+    // Multiple unsized array bins with enclosing-object expressions have per-instance bin counts
+    // and offsets.  Build one value vector per source bin at covergroup construction, then use the
+    // accumulated vector sizes for runtime naming and sampling.  Constant singleton bins may be
+    // mixed in; this is the common VIP pattern: one bin covers zero, one array [1:limit-1], and
+    // another array covers the limit itself.
+    bool generateEmbeddedMultiArrayBins(AstCoverpoint* coverpointp, AstNodeExpr* exprp,
+                                        int atLeastValue, int weight, int goal) {
+        if (!m_enclosingHandlep || exprp->width() > 64) return false;
+        std::vector<AstCoverBin*> bins;
+        bool hasDynamicExpr = false;
+        for (AstNode* nodep = coverpointp->binsp(); nodep; nodep = nodep->nextp()) {
+            AstCoverBin* const binp = VN_CAST(nodep, CoverBin);
+            if (!binp || !binp->binsType().binIsNormal() || binp->transp() || binp->isWildcard()
+                || !binp->rangesp() || m_binFilters.count(binp))
+                return false;
+            if (binp->isArray()) {
+                if (!VN_IS(binp->arraySizep(), Unbounded)) return false;
+            } else if (binp->rangesp()->nextp() || !VN_IS(binp->rangesp(), Const)) {
+                return false;
+            }
+            for (AstNode* rangep = binp->rangesp(); rangep; rangep = rangep->nextp()) {
+                if (AstInsideRange* const insidep = VN_CAST(rangep, InsideRange)) {
+                    if (VN_IS(insidep->lhsp(), Unbounded) || VN_IS(insidep->rhsp(), Unbounded))
+                        return false;
+                    if (!VN_IS(insidep->lhsp(), Const) || !VN_IS(insidep->rhsp(), Const))
+                        hasDynamicExpr = true;
+                } else if (VN_IS(rangep, NodeExpr)) {
+                    if (!VN_IS(rangep, Const)) hasDynamicExpr = true;
+                } else {
+                    return false;
+                }
+            }
+            bins.push_back(binp);
+        }
+        if (bins.size() < 2 || !hasDynamicExpr) return false;
+
+        FileLine* const fl = coverpointp->fileline();
+        const string suffix = sanitizeGeneratedName(coverpointp->name());
+        AstCDType* const valuesDTypep = new AstCDType{fl, "std::vector<uint64_t>"};
+        v3Global.rootp()->typeTablep()->addTypesp(valuesDTypep);
+        std::vector<AstVar*> valuesVars;
+        for (size_t binIndex = 0; binIndex < bins.size(); ++binIndex) {
+            AstCoverBin* const binp = bins[binIndex];
+            AstVar* const valuesVarp = new AstVar{
+                binp->fileline(), VVarType::MEMBER,
+                "__VdynValues_" + suffix + "_" + std::to_string(binIndex), valuesDTypep};
+            valuesVarp->isStatic(false);
+            m_covergroupp->addMembersp(valuesVarp);
+            valuesVars.push_back(valuesVarp);
+            for (AstNode* rangep = binp->rangesp(); rangep; rangep = rangep->nextp()) {
+                AstCStmt* const initp = new AstCStmt{rangep->fileline()};
+                if (AstInsideRange* const insidep = VN_CAST(rangep, InsideRange)) {
+                    initp->add("{ const uint64_t __Vlo = static_cast<uint64_t>(");
+                    initp->add(insidep->lhsp()->cloneTree(false));
+                    initp->add("); const uint64_t __Vhi = static_cast<uint64_t>(");
+                    initp->add(insidep->rhsp()->cloneTree(false));
+                    initp->add("); if ((__Vhi >= __Vlo) && ((__Vhi - __Vlo) >= "
+                               + std::to_string(COVER_BINS_LIMIT)
+                               + "ULL)) VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Dynamic "
+                                 "coverage bin range exceeds limit\"); for (uint64_t __Vvalue = "
+                                 "__Vlo; __Vvalue <= __Vhi; ++__Vvalue) { ");
+                    initp->add(memberRef(fl, valuesVarp, VAccess::READWRITE));
+                    initp->add(".push_back(__Vvalue); if (__Vvalue == UINT64_MAX) break; } }");
+                } else {
+                    initp->add("{ const uint64_t __Vvalue = static_cast<uint64_t>(");
+                    initp->add(VN_AS(rangep, NodeExpr)->cloneTree(false));
+                    initp->add("); ");
+                    initp->add(memberRef(fl, valuesVarp, VAccess::READWRITE));
+                    initp->add(".push_back(__Vvalue); }");
+                }
+                m_constructorp->addStmtsp(initp);
+            }
+            AstCStmt* const limitp = new AstCStmt{binp->fileline()};
+            limitp->add("if (");
+            limitp->add(memberRef(fl, valuesVarp));
+            limitp->add(".size() > " + std::to_string(COVER_BINS_LIMIT)
+                        + "ULL) VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Dynamic coverage "
+                          "bin array exceeds limit\");");
+            m_constructorp->addStmtsp(limitp);
+        }
+
+        if (AstNodeExpr* const iffp = coverpointp->iffp()) {
+            coverpointp->iffp(captureIffToTemp(iffp, "__VcpIff_" + suffix));
+        }
+        const bool crossFed = m_crossedCpNames.count(coverpointp->name()) != 0;
+        AstVar* const cpVarp
+            = new AstVar{fl, VVarType::MEMBER, "__Vcp_" + coverpointp->name(),
+                         vlCoverpointType(fl, crossFed ? static_cast<int>(bins.size()) : 1)};
+        cpVarp->isStatic(false);
+        m_covergroupp->addMembersp(cpVarp);
+        m_cpVars.push_back(cpVarp);
+        m_cpVarMap[coverpointp->name()] = cpVarp;
+
+        AstCStmt* const samplep = new AstCStmt{fl};
+        if (crossFed) {
+            samplep->add(memberRef(fl, cpVarp));
+            samplep->add(".clearHitList(); ");
+        }
+        if (AstNodeExpr* const iffp = coverpointp->iffp()) {
+            samplep->add("if (");
+            samplep->add(iffp->cloneTree(false));
+            samplep->add(") ");
+        }
+        samplep->add("{ const uint64_t __Vsample = static_cast<uint64_t>(");
+        samplep->add(exprp->cloneTree(false));
+        samplep->add("); uint32_t __Voffset = 0; ");
+        for (size_t binIndex = 0; binIndex < bins.size(); ++binIndex) {
+            AstCoverBin* const binp = bins[binIndex];
+            AstVar* const valuesVarp = valuesVars[binIndex];
+            if (AstNodeExpr* const iffp = binp->iffp()) {
+                samplep->add("if (");
+                samplep->add(iffp->cloneTree(false));
+                samplep->add(") { ");
+            }
+            samplep->add("for (uint32_t __Vi = 0; __Vi < ");
+            samplep->add(memberRef(fl, valuesVarp));
+            samplep->add(".size(); ++__Vi) { if (__Vsample == ");
+            samplep->add(memberRef(fl, valuesVarp));
+            samplep->add("[__Vi]) { ");
+            samplep->add(memberRef(fl, cpVarp));
+            samplep->add(".incrementBin(__Voffset + __Vi); break; } } ");
+            if (binp->iffp()) samplep->add("} ");
+            samplep->add("__Voffset += static_cast<uint32_t>(");
+            samplep->add(memberRef(fl, valuesVarp));
+            samplep->add(".size()); ");
+        }
+        samplep->add("}");
+        m_sampleFuncp->addStmtsp(samplep);
+
+        const bool prot = v3Global.opt.protectIds();
+        const string hier
+            = VIdProtect::protectWordsIf(m_covergroupp->name() + "." + coverpointp->name(), prot);
+        AstCStmt* const initp = new AstCStmt{fl};
+        initp->add(memberRef(fl, cpVarp));
+        initp->add(".init(\"" + hier + "\", " + std::to_string(atLeastValue)
+                   + ", static_cast<uint32_t>(0");
+        for (AstVar* const valuesVarp : valuesVars) {
+            initp->add(" + ");
+            initp->add(memberRef(fl, valuesVarp));
+            initp->add(".size()");
+        }
+        initp->add(")); ");
+        initp->add(memberRef(fl, cpVarp));
+        initp->add(".setScoring(" + std::to_string(weight) + ", " + std::to_string(goal) + "); ");
+        for (size_t binIndex = 0; binIndex < bins.size(); ++binIndex) {
+            AstCoverBin* const binp = bins[binIndex];
+            initp->add(memberRef(fl, cpVarp));
+            if (binp->isArray()) {
+                initp->add(".addArrayNamer(" + string{binp->binsType().binSetEnum()} + ", ");
+                initp->add(memberRef(fl, valuesVars[binIndex]));
+                initp->add(".size(), \"");
+            } else {
+                initp->add(".addSingleNamer(" + string{binp->binsType().binSetEnum()} + ", \"");
+            }
+            initp->add(VIdProtect::protectWordsIf(binp->name(), prot) + "\", \""
+                       + VIdProtect::protectIf(binp->fileline()->filename(), prot) + "\", "
+                       + std::to_string(binp->fileline()->lineno()) + ", "
+                       + std::to_string(binp->fileline()->firstColumn()) + "); ");
+        }
+        m_constructorp->addStmtsp(initp);
+        initCoverpointOptions(coverpointp, cpVarp, atLeastValue, weight, goal);
+        if (v3Global.opt.coverage()) {
+            const string page
+                = VIdProtect::protectIf("v_covergroup/" + m_covergroupp->name(), prot);
+            AstCStmt* const regp = new AstCStmt{fl};
+            regp->add(memberRef(fl, cpVarp));
+            regp->add(".registerBins(vlSymsp->_vm_contextp__->coveragep(), \"" + page + "\", "
+                      + (m_covergroupp->cgPerInstance() ? "true" : "false") + ");");
+            m_constructorp->addStmtsp(regp);
+        }
+        return true;
+    }
+
+    // An unsized array bin with enclosing-object bounds has a per-instance number of bins.
+    // Build its selected value list in the embedded covergroup constructor, then use that list
+    // both to size the runtime coverpoint and to map samples to array-bin indexes.  Restrict this
+    // path to a coverpoint whose sole bin is the dynamic array; other forms retain their existing
+    // diagnostics rather than silently changing bin numbering.
+    bool generateEmbeddedRangeArrayBins(AstCoverpoint* coverpointp, AstNodeExpr* exprp,
+                                        int atLeastValue, int weight, int goal) {
+        AstCoverBin* const binp = VN_CAST(coverpointp->binsp(), CoverBin);
+        if (!m_enclosingHandlep || !binp || binp->nextp() || !binp->isArray()
+            || !VN_IS(binp->arraySizep(), Unbounded) || !binp->binsType().binIsNormal()
+            || binp->transp() || binp->isWildcard() || !VN_IS(binp->rangesp(), InsideRange)
+            || binp->rangesp()->nextp() || exprp->width() > 64)
+            return false;
+        AstInsideRange* const rangep = VN_AS(binp->rangesp(), InsideRange);
+        if (VN_IS(rangep->lhsp(), Unbounded) || VN_IS(rangep->rhsp(), Unbounded)) return false;
+        if (VN_IS(rangep->lhsp(), Const) && VN_IS(rangep->rhsp(), Const)) return false;
+
+        FileLine* const fl = binp->fileline();
+        const string suffix = sanitizeGeneratedName(coverpointp->name());
+        AstCDType* const valuesDTypep = new AstCDType{fl, "std::vector<uint64_t>"};
+        v3Global.rootp()->typeTablep()->addTypesp(valuesDTypep);
+        AstVar* const valuesVarp
+            = new AstVar{fl, VVarType::MEMBER, "__VdynValues_" + suffix, valuesDTypep};
+        valuesVarp->isStatic(false);
+        m_covergroupp->addMembersp(valuesVarp);
+
+        AstNodeExpr* filterp = nullptr;
+        const auto filterIt = m_binFilters.find(binp);
+        if (filterIt != m_binFilters.end()) {
+            filterp = VN_AS(filterIt->second->exprp()->cloneTree(false), NodeExpr);
+            AstCExpr* const itemp = new AstCExpr{fl, "__Vvalue"};
+            itemp->dtypeFrom(exprp);
+            if (VN_IS(filterp, LambdaArgRef)) {
+                filterp->deleteTree();
+                filterp = itemp;
+            } else {
+                const CoverBinItemSubstituter substituter{filterp, itemp};
+                itemp->deleteTree();
+                if (substituter.unsupported()) {
+                    filterp->deleteTree();
+                    return false;
+                }
+            }
+        }
+
+        AstCStmt* const valuesInitp = new AstCStmt{fl};
+        valuesInitp->add("{ const uint64_t __Vlo = static_cast<uint64_t>(");
+        valuesInitp->add(rangep->lhsp()->cloneTree(false));
+        valuesInitp->add("); const uint64_t __Vhi = static_cast<uint64_t>(");
+        valuesInitp->add(rangep->rhsp()->cloneTree(false));
+        valuesInitp->add("); if ((__Vhi >= __Vlo) && ((__Vhi - __Vlo) >= "
+                         + std::to_string(COVER_BINS_LIMIT)
+                         + "ULL)) VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Dynamic coverage "
+                           "bin range exceeds limit\"); for (uint64_t __Vvalue = __Vlo; "
+                           "__Vvalue <= __Vhi; ++__Vvalue) { if (");
+        if (filterp) {
+            valuesInitp->add(filterp);
+        } else {
+            valuesInitp->add("true");
+        }
+        valuesInitp->add(") { ");
+        valuesInitp->add(memberRef(fl, valuesVarp, VAccess::READWRITE));
+        valuesInitp->add(".push_back(__Vvalue); } if (__Vvalue == UINT64_MAX) break; } }");
+        m_constructorp->addStmtsp(valuesInitp);
+
+        if (AstNodeExpr* const iffp = coverpointp->iffp()) {
+            coverpointp->iffp(captureIffToTemp(iffp, "__VcpIff_" + suffix));
+        }
+        const bool crossFed = m_crossedCpNames.count(coverpointp->name()) != 0;
+        AstVar* const cpVarp = new AstVar{fl, VVarType::MEMBER, "__Vcp_" + coverpointp->name(),
+                                          vlCoverpointType(fl, 1)};
+        cpVarp->isStatic(false);
+        m_covergroupp->addMembersp(cpVarp);
+        m_cpVars.push_back(cpVarp);
+        m_cpVarMap[coverpointp->name()] = cpVarp;
+
+        AstCStmt* const samplep = new AstCStmt{fl};
+        if (crossFed) {
+            samplep->add(memberRef(fl, cpVarp));
+            samplep->add(".clearHitList(); ");
+        }
+        if (AstNodeExpr* const iffp = coverpointp->iffp()) {
+            samplep->add("if (");
+            samplep->add(iffp->cloneTree(false));
+            samplep->add(") ");
+        }
+        if (AstNodeExpr* const iffp = binp->iffp()) {
+            samplep->add("if (");
+            samplep->add(iffp->cloneTree(false));
+            samplep->add(") ");
+        }
+        samplep->add("{ const uint64_t __Vsample = static_cast<uint64_t>(");
+        samplep->add(exprp->cloneTree(false));
+        samplep->add("); for (uint32_t __Vi = 0; __Vi < ");
+        samplep->add(memberRef(fl, valuesVarp));
+        samplep->add(".size(); ++__Vi) { if (__Vsample == ");
+        samplep->add(memberRef(fl, valuesVarp));
+        samplep->add("[__Vi]) { ");
+        samplep->add(memberRef(fl, cpVarp));
+        samplep->add(".incrementBin(__Vi); break; } } }");
+        m_sampleFuncp->addStmtsp(samplep);
+
+        const bool prot = v3Global.opt.protectIds();
+        const string hier
+            = VIdProtect::protectWordsIf(m_covergroupp->name() + "." + coverpointp->name(), prot);
+        AstCStmt* const initp = new AstCStmt{fl};
+        initp->add(memberRef(fl, cpVarp));
+        initp->add(".init(\"" + hier + "\", " + std::to_string(atLeastValue) + ", ");
+        initp->add(memberRef(fl, valuesVarp));
+        initp->add(".size()); ");
+        initp->add(memberRef(fl, cpVarp));
+        initp->add(".setScoring(" + std::to_string(weight) + ", " + std::to_string(goal) + "); ");
+        initp->add(memberRef(fl, cpVarp));
+        initp->add(".addArrayNamer(" + string{binp->binsType().binSetEnum()} + ", ");
+        initp->add(memberRef(fl, valuesVarp));
+        initp->add(".size(), \"" + VIdProtect::protectWordsIf(binp->name(), prot) + "\", \""
+                   + VIdProtect::protectIf(fl->filename(), prot) + "\", "
+                   + std::to_string(fl->lineno()) + ", " + std::to_string(fl->firstColumn())
+                   + ");");
+        m_constructorp->addStmtsp(initp);
+        initCoverpointOptions(coverpointp, cpVarp, atLeastValue, weight, goal);
         if (v3Global.opt.coverage()) {
             const string page
                 = VIdProtect::protectIf("v_covergroup/" + m_covergroupp->name(), prot);
@@ -1320,9 +1702,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     bool symbolicArrayIntervals(AstCoverBin* binp, AstNodeExpr* exprp,
                                 std::vector<std::pair<uint64_t, uint64_t>>& selected) {
         const int width = exprp->width();
-        if (width < 1 || width >= 64 || exprp->isSigned() || exprp->dtypep()->isFourstate())
-            return false;
-        const uint64_t maxVal = (1ULL << width) - 1;
+        if (width < 1 || width > 64 || exprp->isSigned()) return false;
+        const uint64_t maxVal = width == 64 ? UINT64_MAX : (1ULL << width) - 1;
         std::vector<std::pair<uint64_t, uint64_t>> source;
         if (!extractRangeIntervals(binp, maxVal, source)) return false;
         std::vector<uint64_t> points;
@@ -1361,6 +1742,51 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                                std::vector<AstCStmt*>& namerStmts) {
         std::vector<std::pair<uint64_t, uint64_t>> selected;
         if (!symbolicArrayIntervals(binp, exprp, selected)) return false;
+        // The cardinality of the full 64-bit domain is 2^64, which cannot be represented in a
+        // uint64_t.  Partition that domain directly.  This also avoids enumerating the source
+        // range, as required for constructs such as bins b[16] =
+        // {[64'h0:64'hffff_ffff_ffff_ffff]}.
+        if (exprp->width() == 64 && selected.size() == 1 && selected[0].first == 0
+            && selected[0].second == UINT64_MAX) {
+            namerStmts.push_back(makeNamer(cpVarp, binp, count));
+            if (count == 1) {
+                V3Number loNum{binp->fileline(), 64, 0};
+                V3Number hiNum{binp->fileline(), 64, 0};
+                loNum.setQuad(0);
+                hiNum.setQuad(UINT64_MAX);
+                AstConst* const lop = new AstConst{binp->fileline(), loNum};
+                AstConst* const hip = new AstConst{binp->fileline(), hiNum};
+                emitConvHitIf(coverpointp, binp, cpVarp, idx++,
+                              makeRangeCondition(binp->fileline(), exprp, lop, hip));
+                lop->deleteTree();
+                hip->deleteTree();
+                return true;
+            }
+            const uint64_t divisor = static_cast<uint64_t>(count);
+            uint64_t perBin = UINT64_MAX / divisor;
+            uint64_t remainder = UINT64_MAX % divisor;
+            if (++remainder == divisor) {
+                ++perBin;
+                remainder = 0;
+            }
+            uint64_t current = 0;
+            for (int bin = 0; bin < count; ++bin) {
+                const uint64_t take = bin == count - 1 ? perBin + remainder : perBin;
+                const uint64_t high = bin == count - 1 ? UINT64_MAX : current + take - 1;
+                V3Number loNum{binp->fileline(), 64, 0};
+                V3Number hiNum{binp->fileline(), 64, 0};
+                loNum.setQuad(current);
+                hiNum.setQuad(high);
+                AstConst* const lop = new AstConst{binp->fileline(), loNum};
+                AstConst* const hip = new AstConst{binp->fileline(), hiNum};
+                emitConvHitIf(coverpointp, binp, cpVarp, idx++,
+                              makeRangeCondition(binp->fileline(), exprp, lop, hip));
+                lop->deleteTree();
+                hip->deleteTree();
+                if (bin != count - 1) current = high + 1;
+            }
+            return true;
+        }
         uint64_t total = 0;
         for (const auto& range : selected) {
             const uint64_t size = range.second - range.first + 1;
@@ -1986,6 +2412,59 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return new AstLte{fl, exprp->cloneTree(false), widep};
     }
 
+    // As above, but for a value captured when an embedded covergroup is constructed.  Width
+    // resolution has already run, and the captured member retains the source expression's type.
+    // These comparisons are introduced after V3Width, so explicitly size both operands.
+    // Do not truncate a wide bound to the sampled value's width: an out-of-domain bound must
+    // remain out of domain (rather than wrapping into a matching value).
+    static AstNodeExpr* newRangeOperand(FileLine* fl, AstNodeExpr* exprp, int width,
+                                        bool isSigned) {
+        AstNodeExpr* const clonep = exprp->cloneTree(false);
+        if (exprp->width() == width) return clonep;
+        if (isSigned) return new AstExtendS{fl, clonep, width};
+        return new AstExtend{fl, clonep, width};
+    }
+
+    // As for ranges, constructor-dependent singleton values may be wider than the sample.
+    // Keep case equality so X/Z samples cannot match ordinary two-state values.
+    static AstNodeExpr* newDynamicBinEquality(FileLine* fl, AstNodeExpr* exprp,
+                                              AstNodeExpr* valuep) {
+        const int width = std::max(exprp->width(), valuep->width());
+        const bool isSigned = exprp->isSigned();
+        return new AstEqCase{fl, newRangeOperand(fl, exprp, width, isSigned),
+                             newRangeOperand(fl, valuep, width, isSigned)};
+    }
+
+    AstNodeExpr* makeDynamicRangeCondition(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* minp,
+                                           AstNodeExpr* maxp) {
+        const int width = std::max({exprp->width(), minp->width(), maxp->width()});
+        const bool isSigned = exprp->isSigned();
+        AstNodeExpr* const lowerValuep = newRangeOperand(fl, exprp, width, isSigned);
+        AstNodeExpr* const upperValuep = newRangeOperand(fl, exprp, width, isSigned);
+        AstNodeExpr* const lowerp = newRangeOperand(fl, minp, width, isSigned);
+        AstNodeExpr* const upperp = newRangeOperand(fl, maxp, width, isSigned);
+        if (isSigned) {
+            return new AstAnd{fl, new AstGteS{fl, lowerValuep, lowerp},
+                              new AstLteS{fl, upperValuep, upperp}};
+        }
+        return new AstAnd{fl, new AstGte{fl, lowerValuep, lowerp},
+                          new AstLte{fl, upperValuep, upperp}};
+    }
+
+    AstNodeExpr* makeDynamicOpenRangeCondition(FileLine* fl, AstNodeExpr* exprp,
+                                               AstNodeExpr* boundp, bool isLowerBound) {
+        const int width = std::max(exprp->width(), boundp->width());
+        const bool isSigned = exprp->isSigned();
+        AstNodeExpr* const valuep = newRangeOperand(fl, exprp, width, isSigned);
+        AstNodeExpr* const limitp = newRangeOperand(fl, boundp, width, isSigned);
+        if (isLowerBound) {
+            if (isSigned) return new AstGteS{fl, valuep, limitp};
+            return new AstGte{fl, valuep, limitp};
+        }
+        if (isSigned) return new AstLteS{fl, valuep, limitp};
+        return new AstLte{fl, valuep, limitp};
+    }
+
     // Build condition for a single transition item.
     // Returns expression that checks if exprp matches the item's value/range list.
     // Overload for when the expression is a variable read -- creates and manages the VarRef
@@ -2375,6 +2854,24 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         generateCross(crossp);
     }
 
+    // IEEE 1800-2023 19.5: a non-constant bin expression is evaluated when the covergroup
+    // instance is constructed.  Embedded covergroups are represented as sibling classes; their
+    // hidden enclosing pointer is initialized at the start of the constructor, before these
+    // generated snapshots.  Return null for a non-embedded covergroup, preserving the diagnostic
+    // for expressions that are not legal per-instance constants.
+    AstNodeExpr* freezeEmbeddedBinExpr(AstNodeExpr* exprp) {
+        if (!exprp || !m_enclosingHandlep) return nullptr;
+        FileLine* const fl = exprp->fileline();
+        AstVar* const boundp
+            = new AstVar{fl, VVarType::MEMBER, "__VbinBound_" + std::to_string(m_binBoundIndex++),
+                         exprp->dtypep()};
+        boundp->isStatic(false);
+        m_covergroupp->addMembersp(boundp);
+        m_constructorp->addStmtsp(
+            new AstAssign{fl, memberRef(fl, boundp, VAccess::WRITE), exprp->cloneTree(false)});
+        return memberRef(fl, boundp);
+    }
+
     AstNodeExpr* buildBinCondition(AstCoverBin* binp, AstNodeExpr* exprp) {
         // Get the range list from the bin
         AstNode* const rangep = binp->rangesp();
@@ -2403,9 +2900,17 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                     if (loUnbounded && hiUnbounded) {
                         rangeCondp = new AstConst{irp->fileline(), AstConst::BitTrue{}};
                     } else if (!boundp) {
-                        irp->v3error("Non-constant expression in bin range; "
-                                     "range bounds must be constants");
-                        return nullptr;
+                        AstNodeExpr* const dynamicp
+                            = freezeEmbeddedBinExpr(hiUnbounded ? minExprp : maxExprp);
+                        if (!dynamicp) {
+                            irp->v3error("Non-constant expression in bin range; "
+                                         "range bounds must be constants");
+                            return nullptr;
+                        }
+                        rangeCondp
+                            = makeDynamicOpenRangeCondition(irp->fileline(), exprp, dynamicp,
+                                                            /*isLowerBound=*/hiUnbounded);
+                        VL_DO_DANGLING(pushDeletep(dynamicp), dynamicp);
                     } else if (boundp->num().isFourState()) {
                         irp->v3error("Four-state (x/z) value in bin range bound; "
                                      "range bounds must be two-state constants");
@@ -2415,20 +2920,33 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                                                             /*isLowerBound=*/hiUnbounded);
                     }
                 } else if (!minConstp || !maxConstp) {
-                    irp->v3error("Non-constant expression in bin range; "
-                                 "range bounds must be constants");
-                    return nullptr;
+                    AstNodeExpr* const minBoundp
+                        = minConstp ? minExprp->cloneTree(false) : freezeEmbeddedBinExpr(minExprp);
+                    AstNodeExpr* const maxBoundp
+                        = maxConstp ? maxExprp->cloneTree(false) : freezeEmbeddedBinExpr(maxExprp);
+                    if (!minBoundp || !maxBoundp) {
+                        if (minBoundp) VL_DO_DANGLING(pushDeletep(minBoundp), minBoundp);
+                        if (maxBoundp) VL_DO_DANGLING(pushDeletep(maxBoundp), maxBoundp);
+                        irp->v3error("Non-constant expression in bin range; "
+                                     "range bounds must be constants");
+                        return nullptr;
+                    }
+                    rangeCondp
+                        = makeDynamicRangeCondition(irp->fileline(), exprp, minBoundp, maxBoundp);
+                    VL_DO_DANGLING(pushDeletep(minBoundp), minBoundp);
+                    VL_DO_DANGLING(pushDeletep(maxBoundp), maxBoundp);
                 } else if (minConstp->num().isFourState() || maxConstp->num().isFourState()) {
                     irp->v3error("Four-state (x/z) value in bin range bound; "
                                  "range bounds must be two-state constants");
                     return nullptr;
-                } else if (minConstp->toUQuad() == maxConstp->toUQuad()) {
+                } else if (minConstp->num().isCaseEq(maxConstp->num())) {
                     // Single value
                     if (isWildcard) {
                         rangeCondp = buildWildcardCondition(binp, exprp, minConstp);
                     } else {
-                        rangeCondp = new AstEqCase{binp->fileline(), exprp->cloneTree(false),
-                                                   minExprp->cloneTree(false)};
+                        rangeCondp = new AstEqCase{
+                            binp->fileline(), exprp->cloneTree(false),
+                            widenConst(binp->fileline(), minConstp, exprp->widthMin())};
                     }
                 } else {
                     rangeCondp = makeRangeCondition(irp->fileline(), exprp, minExprp, maxExprp);
@@ -2437,8 +2955,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 if (isWildcard) {
                     rangeCondp = buildWildcardCondition(binp, exprp, constp);
                 } else {
-                    rangeCondp = new AstEqCase{binp->fileline(), exprp->cloneTree(false),
-                                               constp->cloneTree(false)};
+                    rangeCondp
+                        = new AstEqCase{binp->fileline(), exprp->cloneTree(false),
+                                        widenConst(binp->fileline(), constp, exprp->widthMin())};
                 }
             } else if (AstVarRef* const refp = VN_CAST(currRangep, VarRef)) {
                 // IEEE 1800-2023 19.5 permits a covergroup constructor
@@ -2463,12 +2982,19 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 AstVar* const memberp
                     = VN_CAST(m_memberMap.findMember(m_covergroupp, refp->varp()->name()), Var);
                 UASSERT_OBJ(memberp, refp, "Covergroup constructor argument member missing");
-                rangeCondp = new AstEqCase{binp->fileline(), exprp->cloneTree(false),
-                                           memberRef(refp->fileline(), memberp)};
+                AstNodeExpr* const valuep = memberRef(refp->fileline(), memberp);
+                rangeCondp = newDynamicBinEquality(binp->fileline(), exprp, valuep);
+                VL_DO_DANGLING(pushDeletep(valuep), valuep);
             } else {
-                currRangep->v3error(
-                    "Non-constant expression in bin range; values must be constants");
-                return nullptr;
+                AstNodeExpr* const dynamicp = freezeEmbeddedBinExpr(VN_CAST(currRangep, NodeExpr));
+                if (!dynamicp || isWildcard) {
+                    if (dynamicp) VL_DO_DANGLING(pushDeletep(dynamicp), dynamicp);
+                    currRangep->v3error(
+                        "Non-constant expression in bin range; values must be constants");
+                    return nullptr;
+                }
+                rangeCondp = newDynamicBinEquality(binp->fileline(), exprp, dynamicp);
+                VL_DO_DANGLING(pushDeletep(dynamicp), dynamicp);
             }
 
             UASSERT_OBJ(rangeCondp, binp, "rangeCondp is null after building range condition");
@@ -2684,6 +3210,23 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             = new AstMemberSel{fl, new AstVarRef{fl, handleVarp, VAccess::READ}, refp->varp()};
         selp->access(refp->access());
         refp->replaceWith(selp);
+        VL_DO_DANGLING(pushDeletep(refp), refp);
+    }
+
+    void rewriteFTaskRef(AstNodeFTaskRef* refp, AstVar* handleVarp) {
+        AstArg* argsp = refp->argsp();
+        if (argsp) argsp->unlinkFrBackWithNext();
+        AstMethodCall* const newp = new AstMethodCall{
+            refp->fileline(), new AstVarRef{refp->fileline(), handleVarp, VAccess::READ},
+            refp->name(), argsp};
+        newp->taskp(refp->taskp());
+        newp->classOrPackagep(refp->classOrPackagep());
+        newp->dtypeFrom(refp);
+        newp->didWidth(true);
+        if (AstWith* const withp = refp->withp()) newp->withp(withp->unlinkFrBack());
+        if (AstScopeName* const scopeNamep = refp->scopeNamep())
+            newp->scopeNamep(scopeNamep->unlinkFrBack());
+        refp->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(refp), refp);
     }
 
@@ -2923,11 +3466,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             iterateChildren(nodep);
         }
         void visit(AstVarRef* nodep) override {
-            if (!m_memberSelp) return;
             const auto it = m_replacements.find(nodep->varp());
             if (it != m_replacements.end()) {
-                nodep->varp(it->second);
-            } else if (m_constructorArgs.count(nodep->varp())) {
+                if (!m_memberSelp || VN_IS(nodep->varp()->dtypep()->skipRefp(), ClassRefDType)) {
+                    nodep->varp(it->second);
+                } else {
+                    m_offenderp = m_memberSelp;
+                }
+            } else if (m_memberSelp && m_constructorArgs.count(nodep->varp())) {
                 m_offenderp = m_memberSelp;
             }
         }
@@ -2953,11 +3499,13 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             AstVar* const varp = VN_CAST(stmtp, Var);
             if (!varp || !varp->isIO()) continue;
             constructorArgs.insert(varp);
-            if (!VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)) continue;
             AstVar* const memberp
                 = VN_CAST(m_memberMap.findMember(m_covergroupp, varp->name()), Var);
             UASSERT_OBJ(memberp && memberp->isClassMember(), varp,
                         "Covergroup constructor argument missing persistent member");
+            // A direct coverpoint reference resolves in the constructor's lexical scope and
+            // therefore initially points at the constructor argument.  Sampling happens after
+            // that argument is gone, so use the persistent covergroup member instead.
             replacements.emplace(varp, memberp);
         }
         FormalRefVisitor visitor{constructorArgs, replacements};
@@ -2975,10 +3523,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         // in coverpoint expressions").  The covergroup is lowered into a sibling class with
         // no implicit handle to the enclosing object, so such references would emit
         // uncompilable C++.  Add an explicit back-pointer member to the enclosing instance,
-        // route the member references through it, and initialize it right after the
-        // 'cgvar = new' construction.  The enclosing member values are only read in
-        // sample(), which runs after construction, so this ordering is safe.  Returns an invalid
-        // reference if an outer class member cannot be reached; otherwise returns an empty result.
+        // route the member references through it, and pass the enclosing object as a hidden
+        // constructor argument.  This makes the pointer available both to per-instance bin
+        // setup and to sample().  Returns an invalid reference if an outer class member cannot
+        // be reached; otherwise returns an empty result.
         if (!m_enclosingClassp) return nullptr;  // Offending refs require an enclosing class
 
         AstVarRef* invalidp = nullptr;
@@ -2990,6 +3538,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const std::set<const AstVar*> enclosingVars = enclosingInstanceVars();
         std::vector<AstVarRef*> refsToRewrite;
         std::vector<AstThisRef*> thisRefsToRewrite;
+        std::vector<AstNodeFTaskRef*> ftaskRefsToRewrite;
         const auto scan = [&](AstNode* rootp) {
             rootp->foreach([&](AstVarRef* refp) {
                 if (invalidp) return;
@@ -3011,6 +3560,15 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                     if (!offenderp) offenderp = refp;
                 }
             });
+            rootp->foreach([&](AstNodeFTaskRef* refp) {
+                if (!VN_IS(refp, FuncRef) && !VN_IS(refp, TaskRef)) return;
+                const AstNodeFTask* const taskp = refp->taskp();
+                if (!taskp || !taskp->classMethod() || taskp->isStatic()) return;
+                const AstClass* const classp = VN_CAST(refp->classOrPackagep(), Class);
+                if (!classp || !AstClass::isClassExtendedFrom(m_enclosingClassp, classp)) return;
+                ftaskRefsToRewrite.push_back(refp);
+                if (!offenderp) offenderp = refp;
+            });
         };
         for (AstCoverpoint* const cpp : m_coverpoints) scan(cpp);
         for (AstCoverCross* const crossp : m_coverCrosses) scan(crossp);
@@ -3026,21 +3584,42 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             = new AstVar{fl, VVarType::MEMBER, "__Vcg_enclosingp", enclDTypep};
         handleVarp->isStatic(false);
         m_covergroupp->addMembersp(handleVarp);
+        m_enclosingHandlep = handleVarp;
 
         // Route each enclosing-member reference through the back-pointer: 'm' -> 'h.m'.
         for (AstVarRef* const refp : refsToRewrite) { rewriteVarRef(refp, handleVarp); }
         for (AstThisRef* const refp : thisRefsToRewrite) { rewriteThisRef(refp, handleVarp); }
+        for (AstNodeFTaskRef* const refp : ftaskRefsToRewrite) {
+            rewriteFTaskRef(refp, handleVarp);
+        }
 
-        // Initialize the raw back-pointer after each construction.  With no construction site,
-        // the embedded covergroup handle remains null, so no back-pointer is observed.
+        // Pass the enclosing object as a hidden constructor argument.  Initializing the pointer
+        // at the start of the covergroup constructor lets generated per-instance bin setup use
+        // enclosing members before any coverpoint or cross runtime is initialized.
+        AstVar* const enclosingArgp
+            = new AstVar{fl, VVarType::BLOCKTEMP, "__Vcg_enclosing_arg", enclDTypep};
+        enclosingArgp->funcLocal(true);
+        enclosingArgp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        enclosingArgp->direction(VDirection::INPUT);
+        AstAssign* const initp = new AstAssign{fl, new AstVarRef{fl, handleVarp, VAccess::WRITE},
+                                               new AstVarRef{fl, enclosingArgp, VAccess::READ}};
+        static_cast<AstNode*>(enclosingArgp)->addNext(initp);
+        if (m_constructorp->stmtsp()) {
+            m_constructorp->stmtsp()->addHereThisAsNext(enclosingArgp);
+        } else {
+            m_constructorp->addStmtsp(enclosingArgp);
+        }
         for (AstNodeAssign* const constructp : constructps) {
             FileLine* const cfl = constructp->fileline();
-            AstMemberSel* const lhsp
-                = new AstMemberSel{cfl, constructp->lhsp()->cloneTree(false), handleVarp};
-            lhsp->access(VAccess::WRITE);
+            AstNew* const newp = VN_AS(constructp->rhsp(), New);
             AstCExpr* const thisp = new AstCExpr{cfl, "this"};
             thisp->dtypep(enclDTypep);
-            constructp->addNextHere(new AstAssign{cfl, lhsp, thisp});
+            AstArg* const argp = new AstArg{cfl, "", thisp};
+            if (newp->argsp()) {
+                newp->argsp()->addHereThisAsNext(argp);
+            } else {
+                newp->addArgsp(argp);
+            }
         }
         return nullptr;
     }
@@ -3059,6 +3638,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             m_embeddedVarp = findEmbeddedCovergroupVar();
             m_sampleFuncp = nullptr;
             m_constructorp = nullptr;
+            m_enclosingHandlep = nullptr;
             std::vector<EmbeddedEventTrigger> embeddedEventTriggers;
             AstSenTree* embeddedEventForkp = nullptr;
 

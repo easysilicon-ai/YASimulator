@@ -126,16 +126,17 @@ class CastVisitor final : public VNVisitor {
             = VN_CAST(nodep->thenp()->dtypep()->skipRefp(), ClassRefDType);
         const AstClassRefDType* const elseClassDtypep
             = VN_CAST(nodep->elsep()->dtypep()->skipRefp(), ClassRefDType);
-        const bool castRequired = thenClassDtypep && elseClassDtypep
-                                  && (thenClassDtypep->classp() != elseClassDtypep->classp());
-        if (castRequired) {
-            const AstClass* const commonBaseClassp
-                = VN_AS(nodep->dtypep()->skipRefp(), ClassRefDType)->classp();
-            if (thenClassDtypep->classp() != commonBaseClassp) {
+        const AstClassRefDType* const resultClassDtypep
+            = VN_CAST(nodep->dtypep()->skipRefp(), ClassRefDType);
+        if (resultClassDtypep) {
+            const AstClass* const commonBaseClassp = resultClassDtypep->classp();
+            // The context may supply a base type even when one operand is null, or when
+            // both operands have the same derived type (for example in nested conditionals).
+            if (thenClassDtypep && thenClassDtypep->classp() != commonBaseClassp) {
                 AstNodeExpr* thenp = nodep->thenp()->unlinkFrBack();
                 nodep->thenp(new AstCCast{thenp->fileline(), thenp, nodep});
             }
-            if (elseClassDtypep->classp() != commonBaseClassp) {
+            if (elseClassDtypep && elseClassDtypep->classp() != commonBaseClassp) {
                 AstNodeExpr* elsep = nodep->elsep()->unlinkFrBack();
                 nodep->elsep(new AstCCast{elsep->fileline(), elsep, nodep});
             }

@@ -33,6 +33,102 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 namespace V3Sched {
 namespace util {
 
+LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
+    using Methods = std::map<std::string, AstCFunc*>;
+    std::map<const AstClass*, Methods> methods;
+    std::map<const AstClass*, std::vector<const AstClass*>> children;
+    std::vector<const AstClass*> roots;
+    netlistp->foreach([&](AstClass* const classp) {
+        methods.emplace(classp, Methods{});
+        if (const AstClassExtends* const parentp = classp->extendsp())
+            children[parentp->classp()].push_back(classp);
+        else
+            roots.push_back(classp);
+    });
+    netlistp->foreach([&](AstCFunc* const funcp) {
+        if (!funcp->scopep() || funcp->isStatic() || funcp->isConstructor()) return;
+        if (funcp->isVirtual()) m_virtualMethods.emplace(funcp);
+        if (const AstClass* const classp = VN_CAST(funcp->scopep()->modp(), Class))
+            methods.at(classp).emplace(funcp->name(), funcp);
+    });
+    // Additional interface-class parents contribute declaration contracts. Memoize the
+    // matching implementation lookup along primary paths, including negative results.
+    std::map<std::pair<const AstClass*, std::string>, AstCFunc*> implementations;
+    const auto implementation = [&](const AstClass* classp, const std::string& name) {
+        std::vector<const AstClass*> path;
+        AstCFunc* resultp = nullptr;
+        while (classp) {
+            const auto cached = implementations.find({classp, name});
+            if (cached != implementations.end()) { resultp = cached->second; break; }
+            const auto method = methods.at(classp).find(name);
+            if (method != methods.at(classp).end()) { resultp = method->second; break; }
+            path.push_back(classp);
+            classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
+        }
+        for (const AstClass* const ownerp : path) implementations.emplace(std::make_pair(ownerp, name), resultp);
+        return resultp;
+    };
+    for (const auto& entry : methods) {
+        const AstClassExtends* const firstp = entry.first->extendsp();
+        if (!firstp) continue;
+        std::vector<const AstClass*> pending;
+        for (const AstClassExtends* extp = VN_CAST(firstp->nextp(), ClassExtends); extp;
+             extp = VN_CAST(extp->nextp(), ClassExtends)) pending.push_back(extp->classp());
+        std::unordered_set<const AstClass*> seen;
+        while (!pending.empty()) {
+            const AstClass* const parentp = pending.back(); pending.pop_back();
+            if (!seen.emplace(parentp).second) continue;
+            for (const auto& method : methods.at(parentp)) {
+                if (!m_virtualMethods.count(method.second)) continue;
+                AstCFunc* const targetp = implementation(entry.first, method.first);
+                if (targetp && targetp != method.second) {
+                    m_overrides[method.second].push_back(targetp);
+                    m_virtualMethods.emplace(targetp);
+                }
+            }
+            for (const AstClassExtends* extp = parentp->extendsp(); extp;
+                 extp = VN_CAST(extp->nextp(), ClassExtends)) pending.push_back(extp->classp());
+        }
+    }
+    // Maintain nearest visible declarations along primary inheritance paths. The restore
+    // records avoid copying an inherited member map at every level of a deep UVM hierarchy.
+    Methods active;
+    using Restore = std::vector<std::pair<std::string, AstCFunc*>>;
+    struct Frame final {
+        const AstClass* classp;
+        bool leaving;
+        Restore restore;
+    };
+    std::vector<Frame> stack;
+    for (const AstClass* const classp : roots) stack.push_back({classp, false, {}});
+    while (!stack.empty()) {
+        Frame frame = std::move(stack.back());
+        stack.pop_back();
+        if (frame.leaving) {
+            for (const auto& entry : frame.restore) {
+                if (entry.second) active[entry.first] = entry.second;
+                else active.erase(entry.first);
+            }
+            continue;
+        }
+        for (const auto& method : methods.at(frame.classp)) {
+            const auto it = active.find(method.first);
+            AstCFunc* const basep = it == active.end() ? nullptr : it->second;
+            // An override remains virtual even when its declaration omits the keyword.
+            if (!basep && !m_virtualMethods.count(method.second)) continue;
+            m_virtualMethods.emplace(method.second);
+            frame.restore.emplace_back(method.first, basep);
+            if (basep) m_overrides[basep].push_back(method.second);
+            active[method.first] = method.second;
+        }
+        frame.leaving = true;
+        const AstClass* const classp = frame.classp;
+        stack.push_back(std::move(frame));
+        for (const AstClass* const childp : children[classp])
+            stack.push_back({childp, false, {}});
+    }
+}
+
 AstCFunc* makeSubFunction(AstNetlist* netlistp, const string& name, bool slow) {
     AstScope* const scopeTopp = netlistp->topScopep()->scopep();
     AstCFunc* const funcp = new AstCFunc{netlistp->fileline(), name, scopeTopp, ""};
@@ -132,7 +228,9 @@ void splitCheckFinishSubFunc(AstCFunc* ofuncp, AstCFunc* subFuncp,
     callp->dtypeSetVoid();
     // Pass arguments through to subfunction
     for (AstVar* argp = ofuncp->argsp(); argp; argp = VN_AS(argp->nextp(), Var)) {
-        UASSERT_OBJ(argp->direction() == VDirection::CONSTREF, argp, "Unexpected direction");
+        UASSERT_OBJ(argp->direction() == VDirection::CONSTREF
+                        || argp->direction() == VDirection::INPUT,
+                    argp, "Unexpected direction");
         callp->addArgsp(new AstVarRef{flp, argVscps.at(argp), VAccess::READ});
     }
 

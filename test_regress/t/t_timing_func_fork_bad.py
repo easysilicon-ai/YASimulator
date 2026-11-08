@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('linter')
 
 test.compile(fails=True,
-             verilator_flags2=["--binary -Wno-UNOPTFLAT"],
+             verilator_flags2=["--binary -Wno-UNOPTFLAT -Werror-NONSTD"],
              expect_filename=test.golden_filename)
 
 test.passes()

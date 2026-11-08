@@ -22,6 +22,7 @@
 #include "V3Error.h"
 
 #include <cinttypes>
+#include <cmath>
 
 //######################################################################
 // Emitter that can emit constant initializer expressions
@@ -38,6 +39,16 @@ class EmitCConstInit VL_NOT_FINAL : public EmitCBaseVisitorConst {
                : elemBytes <= 4   ? 4  // IData
                : elemBytes <= 8   ? 2  // QData
                                   : 1;
+    }
+
+public:
+    // Bit-preserving NaN construction is not a C++14 constant expression. Keep the
+    // declaration and out-of-class definition consistent, including array initializers.
+    static bool paramCanBeConstexpr(const AstVar* const varp) {
+        if (!varp->dtypep()->isLiteralType()) return false;
+        return !varp->valuep()->exists([](const AstConst* const constp) {
+            return constp->num().isDouble() && std::isnan(constp->num().toDouble());
+        });
     }
 
 protected:

@@ -194,6 +194,12 @@ verilator_coverage Arguments
    If no hierarchy fields are present, a warning is printed and the flat
    summary is shown instead.
 
+   Covergroup ``ignore_bins`` and ``illegal_bins`` do not contribute to
+   summary or hierarchy coverage totals, test ranking, source annotations, or LCOV output.
+   Their counters remain in databases written with :option:`--write` for
+   diagnostic use. Covergroup percentages in these reports count hit bins;
+   they do not compute the weighted SystemVerilog ``get_coverage()`` result.
+
 .. option:: --unlink
 
    With :option:`--write`, unlink all input files after the output has been

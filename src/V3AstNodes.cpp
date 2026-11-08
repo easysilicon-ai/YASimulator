@@ -69,6 +69,25 @@ AstIface* AstIfaceRefDType::ifaceViaCellp() const {
     return ((m_cellp && m_cellp->modp()) ? VN_AS(m_cellp->modp(), Iface) : m_ifacep);
 }
 
+bool AstIfaceRefDType::similarDTypeNode(const AstNodeDType* samep) const {
+    const AstIfaceRefDType* const asamep = VN_CAST(samep, IfaceRefDType);
+    if (!asamep || isVirtual() != asamep->isVirtual()) return false;
+    const AstIface* const ifacep = ifaceViaCellp();
+    const AstIface* const sameIfacep = asamep->ifaceViaCellp();
+    if (ifacep || sameIfacep) {
+        if (ifacep != sameIfacep) return false;
+    } else if (ifaceName() != asamep->ifaceName()) {
+        return false;
+    }
+    if (modportp() || asamep->modportp()) {
+        if (modportp() != asamep->modportp()) return false;
+    } else if (modportName() != asamep->modportName()) {
+        return false;
+    }
+    if (!paramsp() != !asamep->paramsp()) return false;
+    return !paramsp() || paramsp()->sameTree(asamep->paramsp());
+}
+
 const char* AstNodeFTaskRef::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
     return nullptr;
@@ -166,6 +185,7 @@ void AstNodeStmt::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 
 void AstNodeCCall::dump(std::ostream& str) const {
     this->AstNodeExpr::dump(str);
+    if (!overrideName().empty()) str << " [OVERRIDE " << overrideName() << "]";
     if (funcp()) {
         str << " " << funcp()->name() << " => ";
         funcp()->dump(str);
@@ -175,6 +195,7 @@ void AstNodeCCall::dump(std::ostream& str) const {
 }
 void AstNodeCCall::dumpJson(std::ostream& str) const {
     if (funcp()) dumpJsonStr(str, "funcName", funcp()->name());
+    if (!overrideName().empty()) dumpJsonStr(str, "overrideName", overrideName());
     dumpJsonGen(str);
 }
 bool AstNodeCCall::isPure() { return funcp()->dpiPure(); }
@@ -1991,11 +2012,13 @@ void AstAlways::dump(std::ostream& str) const {
     this->AstNodeProcedure::dump(str);
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
     if (timingInitialArm()) str << " [TIMING_ARM]";
+    if (timingImplicitSen()) str << " [TIMING_IMPLICIT_SEN]";
     if (assertionItem()) str << " [ASSERTION_ITEM]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, timingInitialArm);
+    dumpJsonBoolFuncIf(str, timingImplicitSen);
     dumpJsonBoolFuncIf(str, assertionItem);
     dumpJsonGen(str);
 }
@@ -3390,7 +3413,12 @@ bool AstWildcardArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
 }
 bool AstUnpackArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
     const AstUnpackArrayDType* const asamep = VN_DBG_AS(samep, UnpackArrayDType);
-    return hi() == asamep->hi() && rangep()->sameTree(asamep->rangep())
+    // Range expressions can have different incidental constant dtypes after parameter folding
+    // (for example `[16]` versus `[NUM_LANES/2]`) while denoting the same unpacked type.  Type
+    // equivalence depends on the resolved bounds and direction, not those expression dtypes.
+    return rangep()->fromBracket() == asamep->rangep()->fromBracket()
+           && rangep()->leftConst() == asamep->rangep()->leftConst()
+           && rangep()->rightConst() == asamep->rangep()->rightConst()
            && subDTypep()->similarDType(asamep->subDTypep());
 }
 void AstSampleQueueDType::dumpSmall(std::ostream& str) const {
@@ -3479,6 +3507,7 @@ void AstVarXRef::dump(std::ostream& str) const {
     this->AstNodeVarRef::dump(str);
     if (containsGenBlock()) str << " [GENBLK]";
     str << ".=" << dotted() << " ";
+    if (!ftaskScope().empty()) str << " ftask=" << ftaskScope() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
     if (varScopep()) {
         varScopep()->dump(str);
@@ -3491,6 +3520,7 @@ void AstVarXRef::dump(std::ostream& str) const {
 void AstVarXRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, containsGenBlock);
     dumpJsonStrFunc(str, dotted);
+    dumpJsonStrFunc(str, ftaskScope);
     dumpJsonStrFunc(str, inlinedDots);
     dumpJsonGen(str);
 }
@@ -3557,6 +3587,7 @@ void AstVar::dump(std::ostream& str) const {
     if (ignorePostWrite()) str << " [IGNPWR]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
     if (isStdRandomizeArg()) str << " [STDRANDARG]";
+    if (liftedTemp()) str << " [LIFTTEMP]";
     if (fourStateMask()) str << " [FOURSTATE_MASK]";
     if (svaLocalFormal()) str << " [SVA_LOCAL_FORMAL]";
     if (fourStateUnknownp()) str << " [FOURSTATE_X=" << nodeAddr(fourStateUnknownp()) << "]";
@@ -3603,6 +3634,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFuncReturn);
     dumpJsonBoolFuncIf(str, isFuncLocal);
     dumpJsonBoolFuncIf(str, isStdRandomizeArg);
+    dumpJsonBoolFuncIf(str, liftedTemp);
     dumpJsonBoolFuncIf(str, fourStateMask);
     dumpJsonStr(str, "lifetime", lifetime().ascii());
     dumpJsonStr(str, "varType", varType().ascii());
@@ -3670,10 +3702,12 @@ void AstSenItem::dump(std::ostream& str) const {
     this->AstNode::dump(str);
     str << " [" << edgeType().ascii() << "]";
     if (fourStateEdge()) str << " [FOURSTATE_EDGE]";
+    if (staticEvent()) str << " [STATIC_EVENT]";
 }
 void AstSenItem::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "edgeType", edgeType().ascii());
     dumpJsonBoolFuncIf(str, fourStateEdge);
+    dumpJsonBoolFuncIf(str, staticEvent);
     dumpJsonGen(str);
 }
 void AstStrengthSpec::dump(std::ostream& str) const {
@@ -3737,6 +3771,7 @@ void AstNodeFTaskRef::dump(std::ostream& str) const {
     this->AstNodeExpr::dump(str);
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
     if (containsGenBlock()) str << " [GENBLK]";
+    if (upward()) str << " [UPWARD]";
     str << " -> ";
     if (dotted() != "") str << ".=" << dotted() << " ";
     if (taskp()) {
@@ -3748,6 +3783,7 @@ void AstNodeFTaskRef::dump(std::ostream& str) const {
 void AstNodeFTaskRef::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, dotted);
     dumpJsonBoolFuncIf(str, containsGenBlock);
+    dumpJsonBoolFuncIf(str, upward);
     dumpJsonGen(str);
 }
 void AstNodeFTask::dump(std::ostream& str) const {
@@ -3990,6 +4026,8 @@ void AstCFunc::dump(std::ostream& str) const {
     if (isDestructor()) str << " [DTOR]";
     if (isMethod()) str << " [METHOD]";
     if (isLoose()) str << " [LOOSE]";
+    if (beforeTrigger()) str << " [BEFORETRIGGER]";
+    if (internalFTask()) str << " [INTERNALFTASK]";
     if (isVirtual()) str << " [VIRT]";
     if (isCoroutine()) str << " [CORO]";
     if (needProcess()) str << " [NPRC]";
@@ -3998,6 +4036,8 @@ void AstCFunc::dump(std::ostream& str) const {
 }
 void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, slow);
+    dumpJsonBoolFuncIf(str, beforeTrigger);
+    dumpJsonBoolFuncIf(str, internalFTask);
     dumpJsonBoolFuncIf(str, isStatic);
     dumpJsonBoolFuncIf(str, dpiExportDispatcher);
     dumpJsonBoolFuncIf(str, dpiExportImpl);

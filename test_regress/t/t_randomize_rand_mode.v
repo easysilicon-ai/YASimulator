@@ -42,8 +42,17 @@ endclass
 
 class Packet extends Base;
   rand int m_two;
+  rand int m_dyn_arr[];
 
   task test2;
+    m_dyn_arr = new[2];
+    m_dyn_arr.rand_mode(0);
+    `checkh(m_dyn_arr[0].rand_mode(), 0);
+    `checkh(m_dyn_arr[1].rand_mode(), 0);
+    m_dyn_arr.rand_mode(1);
+    `checkh(m_dyn_arr[0].rand_mode(), 1);
+    `checkh(m_dyn_arr[1].rand_mode(), 1);
+
     rand_mode(0);
     `checkh(m_one.rand_mode(), 0);
     `checkh(m_two.rand_mode(), 0);

@@ -191,7 +191,10 @@ class SubstValidVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
 
-    void visit(AstNode* nodep) override { nodep->v3fatalSrc("Non AstNodeExpr under AstNodeExpr"); }
+    // Some expression nodes contain non-expression helpers, for example AstWith under an array
+    // query method.  Conservatively reject substitution when dependency analysis cannot walk the
+    // complete RHS rather than treating legal input as an internal error.
+    void visit(AstNode*) override { m_valid = false; }
 
     // CONSTRUCTORS
     explicit SubstValidVisitor(SubstVarEntry::Record& record)

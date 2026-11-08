@@ -74,6 +74,8 @@ class DeadVisitor final : public VNVisitor {
     std::vector<AstCell*> m_cellsp;
     std::vector<AstClass*> m_classesp;
     std::vector<AstTypedef*> m_typedefsp;
+    std::set<const AstNodeFTask*>
+        m_upwardFTaskTargets;  // Tasks reachable through an instance-parent call
     std::queue<AstNodeFTask*> m_tasksp;  // All the tasks that could be removed if not called
     AssignMap m_assignMap;  // List of all simple assignments for each variable
     std::unordered_map<const AstVar*, AstVar*>
@@ -90,6 +92,60 @@ class DeadVisitor final : public VNVisitor {
     VDouble0 m_statFTasksDeadified;
 
     // METHODS
+
+    void collectUpwardFTaskTargets(AstNetlist* nodep) {
+        using Requirement = std::tuple<AstNodeModule*, string, AstNodeFTask*>;
+        std::vector<Requirement> workList;
+        std::set<Requirement> seen;
+        std::multimap<AstNodeModule*, AstNodeModule*> parentModules;
+
+        for (AstNodeModule* modp = nodep->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            modp->foreach([&](AstCell* cellp) {
+                AstNode* ownerp = cellp;
+                while (ownerp && !VN_IS(ownerp, NodeModule)) ownerp = ownerp->backp();
+                AstNodeModule* const ownerModp = VN_CAST(ownerp, NodeModule);
+                if (ownerModp == modp) parentModules.emplace(cellp->modp(), modp);
+            });
+            modp->foreach([&](AstNodeFTaskRef* refp) {
+                if (!refp->upward()) return;
+                AstNode* ownerp = refp;
+                while (ownerp && !VN_IS(ownerp, NodeModule)) ownerp = ownerp->backp();
+                if (AstNodeModule* const ownerModp = VN_CAST(ownerp, NodeModule)) {
+                    workList.emplace_back(ownerModp, refp->name(), refp->taskp());
+                }
+            });
+        }
+
+        while (!workList.empty()) {
+            const Requirement requirement = workList.back();
+            workList.pop_back();
+            if (!seen.emplace(requirement).second) continue;
+            AstNodeModule* const childModp = std::get<0>(requirement);
+            const string& name = std::get<1>(requirement);
+            AstNodeFTask* const linkedTaskp = std::get<2>(requirement);
+            const auto range = parentModules.equal_range(childModp);
+            for (auto it = range.first; it != range.second; ++it) {
+                AstNodeModule* const parentModp = it->second;
+                AstNodeFTask* foundp = nullptr;
+                for (AstNode* stmtp = parentModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    AstNodeFTask* const taskp = VN_CAST(stmtp, NodeFTask);
+                    if (taskp && taskp->name() == name) {
+                        foundp = taskp;
+                        break;
+                    }
+                }
+                if (foundp) {
+                    // The ordinary reference count already keeps the target selected during
+                    // unscoped linking.  Retain only alternative targets reached when the same
+                    // child module is reused below a different parent module specialization.
+                    if (foundp != linkedTaskp) m_upwardFTaskTargets.emplace(foundp);
+                } else {
+                    workList.emplace_back(parentModp, name, linkedTaskp);
+                }
+            }
+        }
+    }
 
     void deleting(AstNode* nodep) {
         UINFO(9, "  deleting " << nodep);
@@ -607,8 +663,23 @@ public:
         , m_elimCells{elimCells} {
         // Prepare to remove some datatypes
         nodep->typeTablep()->clearCache();
+        if (elimTasks && !nodep->topScopep()) collectUpwardFTaskTargets(nodep);
         // Operate on whole netlist
         iterate(nodep);
+
+        if (elimTasks) {
+            for (const AstNodeFTask* const taskp : m_upwardFTaskTargets) {
+                AstNode* ownerp = const_cast<AstNodeFTask*>(taskp);
+                while (ownerp && !VN_IS(ownerp, NodeModule)) ownerp = ownerp->backp();
+                const AstNodeModule* const ownerModp = VN_CAST(ownerp, NodeModule);
+                // Keep an alternative upward target only when its containing module remains
+                // reachable.  Do not make the module itself live; that would retain an entire
+                // unused parameter specialization just because it has a same-named task.
+                if (ownerModp && (ownerModp->isTop() || ownerModp->user1())) {
+                    const_cast<AstNodeFTask*>(taskp)->user1Inc();
+                }
+            }
+        }
 
         if (AstVarScope* const vscp = nodep->dpiExportTriggerp()) {
             vscp->user1Inc();

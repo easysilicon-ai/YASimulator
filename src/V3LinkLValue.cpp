@@ -331,6 +331,17 @@ class LinkLValueVisitor final : public VNVisitor {
             // If it doesn't have to be set to WRITE, it means that it is READ.
             nodep->access(VAccess::READ);
         }
+        // Both receiver kinds consume their binding. Class receivers additionally
+        // preserve the object-mutation effect used by alias and liveness analyses.
+        VL_RESTORER(m_setRefLvalue);
+        if (const AstNodeDType* const dtypep = nodep->fromp()->dtypep()) {
+            if (VN_IS(dtypep->skipRefp(), ClassRefDType) && nodep->access().isWriteOrRW()) {
+                m_setRefLvalue = VAccess::READWRITE;
+            }
+            if (const AstIfaceRefDType* const ifacep = VN_CAST(dtypep->skipRefp(), IfaceRefDType)) {
+                if (ifacep->isVirtual()) m_setRefLvalue = VAccess::READ;
+            }
+        }
         iterateChildren(nodep);
     }
     void visit(AstNodeFTaskRef* nodep) override {

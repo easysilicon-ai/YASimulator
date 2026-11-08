@@ -38,7 +38,9 @@
 
 #include "V3EmitV.h"
 #include "V3Graph.h"
+#include "V3Os.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 #include <tuple>
 #include <unordered_map>
@@ -126,6 +128,7 @@ class SchedGraphBuilder final : public VNVisitor {
     const VNUser2InUse m_user2InUse;
 
     // STATE
+    const util::LogicCallTree m_callTree{v3Global.rootp()};
     V3Graph* const m_graphp = new V3Graph;  // The dataflow graph being built
     // The vertices associated with a unique AstSenItem
     std::unordered_map<VNRef<AstSenItem>, SchedSenVertex*> m_senVertices;
@@ -135,15 +138,20 @@ class SchedGraphBuilder final : public VNVisitor {
     std::function<bool(AstVarScope*)> m_readTriggersThisLogic;
     // The DPI export trigger variable, if any
     AstVarScope* const m_dpiExportTriggerp = v3Global.rootp()->dpiExportTriggerp();
+    uint64_t m_duplicateEdges = 0;  // Edges omitted because an equivalent edge already exists
 
-    SchedVarVertex* getVarVertex(AstVarScope* vscp) const {
+    void addEdge(V3GraphVertex* const fromp, V3GraphVertex* const top, const int weight) {
+        new V3GraphEdge{m_graphp, fromp, top, weight};
+    }
+
+    SchedVarVertex* getVarVertex(AstVarScope* vscp) {
         if (!vscp->user1p()) {
             SchedVarVertex* const vtxp = new SchedVarVertex{m_graphp, vscp};
             // If this variable can be written via a DPI export, add a source edge from the
             // DPI export trigger vertex. This ensures calls to DPI exports that might write a
             // clock end up in the 'act' region.
             if (vscp->varp()->isWrittenByDpi()) {
-                new V3GraphEdge{m_graphp, getVarVertex(m_dpiExportTriggerp), vtxp, 1};
+                addEdge(getVarVertex(m_dpiExportTriggerp), vtxp, 1);
             }
             vscp->user1p(vtxp);
         }
@@ -166,7 +174,7 @@ class SchedGraphBuilder final : public VNVisitor {
                 // Connect up the variable references
                 if (senItemp->sensp()) {
                     senItemp->sensp()->foreach([&](AstVarRef* refp) {
-                        new V3GraphEdge{m_graphp, getVarVertex(refp->varScopep()), vtxp, 1};
+                        addEdge(getVarVertex(refp->varScopep()), vtxp, 1);
                     });
                 }
 
@@ -182,9 +190,14 @@ class SchedGraphBuilder final : public VNVisitor {
 
     void visitLogic(AstNode* nodep) {
         UASSERT_OBJ(m_senTreep, nodep, "Should be under AstActive");
-
         SchedLogicVertex* const logicVtxp
             = new SchedLogicVertex{m_graphp, m_scopep, m_senTreep, nodep};
+
+        // A variable can be referenced many times in one logic block, but the partition graph
+        // only needs to represent whether that block reads or writes it.  Avoid redundant edges,
+        // which can otherwise dominate memory use for large procedural blocks.
+        const VNUser3InUse user3InUse;  // bool: read edge already added for this logic block
+        const VNUser4InUse user4InUse;  // bool: write edge already added for this logic block
 
         // Clocked or hybrid logic has explicit sensitivity, so add edge from sensitivity vertex
         if (!m_senTreep->hasCombo()) {
@@ -192,30 +205,45 @@ class SchedGraphBuilder final : public VNVisitor {
                 UASSERT_OBJ(senItemp->isClocked() || senItemp->isHybrid(), nodep,
                             "Non-clocked SenItem under clocked SenTree");
                 V3GraphVertex* const eventVtxp = getSenVertex(senItemp);
-                new V3GraphEdge{m_graphp, eventVtxp, logicVtxp, 10};
+                addEdge(eventVtxp, logicVtxp, 10);
             });
         }
 
         // Add edges based on references
         V3Sched::util::VarScopeSet forceReadEdgeIgnores;
         V3Sched::util::collectForceReadEdgeIgnores(nodep, forceReadEdgeIgnores);
-        nodep->foreach([this, logicVtxp, &forceReadEdgeIgnores](const AstVarRef* vrefp) {
-            AstVarScope* const vscp = vrefp->varScopep();
-            if (vrefp->access().isReadOrRW() && m_readTriggersThisLogic(vscp)
-                && !forceReadEdgeIgnores.count(vscp)) {
-                new V3GraphEdge{m_graphp, getVarVertex(vscp), logicVtxp, 10};
-            }
-            if (vrefp->access().isWriteOrRW() && !vrefp->varp()->ignoreSchedWrite()) {
-                new V3GraphEdge{m_graphp, logicVtxp, getVarVertex(vscp), 10};
-            }
-        });
+        m_callTree.foreach(
+            nodep, [this, logicVtxp, &forceReadEdgeIgnores](AstNode* const itemp,
+                                                           bool inCalledFunc) {
+                const AstVarRef* const vrefp = VN_CAST(itemp, VarRef);
+                if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
+                AstVarScope* const vscp = vrefp->varScopep();
+                if (vrefp->access().isReadOrRW() && m_readTriggersThisLogic(vscp)
+                    && !forceReadEdgeIgnores.count(vscp)) {
+                    if (vscp->user3SetOnce()) {
+                        ++m_duplicateEdges;
+                    } else {
+                        addEdge(getVarVertex(vscp), logicVtxp, 10);
+                    }
+                }
+                if (vrefp->access().isWriteOrRW() && !vrefp->varp()->ignoreSchedWrite()) {
+                    if (vscp->user4SetOnce()) {
+                        ++m_duplicateEdges;
+                    } else {
+                        addEdge(logicVtxp, getVarVertex(vscp), 10);
+                    }
+                }
+            });
 
         // If the logic calls a 'context' DPI import, it might fire the DPI Export trigger
         if (m_dpiExportTriggerp) {
-            nodep->foreach([this, logicVtxp](const AstCCall* callp) {
+            m_callTree.foreach(nodep, [this, logicVtxp](AstNode* const itemp,
+                                                                        bool) {
+                const AstCCall* const callp = VN_CAST(itemp, CCall);
+                if (!callp) return;
                 if (!callp->funcp()->dpiImportWrapper()) return;
                 if (!callp->funcp()->dpiContext()) return;
-                new V3GraphEdge{m_graphp, logicVtxp, getVarVertex(m_dpiExportTriggerp), 10};
+                addEdge(logicVtxp, getVarVertex(m_dpiExportTriggerp), 10);
             });
         }
     }
@@ -291,6 +319,8 @@ public:
                                           const LogicByScope& combinationalLogic,
                                           const LogicByScope& hybridLogic) {
         const SchedGraphBuilder visitor{clockedLogic, combinationalLogic, hybridLogic};
+        V3Stats::addStat("Scheduling, partition graph duplicate edges",
+                         visitor.m_duplicateEdges);
         return std::unique_ptr<V3Graph>{visitor.m_graphp};
     }
 };
@@ -371,13 +401,16 @@ LogicRegions partition(LogicByScope& clockedLogic, LogicByScope& combinationalLo
         }
     }
 
+    const util::LogicCallTree callTree{v3Global.rootp()};
     // Partition the Pre logic
     {
         const VNUser1InUse user1InUse;  // AstVarScope::user1() -> bool: read in Active region
         const VNUser2InUse user2InUse;  // AstVarScope::user2() -> bool: written in Active region
 
-        const auto markVars = [](AstNode* nodep) {
-            nodep->foreach([](const AstNodeVarRef* vrefp) {
+        const auto markVars = [&](AstNode* nodep) {
+            callTree.foreach(nodep, [](AstNode* const itemp, bool inCalledFunc) {
+                const AstNodeVarRef* const vrefp = VN_CAST(itemp, NodeVarRef);
+                if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
                 AstVarScope* const vscp = vrefp->varScopep();
                 if (vrefp->access().isReadOrRW()) vscp->user1(true);
                 if (vrefp->access().isWriteOrRW() && !vrefp->varp()->ignoreSchedWrite())
@@ -400,7 +433,10 @@ LogicRegions partition(LogicByScope& clockedLogic, LogicByScope& combinationalLo
                 nextp = nodep->nextp();
                 if (AstAlwaysPre* const logicp = VN_CAST(nodep, AlwaysPre)) {
                     bool toActiveRegion = false;
-                    logicp->foreach([&](const AstNodeVarRef* vrefp) {
+                    callTree.foreach(logicp, [&](AstNode* const itemp,
+                                                                   bool inCalledFunc) {
+                        const AstNodeVarRef* const vrefp = VN_CAST(itemp, NodeVarRef);
+                        if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
                         AstVarScope* const vscp = vrefp->varScopep();
                         if (vrefp->access().isReadOnly()) {
                             // Variable only read in Pre, and is written in active region

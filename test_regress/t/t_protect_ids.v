@@ -29,6 +29,7 @@ module secret_sub (
   } secret_st;
 
   int secret_cyc;
+  int \secret_<&"'{(}>)_signal ;
   real secret_cyc_r;
   integer secret_o;
   real secret_r;
@@ -51,6 +52,7 @@ module secret_sub (
 
   // Test loop
   always @(posedge clk) begin
+    \secret_<&"'{(}>)_signal += 7;
     secret_pair.secret_field += 1;
     secret_pair.secret_field_r += 2;
     secret_cyc_r = $itor(secret_cyc) / 10.0 - 5.0;
@@ -58,6 +60,7 @@ module secret_sub (
     secret_r += 1.0 + $cos(secret_cyc_r);
     dpix_a_task(secret_cyc, secret_o);
     if (secret_cyc == 90) begin
+      if (\secret_<&"'{(}>)_signal != 322) $stop;
       $write("*-* All Finished *-*\n");
     end
   end

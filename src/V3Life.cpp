@@ -425,7 +425,12 @@ class LifeVisitor final : public VNVisitor {
         iterateChildren(nodep);
         // Enter the function and trace it
         // else is non-inline or public function we optimize separately
-        if (nodep->funcp()->entryPoint()) {
+        // Shared internal task bodies can have multiple call sites.  V3Life's stateful walk
+        // assumes a called CFunc is reached only once, so following a shared body more than once
+        // can incorrectly remove assignments from the body on the second visit.  Optimize these
+        // bodies separately below and treat each call as the same conservative boundary as an
+        // entry point.
+        if (nodep->funcp()->entryPoint() || nodep->funcp()->internalFTask()) {
             setNoopt("ccall");
         } else {
             m_tracingCall = true;
@@ -490,7 +495,7 @@ private:
 
     // VISITORS
     void visit(AstCFunc* nodep) override {
-        if (nodep->entryPoint()) {
+        if (nodep->entryPoint() || nodep->internalFTask()) {
             // Usage model 1: Simulate all C code, doing lifetime analysis
             LifeVisitor{nodep, m_statep};
         }

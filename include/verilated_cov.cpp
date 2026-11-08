@@ -31,6 +31,7 @@
 #include <deque>
 #include <fstream>
 #include <map>
+#include <unordered_map>
 #include <utility>
 
 //=============================================================================
@@ -106,6 +107,7 @@ private:
     using ValueIndexMap = std::map<const std::string, int>;
     using IndexValueMap = std::map<int, std::string>;
     using ItemList = std::deque<VerilatedCovImpItem*>;
+    using CountItemMap = std::unordered_multimap<const void*, VerilatedCovImpItem*>;
 
     // MEMBERS
     VerilatedContext* const m_contextp;  // Context VerilatedCovImp is pointed-to by
@@ -113,6 +115,8 @@ private:
     ValueIndexMap m_valueIndexes VL_GUARDED_BY(m_mutex);  // Unique arbitrary value for values
     IndexValueMap m_indexValues VL_GUARDED_BY(m_mutex);  // Unique arbitrary value for keys
     ItemList m_items VL_GUARDED_BY(m_mutex);  // List of all items
+    // Built on the first hierarchy rename; ordinary coverage needs no extra index.
+    CountItemMap m_itemsByCount VL_GUARDED_BY(m_mutex);
     int m_nextIndex VL_GUARDED_BY(m_mutex)
         = (VerilatedCovConst::KEY_UNDEF + 1);  // Next insert value
 
@@ -248,6 +252,7 @@ private:
 #undef SELF_CHECK
     }
     void clearGuts() VL_REQUIRES(m_mutex) {
+        m_itemsByCount.clear();
         for (const auto& itemp : m_items) VL_DO_DANGLING(delete itemp, itemp);
         m_items.clear();
         m_indexValues.clear();
@@ -276,6 +281,7 @@ public:
         Verilated::quiesce();
         const VerilatedLockGuard lock{m_mutex};
         if (matchp && matchp[0]) {
+            m_itemsByCount.clear();  // Rebuild lazily after removing items
             ItemList newlist;
             for (const auto& itemp : m_items) {
                 if (!itemMatchesString(itemp, matchp)) {
@@ -362,6 +368,9 @@ public:
             }
         }
         m_items.push_back(m_insertp);
+        if (!m_itemsByCount.empty()) {
+            m_itemsByCount.emplace(m_insertp->countPointer(), m_insertp);
+        }
         // Prepare for next
         m_insertp = nullptr;
     }
@@ -372,8 +381,15 @@ public:
         if (keyIt == m_valueIndexes.end()) return;
         const int hierKey = keyIt->second;
         const int hierValue = valueIndex(hier);
-        for (VerilatedCovImpItem* const itemp : m_items) {
-            if (itemp->countPointer() != countp) continue;
+        if (m_itemsByCount.empty()) {
+            m_itemsByCount.reserve(m_items.size());
+            for (VerilatedCovImpItem* const itemp : m_items) {
+                m_itemsByCount.emplace(itemp->countPointer(), itemp);
+            }
+        }
+        const auto range = m_itemsByCount.equal_range(countp);
+        for (auto it = range.first; it != range.second; ++it) {
+            VerilatedCovImpItem* const itemp = it->second;
             for (int i = 0; i < VerilatedCovConst::MAX_KEYS; ++i) {
                 if (itemp->m_keys[i] == hierKey) itemp->m_vals[i] = hierValue;
             }

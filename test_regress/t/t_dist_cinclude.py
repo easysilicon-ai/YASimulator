@@ -21,6 +21,8 @@ if test.verbose:
     print("ST " + files)
 names = {}
 for filename in files.split():
+    if filename.startswith("cache/library/"):  # Generated binary seed cache
+        continue
     if "include/vltstd/vpi_user.h" in filename:  # IEEE Standard file - can't change it
         continue
     if "include/gtkwave/" in filename:  # Standard file - can't change it

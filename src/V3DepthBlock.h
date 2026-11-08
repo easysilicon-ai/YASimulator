@@ -1,6 +1,6 @@
 // -*- mode: C++; c-file-style: "cc-mode" -*-
 //*************************************************************************
-// DESCRIPTION: Verilator: Prevent very deep expressions
+// DESCRIPTION: Verilator: Split deep blocks and wide function regions
 //
 // Code available from: https://verilator.org
 //
@@ -27,6 +27,7 @@ class AstNetlist;
 class V3DepthBlock final {
 public:
     static void depthBlockAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void wideBlockAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 module t;
+  localparam int DATA_WIDTH = 64;
   typedef enum bit [1:0] {WRITE_FIXED = 0, WRITE_INCR = 1, WRITE_WRAP = 2} burst_t;
   burst_t burst;
   bit [3:0] len;
@@ -26,7 +27,8 @@ module t;
       option.weight = 2;
       option.goal = 50;
       ignore_bins ignr = binsof(AWBURST_CP) intersect {WRITE_FIXED, WRITE_WRAP}
-                         && binsof(AWLEN_CP) intersect {[4:7]};
+                         && binsof(AWLEN_CP) intersect
+                            {(DATA_WIDTH == 64 ? 4 : 17), [5:7]};
       bins incr_short = binsof(AWBURST_CP.incr) && binsof(AWLEN_CP.short_len);
       bins fixed_wrap_short = (binsof(AWBURST_CP.fixed) || binsof(AWBURST_CP.wrap))
                               && !binsof(AWLEN_CP.long_len);

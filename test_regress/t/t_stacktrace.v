@@ -18,6 +18,13 @@ module t;
     $display("== Trace Task");
     $stacktrace;
 
+    $display("== VCS-compatible Trace Func");
+    trace = $stack();
+    if (trace == "") $stop;
+
+    $display("== VCS-compatible Trace Task");
+    $stack;
+
     $write("*-* All Finished *-*\n");
     $finish;
   endtask

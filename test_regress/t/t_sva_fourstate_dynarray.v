@@ -28,6 +28,14 @@ module t;
     endfunction
   endclass
 
+  class transaction;
+    logic [1:0] status;
+
+    function new(logic [1:0] initial_status);
+      status = initial_status;
+    endfunction
+  endclass
+
   bit clk = 0;
   int phase = 0;
   logic [3:0] values[];
@@ -38,6 +46,9 @@ module t;
   integer source_dynamic[];
   integer source_assoc[int];
   integer found_queue[$];
+  transaction transaction_queue[$];
+  transaction found_transactions[$];
+  transaction transaction_item;
   bit [7:0] twostate_queue[$];
   bit [7:0] twostate_assoc[int];
   logic [7:0] method_arg;
@@ -216,6 +227,17 @@ module t;
     `checkd(found_queue.size(), 1);
     `checkd(found_queue[0] === 'z, 1);
 
+    transaction_item = new(2'b00);
+    transaction_queue.push_back(transaction_item);
+    transaction_item = new(2'bxx);
+    transaction_queue.push_back(transaction_item);
+    transaction_item = new(2'b10);
+    transaction_queue.push_back(transaction_item);
+    found_transactions
+        = transaction_queue.find with ((item.status != 2'b10) && (item.status == 2'b00));
+    `checkd(found_transactions.size(), 1);
+    `checkd(found_transactions[0].status, 2'b00);
+
     method_arg = 8'bx101_0101;
     twostate_queue.push_back(method_arg);
     `checkd(twostate_queue.size(), 1);
@@ -226,7 +248,8 @@ module t;
     assoc_index = 1;
     `checkd(twostate_assoc[assoc_index], 8'ha5);
     assoc_index = 'x;
-    `checkd(twostate_assoc[assoc_index], 8'h5a);
+    // IEEE 1800-2023 7.8.6: An X/Z index returns the default, not element zero.
+    `checkd(twostate_assoc[assoc_index], 8'h00);
 
     `checkd(default_hits, 1);
     `checkd(element_hits, 1);

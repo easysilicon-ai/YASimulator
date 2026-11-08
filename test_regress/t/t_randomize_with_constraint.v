@@ -36,6 +36,33 @@ class Cls;
   endfunction
 endclass
 
+class CaptureHolder;
+  ArgCls external_items[int];
+  rand int external_values[];
+  Cls target;
+
+  function new();
+    external_items[3] = new;
+    external_items[3].b = 37;
+    external_values = new[2];
+    external_values[0] = 41;
+    external_values[1] = 43;
+    target = new;
+  endfunction
+
+  function int randomize_from_external_array();
+    return target.randomize() with {
+      m_x == external_items[3].b;
+    };
+  endfunction
+
+  function int randomize_from_external_rand_array(int index);
+    return target.randomize() with {
+      m_x == external_values[index];
+    };
+  endfunction
+endclass
+
 // 'y' is not in the list -> resolves to the caller arg (10), not class member (-1).
 function int func_restricted(Cls obj, int y);
   return obj.randomize() with (m_x) {
@@ -96,9 +123,17 @@ module t;
   initial begin
     Cls c;
     ArgCls ac;
+    CaptureHolder holder;
     int i;
     c = new;
     ac = new;
+    holder = new;
+    i = holder.randomize_from_external_array();
+    `checkd(i, 1);
+    `checkd(holder.target.m_x, 37);
+    i = holder.randomize_from_external_rand_array(1);
+    `checkd(i, 1);
+    `checkd(holder.target.m_x, 43);
     repeat (20) begin
       i = func_restricted(c, 10);
       `checkd(i, 1);

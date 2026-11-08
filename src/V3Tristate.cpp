@@ -494,7 +494,11 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::set<const AstVar*> m_fourStateMaskVars;  // Hidden X/Z metadata, not electrical nets
     std::map<const AstNodeVarRef*, AstVar*> m_pinUnknowns;  // X mask paired with a pin driver
     std::map<AstVar*, AstVar*> m_fourstateComplementToValue;  // X/Z plane to value plane
-    std::map<AstVar*, FourstateNetResolution> m_fourstateNetResolutions;
+    // Interface instances share the canonical AstVar from their interface definition. Keep
+    // each instance contribution separate until combineIfaceContribs() resolves them together.
+    // Non-interface nets use contribution index -1.
+    using FourstateNetKey = std::pair<AstVar*, int>;
+    std::map<FourstateNetKey, FourstateNetResolution> m_fourstateNetResolutions;
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
@@ -585,6 +589,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 = new AstVar{invarp->fileline(), isTop ? VVarType::VAR : VVarType::MODULETEMP,
                              invarp->name() + "__en", invarp};
             clearFourStateLinks(newp);
+            newp->setDfgTriLowered();
             // Inherited VDirection::INPUT
             UINFO(9, "       newenv " << newp);
             // If the variable belongs to a different module (e.g. interface),
@@ -672,6 +677,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 = new AstVar{invarp->fileline(), isTop ? VVarType::VAR : VVarType::MODULETEMP,
                              invarp->name() + "__out", invarp};
             clearFourStateLinks(newp);
+            newp->setDfgTriLowered();
             // Inherited VDirection::OUTPUT
             UINFO(9, "       newout " << newp);
             modAddStmtp(invarp, newp);
@@ -1334,7 +1340,8 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             m_ifaceContribs[invarp].push_back({contribEnp, contribOutp, contribUnknownp});
             if (fourstateValuep && equalStrengths) {
-                FourstateNetResolution& resolution = m_fourstateNetResolutions[fourstateValuep];
+                FourstateNetResolution& resolution
+                    = m_fourstateNetResolutions[{fourstateValuep, contribIdx}];
                 FourstatePlaneResolution& plane = xzPlane ? resolution.m_xz : resolution.m_value;
                 UASSERT_OBJ(!plane.m_finalp, invarp,
                             "Four-state interface net plane was resolved more than once");
@@ -1430,7 +1437,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->addStmtsp(new AstAlways{assp});
 
         if (fourstateValuep && equalStrengths) {
-            FourstateNetResolution& resolution = m_fourstateNetResolutions[fourstateValuep];
+            FourstateNetResolution& resolution
+                = m_fourstateNetResolutions[{fourstateValuep, -1}];
             FourstatePlaneResolution& plane = xzPlane ? resolution.m_xz : resolution.m_value;
             UASSERT_OBJ(!plane.m_finalp, invarp,
                         "Four-state net plane was resolved more than once");
@@ -1485,9 +1493,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             FourstatePlaneResolution& value = item.second.m_value;
             FourstatePlaneResolution& xz = item.second.m_xz;
             if (!value.m_finalp && !xz.m_finalp) continue;  // LCOV_EXCL_LINE
-            UASSERT_OBJ(value.m_finalp && xz.m_finalp, item.first,
+            UASSERT_OBJ(value.m_finalp && xz.m_finalp, item.first.first,
                         "Four-state net resolution is missing one plane");
-            UASSERT_OBJ(value.m_drivers.size() == xz.m_drivers.size(), item.first,
+            UASSERT_OBJ(value.m_drivers.size() == xz.m_drivers.size(), item.first.first,
                         "Four-state net resolution has mismatched driver planes");
             if (value.m_drivers.size() < 2) continue;
 
@@ -2537,6 +2545,35 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    AstNodeExpr* newFourstateInoutReadEnablep(AstNodeVarRef* const nodep) {
+        if (!v3Global.opt.fourstate()) return nullptr;
+        AstVar* const varp = nodep->varp();
+        AstVar* valuep = varp->fourstateComplementp() ? varp : nullptr;
+        if (!valuep) {
+            const auto it = m_fourstateComplementToValue.find(varp);
+            if (it != m_fourstateComplementToValue.end()) valuep = it->second;
+        }
+        if (!valuep || !valuep->isInout()) return nullptr;
+        AstVar* const xzp = valuep->fourstateComplementp();
+        UASSERT_OBJ(xzp, nodep, "Four-state value plane is missing its complement");
+
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* valueRefp = nullptr;
+        AstNodeExpr* xzRefp = nullptr;
+        if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
+            valueRefp = newVarXRef(fl, valuep, xrefp->dotted(), VAccess::READ,
+                                   xrefp->inlinedDots());
+            xzRefp
+                = newVarXRef(fl, xzp, xrefp->dotted(), VAccess::READ, xrefp->inlinedDots());
+        } else {
+            AstVarRef* const refp = VN_AS(nodep, VarRef);
+            valueRefp = new AstVarRef{fl, refp->classOrPackagep(), valuep, VAccess::READ};
+            xzRefp = new AstVarRef{fl, refp->classOrPackagep(), xzp, VAccess::READ};
+        }
+        // V3Fourstate encodes known 0/1, X and Z as A/B = 00, 10, 11 and 01.
+        return new AstOr{fl, valueRefp, new AstNot{fl, xzRefp}};
+    }
+
     void handleNodeVarRef(AstNodeVarRef* nodep) {
         UINFO(9, dbgState() << nodep);
         UASSERT_OBJ(nodep->varp(), nodep, "Unlinked");
@@ -2584,12 +2621,19 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // Then propagate the enable from the original variable
                 UINFO(9, "     Ref-to-tri " << nodep);
                 FileLine* const fl = nodep->fileline();
-                AstVar* const enVarp = getCreateEnVarp(nodep->varp(), false);
-                if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
-                    nodep->user1p(newVarXRef(fl, enVarp, xrefp->dotted(), VAccess::READ,
-                                             xrefp->inlinedDots()));
+                if (AstNodeExpr* const enp = newFourstateInoutReadEnablep(nodep)) {
+                    // An inout's generated __en is only this module's outbound contribution.
+                    // A read observes the parent-resolved value, so derive its non-Z enable
+                    // from that value's four-state A/B planes instead.
+                    nodep->user1p(enp);
                 } else {
-                    nodep->user1p(new AstVarRef{fl, enVarp, VAccess::READ});
+                    AstVar* const enVarp = getCreateEnVarp(nodep->varp(), false);
+                    if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
+                        nodep->user1p(newVarXRef(fl, enVarp, xrefp->dotted(), VAccess::READ,
+                                                 xrefp->inlinedDots()));
+                    } else {
+                        nodep->user1p(new AstVarRef{fl, enVarp, VAccess::READ});
+                    }
                 }
             }
         }

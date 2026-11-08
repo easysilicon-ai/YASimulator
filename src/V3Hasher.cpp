@@ -277,7 +277,14 @@ class HasherVisitor final : public VNVisitorConst {
     }
     void visit(AstNodeCCall* nodep) override {
         m_hash += hashNodeAndIterate(nodep, false, HASH_CHILDREN, [this, nodep]() {  //
-            iterateConstNull(nodep->funcp());
+            // A callback-parameter call is keyed by its canonical override expression.  The
+            // original function remains attached for its ABI metadata, but is deliberately
+            // instance specific and must not prevent combining the caller.
+            if (nodep->overrideName().empty()) {
+                iterateConstNull(nodep->funcp());
+            } else {
+                m_hash += nodep->overrideName();
+            }
         });
     }
     void visit(AstCaseItem* nodep) override {
@@ -439,6 +446,8 @@ class HasherVisitor final : public VNVisitorConst {
                 // Having a constant in the hash just means the recursion will
                 // end, it shouldn't change the CFunc having a unique hash itself.
                 m_hash += nodep->isLoose();
+                m_hash += nodep->beforeTrigger();
+                m_hash += nodep->internalFTask();
             });
         });
     }

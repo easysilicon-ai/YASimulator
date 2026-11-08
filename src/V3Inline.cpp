@@ -334,7 +334,8 @@ class InlineModGraphBuilder final : public VNVisitor {
         if (m_modVtxp) m_modVtxp->sizeInc();
         // Remove link. V3LinkDot will reestablish it after inlining.
         // MethodCalls not currently supported by inliner, so keep linked
-        if (!nodep->classOrPackagep() && !VN_IS(nodep, MethodCall)) {
+        if (v3Global.opt.inlineMult() != 1 && !nodep->classOrPackagep()
+            && !VN_IS(nodep, MethodCall)) {
             nodep->taskp(nullptr);
             VIsCached::clearCacheTree();
         }
@@ -666,7 +667,16 @@ void connectPort(AstNodeModule* modp, AstVar* nodep, AstNodeExpr* pinExprp) {
     UINFO(6, "        to " << nodep);
 
     // Decide whether to inline the port variable or use continuous assignments
-    const bool inlineIt = inlinePort(nodep);
+    bool inlineIt = inlinePort(nodep);
+    if (inlineIt && v3Global.opt.fourstate() && nodep->direction() == VDirection::OUTPUT
+        && !nodep->isNet()
+        && (nodep->fourstateComplementp() || nodep->isFourstateComplement())) {
+        // A variable output connected to a parent net is a distinct net driver. Aliasing the
+        // port into that net makes the child's procedural writes overwrite other drivers and
+        // loses wired-net resolution. Keep an explicit continuous port assignment instead.
+        const AstNodeVarRef* const pinRefp = VN_CAST(pinExprp, NodeVarRef);
+        if (pinRefp && pinRefp->varp()->isNet()) inlineIt = false;
+    }
 
     // If we deccided to inline it, record the expression to substitute this variable with
     if (inlineIt) nodep->user2p(pinExprp);
@@ -903,11 +913,35 @@ void process(AstNetlist* netlistp, InlineModGraph& graph) {
 
 }  //namespace ModuleInliner
 
+class InlinePragmaCleanupVisitor final : public VNVisitor {
+    void visit(AstPragma* nodep) override {
+        if (nodep->pragType() == VPragmaType::INLINE_MODULE
+            || nodep->pragType() == VPragmaType::NO_INLINE_MODULE) {
+            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+            return;
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit InlinePragmaCleanupVisitor(AstNetlist* nodep) { iterate(nodep); }
+};
+
 //######################################################################
 // V3Inline class functions
 
 void V3Inline::inlineAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+
+    // No module can be selected in conservative mode.  Avoid building and checking a graph over
+    // the entire behavioral testbench; only consume the module-inlining pragmas that this pass
+    // owns.  Task/function inlining is handled later by V3Task.
+    if (v3Global.opt.inlineMult() == 1 && !v3Global.opt.flatten()) {
+        InlinePragmaCleanupVisitor{nodep};
+        V3Stats::addStat("Optimizations, Inlined instances", 0.0);
+        return;
+    }
 
     // Build the bipartite module instantiation graph
     std::unique_ptr<InlineModGraph> graphp = InlineModGraphBuilder::apply(nodep);
@@ -916,17 +950,22 @@ void V3Inline::inlineAll(AstNetlist* nodep) {
     // Decide which instances to inline
     const size_t designSize
         = graphp->vertices().frontp()->as<InlineModModuleVertex>()->flattenedSize();
+    // --inline-mult 1 selects conservative module inlining.  This is useful for large behavioral
+    // testbenches where size heuristics and source inline pragmas can duplicate tens of gigabytes
+    // of AST without improving the generated model materially.  Task/function inlining is a
+    // separate pass and remains enabled.
+    const bool conservative = v3Global.opt.inlineMult() == 1;
     for (V3GraphVertex& vtx : graphp->vertices()) {
         if (InlineModModuleVertex* const mVtxp = vtx.cast<InlineModModuleVertex>()) {
             // If this module is less than 10% of the design, flatten this module
-            if (mVtxp->flattenedSize() * 10 < designSize) mVtxp->setFlatten();
+            if (!conservative && mVtxp->flattenedSize() * 10 < designSize) mVtxp->setFlatten();
             // Don't inline if can't inline
             if (mVtxp->noInlineHard()) continue;
             // Don't inline if soft off
             if (mVtxp->noInlineSoft()) continue;
             // If all instances of this module combined are less than 20% of the design, inline all
             size_t totalSize = mVtxp->flattenedSize() * mVtxp->instanceCount();
-            if (totalSize * 5 < designSize) {
+            if (!conservative && totalSize * 5 < designSize) {
                 for (V3GraphEdge& edge : mVtxp->inEdges()) {
                     InlineModCellVertex* const cVtxp = edge.fromp()->as<InlineModCellVertex>();
                     cVtxp->setDoInline("< 20% of design");
@@ -944,13 +983,15 @@ void V3Inline::inlineAll(AstNetlist* nodep) {
         // Don't inline if can't inline, duh!
         if (mVtx.noInlineHard()) continue;
 
-        // If it should be inlined, inlined it
-        if (mVtx.shouldInline()) cVtx.setDoInline("should inline");
+        // Honor source inline pragmas unless conservative module inlining was requested.
+        if (!conservative && mVtx.shouldInline()) cVtx.setDoInline("should inline");
         // If --flatten, inline it
         if (v3Global.opt.flatten()) cVtx.setDoInline("--flatten");
 
         // Don't inline for other reasons if soft off
         if (mVtx.noInlineSoft()) continue;
+
+        if (conservative) continue;
 
         // If instatiated in exactly one static site, inline it
         if (mVtx.inSize1()) cVtx.setDoInline("Single static instance");

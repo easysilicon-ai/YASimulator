@@ -28,6 +28,14 @@ endclass
 class monitor;
   field_value F1;
   register_value Ra;
+  bit [3:0] sequence_value;
+
+  covergroup sequence_cg;
+    sequence_value: coverpoint this.sequence_value {
+      bins zero = {0};
+      bins nonzero = {[1 : 15]};
+    }
+  endgroup
 
   covergroup field_cg;
     F1: coverpoint F1.value[3:0] {
@@ -48,13 +56,16 @@ class monitor;
     Ra = new;
     field_cg = new;
     register_cg = new;
+    sequence_cg = new;
   endfunction
 
   function void sample(bit [3:0] field_sample, bit [3:0] register_sample);
     F1.value = field_sample;
     Ra.F1.value = register_sample;
+    sequence_value = field_sample;
     field_cg.sample();
     register_cg.sample();
+    sequence_cg.sample();
   endfunction
 endclass
 
@@ -66,9 +77,11 @@ module t;
     mon.sample(0, 1);
     `checkr(mon.field_cg.get_inst_coverage(), 50.0);
     `checkr(mon.register_cg.get_inst_coverage(), 50.0);
+    `checkr(mon.sequence_cg.get_inst_coverage(), 50.0);
     mon.sample(2, 0);
     `checkr(mon.field_cg.get_inst_coverage(), 100.0);
     `checkr(mon.register_cg.get_inst_coverage(), 100.0);
+    `checkr(mon.sequence_cg.get_inst_coverage(), 100.0);
     $write("*-* All Finished *-*\n");
     $finish;
   end

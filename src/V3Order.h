@@ -21,10 +21,14 @@
 #include "verilatedos.h"
 
 #include <functional>
+#include <set>
+#include <string>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
 class AstCFunc;
+class AstIface;
 class AstNetlist;
 class AstSenItem;
 class AstSenTree;
@@ -40,6 +44,13 @@ namespace V3Order {
 
 // Callable to add extra external Triggers to a variable
 using ExternalDomainsProvider = std::function<void(const AstVarScope*, std::vector<AstSenTree*>&)>;
+using VirtIfaceMember = std::pair<const AstIface*, std::string>;
+struct VirtIfaceMemberLess final {
+    bool operator()(const VirtIfaceMember& lhs, const VirtIfaceMember& rhs) const;
+};
+using VirtIfaceMemberReads = std::set<VirtIfaceMember, VirtIfaceMemberLess>;
+using ExternalLogicDomainsProvider
+    = std::function<void(const VirtIfaceMemberReads&, std::vector<AstSenTree*>&)>;
 // Map from Trigger Sensitivity tree to original Sensitivity tree
 using TrigToSenMap = std::unordered_map<const AstSenTree*, const AstSenTree*>;
 
@@ -49,7 +60,12 @@ AstCFunc* order(AstNetlist* netlistp,  //
                 const string& tag,  //
                 bool parallel,  //
                 bool slow,  //
-                const ExternalDomainsProvider& externalDomains) VL_MT_DISABLED;
+                const ExternalDomainsProvider& externalDomains,
+                const ExternalLogicDomainsProvider& externalLogicDomains = {}) VL_MT_DISABLED;
+
+void selfTest() VL_MT_DISABLED;
+
+std::string virtIfaceMemberName(const VirtIfaceMember& member);
 
 };  // namespace V3Order
 

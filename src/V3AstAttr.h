@@ -816,6 +816,7 @@ public:
         ARRAY_AND,
         ARRAY_AT,
         ARRAY_AT_BACK,
+        ARRAY_AT_DEFAULT,
         ARRAY_AT_WRITE,
         ARRAY_FIND,
         ARRAY_FIND_FIRST,
@@ -880,6 +881,7 @@ public:
         DYN_SLICE_ASSIGN_FRONT_BACK,
         DYN_SLICE_BACK_BACK,
         DYN_SLICE_FRONT_BACK,
+        EVENT_ADD_FIRED_FLAG,
         EVENT_CLEAR_FIRED,
         EVENT_CLEAR_TRIGGERED,
         EVENT_FIRE,
@@ -922,19 +924,24 @@ public:
         SCHED_ANY_TRIGGERED,
         SCHED_AWAITING_CURRENT_TIME,
         SCHED_AWAITING_ZERO_DELAY,
-        SCHED_READY,
         SCHED_COMMIT,
-        SCHED_MOVE_TO_RESUME_QUEUE,
         SCHED_DELAY,
         SCHED_DO_POST_UPDATES,
+        SCHED_EMPTY,
         SCHED_ENQUEUE,
         SCHED_EVALUATE,
         SCHED_EVALUATION,
+        SCHED_MOVE_TO_RESUME_QUEUE,
         SCHED_POST_UPDATE,
+        SCHED_READY,
+        SCHED_REGISTRY_ADD_SCHEDULER,
+        SCHED_REGISTRY_ADD_TRIGGER,
+        SCHED_REGISTRY_INITIALIZE,
         SCHED_RESUME,
         SCHED_RESUME_ZERO_DELAY,
         SCHED_RESUMPTION,
         SCHED_SAMPLING,
+        SCHED_TRACK_EMPTY,
         SCHED_TRIGGER,
         UNPACKED_ASSIGN,
         UNPACKED_FILL,
@@ -982,6 +989,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {ARRAY_AND, "and", true}, \
            {ARRAY_AT, "at", true}, \
            {ARRAY_AT_BACK, "atBack", true}, \
+           {ARRAY_AT_DEFAULT, "atDefault", true}, \
            {ARRAY_AT_WRITE, "atWrite", true}, \
            {ARRAY_FIND, "find", true}, \
            {ARRAY_FIND_FIRST, "find_first", true}, \
@@ -1046,6 +1054,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {DYN_SLICE_ASSIGN_FRONT_BACK, "sliceAssignFrontBack", false}, \
            {DYN_SLICE_BACK_BACK, "sliceBackBack", true}, \
            {DYN_SLICE_FRONT_BACK, "sliceFrontBack", true}, \
+           {EVENT_ADD_FIRED_FLAG, "addFiredFlag", false}, \
            {EVENT_CLEAR_FIRED, "clearFired", false}, \
            {EVENT_CLEAR_TRIGGERED, "clearTriggered", false}, \
            {EVENT_FIRE, "fire", false}, \
@@ -1088,19 +1097,24 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {SCHED_ANY_TRIGGERED, "anyTriggered", false}, \
            {SCHED_AWAITING_CURRENT_TIME, "awaitingCurrentTime", true}, \
            {SCHED_AWAITING_ZERO_DELAY, "awaitingZeroDelay", true}, \
-           {SCHED_READY, "ready", false}, \
            {SCHED_COMMIT, "commit", false}, \
-           {SCHED_MOVE_TO_RESUME_QUEUE, "moveToResumeQueue", false}, \
            {SCHED_DELAY, "delay", false}, \
            {SCHED_DO_POST_UPDATES, "doPostUpdates", false}, \
+           {SCHED_EMPTY, "empty", true}, \
            {SCHED_ENQUEUE, "enqueue", false}, \
            {SCHED_EVALUATE, "evaluate", false}, \
            {SCHED_EVALUATION, "evaluation", false}, \
+           {SCHED_MOVE_TO_RESUME_QUEUE, "moveToResumeQueue", false}, \
            {SCHED_POST_UPDATE, "postUpdate", false}, \
+           {SCHED_READY, "ready", false}, \
+           {SCHED_REGISTRY_ADD_SCHEDULER, "addScheduler", false}, \
+           {SCHED_REGISTRY_ADD_TRIGGER, "addTrigger", false}, \
+           {SCHED_REGISTRY_INITIALIZE, "initialize", false}, \
            {SCHED_RESUME, "resume", false}, \
            {SCHED_RESUME_ZERO_DELAY, "resumeZeroDelay", false}, \
            {SCHED_RESUMPTION, "resumption", false}, \
            {SCHED_SAMPLING, "sampling", false}, \
+           {SCHED_TRACK_EMPTY, "trackEmpty", false}, \
            {SCHED_TRIGGER, "trigger", false}, \
            {UNPACKED_ASSIGN, "assign", false}, \
            {UNPACKED_FILL, "fill", false}, \
@@ -1866,8 +1880,9 @@ class VSelfPointerText final {
     static const std::shared_ptr<const string> s_thisp;  // Holds "this"
 
     // MEMBERS
+    enum class AccessorKind : uint8_t { NONE, POINTER, VARIABLE };
     std::shared_ptr<const string> m_strp;
-    bool m_varAccessor = false;  // String is a complete variable-access expression
+    AccessorKind m_accessorKind = AccessorKind::NONE;
 
 public:
     // CONSTRUCTORS
@@ -1884,22 +1899,28 @@ public:
         : m_strp{std::make_shared<const string>("(&vlSymsp->" + field + ')')} {}
     class VlSymsAccessor {};  // for creator type-overload selection
     VSelfPointerText(VlSymsAccessor, const string& accessor)
-        : m_strp{std::make_shared<const string>(accessor + "(vlSymsp)")} {}
+        : m_strp{std::make_shared<const string>(accessor + "(vlSymsp)")}
+        , m_accessorKind{AccessorKind::POINTER} {}
     class VlSymsVarAccessor {};  // for creator type-overload selection
     VSelfPointerText(VlSymsVarAccessor, const string& accessor)
         : m_strp{std::make_shared<const string>(accessor + "(vlSymsp)")}
-        , m_varAccessor{true} {}
+        , m_accessorKind{AccessorKind::VARIABLE} {}
+    class Raw {};  // for an already composed and protected pointer expression
+    VSelfPointerText(Raw, const string& expression)
+        : m_strp{std::make_shared<const string>(expression)}
+        , m_accessorKind{AccessorKind::POINTER} {}
 
     // METHODS
     bool isEmpty() const { return m_strp == s_emptyp; }
     bool isVlSym() const { return m_strp->find("vlSymsp") != string::npos; }
     bool hasThis() const { return m_strp == s_thisp || VString::startsWith(*m_strp, "this"); }
-    bool isVarAccessor() const { return m_varAccessor; }
+    bool isVarAccessor() const { return m_accessorKind == AccessorKind::VARIABLE; }
+    bool isProtectedAccessor() const { return m_accessorKind != AccessorKind::NONE; }
     string protect(bool useSelfForThis, bool protect) const;
     static string replaceThis(bool useSelfForThis, const string& text);
     const std::string& asString() const { return *m_strp; }
     bool operator==(const VSelfPointerText& other) const {
-        return m_varAccessor == other.m_varAccessor && *m_strp == *other.m_strp;
+        return m_accessorKind == other.m_accessorKind && *m_strp == *other.m_strp;
     }
 };
 

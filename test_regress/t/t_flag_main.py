@@ -15,10 +15,13 @@ test.compile(
     verilator_flags=[  # Custom as don't want -cc
         "-Mdir " + test.obj_dir, "--debug-check"
     ],
-    verilator_flags2=['--exe --build --main'],
+    verilator_flags2=['--exe --build --main --output-groups 2'],
     # Check that code --main produces uses only most modern API features
     make_flags=['CPPFLAGS_ADD=-DVL_NO_LEGACY'])
 
 test.execute()
+
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "_classes.mk",
+               r"VM_SUPPORT_FAST \+= \\\n  " + test.vm_prefix + r"__main")
 
 test.passes()

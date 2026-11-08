@@ -100,6 +100,14 @@ module t;
     cross cpA, cpB;
   endgroup
 
+  // A full 64-bit range has 2^64 values, so its cardinality does not fit in a
+  // uint64_t.  It must still be partitioned symbolically into the requested bins.
+  covergroup cg10;
+    cp: coverpoint wide {
+      bins full_domain[16] = {[64'h0 : 64'hffff_ffff_ffff_ffff]};
+    }
+  endgroup
+
   initial begin
     cg cg_inst;
     cg2 cg2_inst;
@@ -111,6 +119,7 @@ module t;
     cg7 cg7_inst;
     cg8 cg8_inst;
     cg9 cg9_inst;
+    cg10 cg10_inst;
 
     cg_inst = new();
     cg2_inst = new();
@@ -122,6 +131,7 @@ module t;
     cg7_inst = new();
     cg8_inst = new();
     cg9_inst = new();
+    cg10_inst = new();
 
     // Hit first array bin value (1)
     data = 1;
@@ -215,6 +225,18 @@ module t;
     wide = 5;
     sel = 1;
     cg9_inst.sample();
+
+    // The 16 bins are equal 2^60-value partitions.  Exercise the first, second,
+    // and last partitions and verify that each contributes one sixteenth.
+    wide = 64'h0;
+    cg10_inst.sample();
+    `checkr(cg10_inst.get_inst_coverage(), 6.25);
+    wide = 64'h1000_0000_0000_0000;
+    cg10_inst.sample();
+    `checkr(cg10_inst.get_inst_coverage(), 12.5);
+    wide = 64'hffff_ffff_ffff_ffff;
+    cg10_inst.sample();
+    `checkr(cg10_inst.get_inst_coverage(), 18.75);
 
     $write("*-* All Finished *-*\n");
     $finish;

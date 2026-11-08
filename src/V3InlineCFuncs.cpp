@@ -360,7 +360,9 @@ class InlineCFuncsVisitor final : public VNVisitor {
         if (nodep->rtnTypeVoid() != "void") vtxp->setNoInline("Not void");
         if (nodep->dpiImportPrototype()) vtxp->setNoInline("DPI import prototype");
         if (nodep->recursive()) vtxp->setNoInline("Recursive");
-        if (nodep->argsp()) vtxp->setNoInline("Has arguments");
+        // Raw C++ arguments in argTypes() cannot be retargeted when cloning the body, just like
+        // AST arguments.  In particular, shared task bodies use these for hidden scope pointers.
+        if (nodep->argsp() || !nodep->argTypes().empty()) vtxp->setNoInline("Has arguments");
         if (nodep->isVirtual()) vtxp->setNoInline("Virtual method");
 
         // Check if the function should not be removed

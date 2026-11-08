@@ -44,16 +44,97 @@ class DescopeVisitor final : public VNVisitor {
         VSelfPointerText thisPtr = VSelfPointerText{VSelfPointerText::Empty()};
         VSelfPointerText vlSymsPtr = VSelfPointerText{VSelfPointerText::Empty()};
     };
+    struct CallInfo final {
+        AstNodeCCall* callp;
+        AstCFunc* callerp;
+        const AstScope* callerScopep;
+        AstNodeModule* callerModp;
+    };
+    struct SchedulerBinding final {
+        AstVarScope* targetp;
+        AstVar* argp;
+    };
 
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module
     const AstScope* m_scopep = nullptr;  // Current scope
-    const AstCFunc* m_funcp = nullptr;  // Current function
+    AstCFunc* m_funcp = nullptr;  // Current function
     bool m_modSingleton = false;  // m_modp is only instantiated once
     FuncMmap m_modFuncs;  // Name of public functions added
     std::map<const AstScope*, ScopeSelfPtr> m_scopeToSelf;  // Scope to self pointers
+    std::map<AstCFunc*, std::vector<const AstScope*>> m_funcContextScopes;
+    std::map<AstCFunc*, std::vector<SchedulerBinding>> m_funcSchedulers;
+    std::map<AstCFunc*, std::vector<AstCFunc*>> m_funcCallbacks;
+    std::vector<AstCFunc*> m_internalFTasks;  // Stable AST order for dependency propagation
+    std::vector<CallInfo> m_calls;
 
     // METHODS
+
+    static bool contextScope(const AstScope* const scopep) {
+        return VN_IS(scopep->modp(), Module) || VN_IS(scopep->modp(), Iface);
+    }
+
+    static std::string contextName(size_t index) {
+        return VIdProtect::protectIf("__Vscopep" + std::to_string(index),
+                                     v3Global.opt.protectIds());
+    }
+
+    static std::string schedulerName(size_t index) {
+        return "__VtrigSchedp" + std::to_string(index);
+    }
+
+    static std::string callbackName(size_t index) {
+        return VIdProtect::protectIf("__VbeforeTrigp" + std::to_string(index),
+                                     v3Global.opt.protectIds());
+    }
+
+    size_t addContextScope(AstCFunc* const funcp, const AstScope* const scopep) {
+        auto& scopes = m_funcContextScopes[funcp];
+        const auto it = std::find(scopes.begin(), scopes.end(), scopep);
+        if (it != scopes.end()) {
+            return static_cast<size_t>(std::distance(scopes.begin(), it));
+        }
+        scopes.emplace_back(scopep);
+        return scopes.size() - 1;
+    }
+
+    size_t addScheduler(AstCFunc* const funcp, AstVarScope* const targetp) {
+        auto& bindings = m_funcSchedulers[funcp];
+        const auto it = std::find_if(bindings.begin(), bindings.end(),
+                                     [targetp](const SchedulerBinding& binding) {
+                                         return binding.targetp == targetp;
+                                     });
+        if (it != bindings.end()) {
+            return static_cast<size_t>(std::distance(bindings.begin(), it));
+        }
+        AstVar* const argp = new AstVar{targetp->fileline(), VVarType::BLOCKTEMP,
+                                        schedulerName(bindings.size()), targetp->dtypep()};
+        argp->funcLocal(true);
+        argp->direction(VDirection::REF);
+        funcp->addArgsp(argp);
+        bindings.push_back(SchedulerBinding{targetp, argp});
+        return bindings.size() - 1;
+    }
+
+    size_t addCallback(AstCFunc* const funcp, AstCFunc* const targetp) {
+        auto& callbacks = m_funcCallbacks[funcp];
+        const auto it = std::find(callbacks.begin(), callbacks.end(), targetp);
+        if (it != callbacks.end()) {
+            return static_cast<size_t>(std::distance(callbacks.begin(), it));
+        }
+        callbacks.emplace_back(targetp);
+        return callbacks.size() - 1;
+    }
+
+    VSelfPointerText contextSelfPointer(const AstScope* const scopep,
+                                        VSelfPointerText fallback) {
+        if (!m_funcp || !m_funcp->internalFTask() || !contextScope(scopep)
+            || !fallback.isVlSym()) {
+            return fallback;
+        }
+        const size_t index = addContextScope(m_funcp, scopep);
+        return VSelfPointerText{VSelfPointerText::Raw{}, contextName(index)};
+    }
 
     // Construct a 'this' self pointer for the given scope
     VSelfPointerText scopeThis(const AstScope* scopep) {
@@ -122,6 +203,206 @@ class DescopeVisitor final : public VNVisitor {
             // Reference to something elsewhere, or relative references are disabled. Use global
             // variable
             return scopeVlSyms(scopep);
+        }
+    }
+
+    void finalizeTaskContexts() {
+        // If one internal task calls another, it must forward every scope pointer required by the
+        // callee.  Propagate these requirements to a fixed point so chains of task calls remain
+        // instance independent as well.
+        std::map<AstCFunc*, std::vector<const CallInfo*>> callers;
+        for (const CallInfo& info : m_calls) {
+            if (info.callerp && info.callerp->internalFTask()
+                && info.callp->funcp()->internalFTask()) {
+                callers[info.callp->funcp()].push_back(&info);
+            }
+        }
+        std::deque<AstCFunc*> work;
+        std::set<AstCFunc*> queued;
+        for (AstCFunc* const funcp : m_internalFTasks) {
+            if (m_funcContextScopes.count(funcp) || m_funcSchedulers.count(funcp)
+                || m_funcCallbacks.count(funcp)) {
+                work.push_back(funcp);
+                queued.insert(funcp);
+            }
+        }
+        while (!work.empty()) {
+            AstCFunc* const calleep = work.front();
+            work.pop_front();
+            queued.erase(calleep);
+            const auto callersIt = callers.find(calleep);
+            if (callersIt == callers.end()) continue;
+            for (const CallInfo* const infop : callersIt->second) {
+                AstCFunc* const callerp = infop->callerp;
+                bool changed = false;
+                const auto calleeIt = m_funcContextScopes.find(calleep);
+                if (calleeIt != m_funcContextScopes.end()) {
+                    for (const AstScope* const scopep : calleeIt->second) {
+                        if (scopep == infop->callerScopep) continue;
+                        auto& callerScopes = m_funcContextScopes[callerp];
+                        if (std::find(callerScopes.begin(), callerScopes.end(), scopep)
+                            == callerScopes.end()) {
+                            callerScopes.emplace_back(scopep);
+                            changed = true;
+                        }
+                    }
+                }
+                const auto schedIt = m_funcSchedulers.find(calleep);
+                if (schedIt != m_funcSchedulers.end()) {
+                    for (const SchedulerBinding& binding : schedIt->second) {
+                        const size_t oldSize = m_funcSchedulers[callerp].size();
+                        addScheduler(callerp, binding.targetp);
+                        changed |= m_funcSchedulers[callerp].size() != oldSize;
+                    }
+                }
+                const auto callbackIt = m_funcCallbacks.find(calleep);
+                if (callbackIt != m_funcCallbacks.end()) {
+                    for (AstCFunc* const targetp : callbackIt->second) {
+                        const size_t oldSize = m_funcCallbacks[callerp].size();
+                        addCallback(callerp, targetp);
+                        changed |= m_funcCallbacks[callerp].size() != oldSize;
+                    }
+                }
+                if (changed && queued.insert(callerp).second) work.push_back(callerp);
+            }
+        }
+
+        // Add the hidden scope-pointer parameters.  Raw parameters keep the generated coroutine
+        // frame compact: one pointer per referenced scope instead of one reference per signal.
+        for (const auto& pair : m_funcContextScopes) {
+            AstCFunc* const funcp = pair.first;
+            std::string args = funcp->argTypes();
+            for (size_t index = 0; index < pair.second.size(); ++index) {
+                if (!args.empty()) args += ", ";
+                args += EmitCUtil::prefixNameProtect(pair.second[index]->modp()) + "* "
+                        + contextName(index);
+            }
+            const auto callbackIt = m_funcCallbacks.find(funcp);
+            if (callbackIt != m_funcCallbacks.end()) {
+                for (size_t index = 0; index < callbackIt->second.size(); ++index) {
+                    AstCFunc* const targetp = callbackIt->second[index];
+                    if (!args.empty()) args += ", ";
+                    args += "void (*" + callbackName(index) + ")(" + EmitCUtil::prefixNameProtect(
+                                targetp->scopep()->modp())
+                            + "*, const char*)";
+                }
+            }
+            funcp->argTypes(args);
+        }
+
+        // Tasks that only need a scheduler or callback do not necessarily have a scope context.
+        for (const auto& pair : m_funcCallbacks) {
+            if (m_funcContextScopes.count(pair.first)) continue;
+            std::string args = pair.first->argTypes();
+            for (size_t index = 0; index < pair.second.size(); ++index) {
+                AstCFunc* const targetp = pair.second[index];
+                if (!args.empty()) args += ", ";
+                args += "void (*" + callbackName(index) + ")(" + EmitCUtil::prefixNameProtect(
+                            targetp->scopep()->modp())
+                        + "*, const char*)";
+            }
+            pair.first->argTypes(args);
+        }
+
+        // Supply the hidden parameters at each call site.  Calls from another shareable task use
+        // that task's own context parameter; top-level scheduling wrappers use the absolute model
+        // address and stay small, instance-specific shells.
+        for (const CallInfo& info : m_calls) {
+            const auto calleeIt = m_funcContextScopes.find(info.callp->funcp());
+            std::string args = info.callp->argTypes();
+            if (calleeIt != m_funcContextScopes.end()) {
+                for (const AstScope* const scopep : calleeIt->second) {
+                    std::string expression;
+                    if (info.callerp && info.callerp->internalFTask()) {
+                        if (scopep == info.callerScopep) {
+                            expression = "vlSelf";
+                        } else {
+                            const auto callerIt = m_funcContextScopes.find(info.callerp);
+                            UASSERT_OBJ(callerIt != m_funcContextScopes.end(), info.callp,
+                                        "Missing caller task context");
+                            const auto scopeIt = std::find(callerIt->second.begin(),
+                                                           callerIt->second.end(), scopep);
+                            UASSERT_OBJ(scopeIt != callerIt->second.end(), info.callp,
+                                        "Missing forwarded task context");
+                            expression = contextName(static_cast<size_t>(
+                                std::distance(callerIt->second.begin(), scopeIt)));
+                        }
+                    } else {
+                        VL_RESTORER(m_modp);
+                        m_modp = info.callerModp;
+                        expression
+                            = scopeVlSyms(scopep).protect(false, v3Global.opt.protectIds());
+                    }
+                    if (!args.empty()) args += ", ";
+                    args += expression;
+                }
+            }
+            const auto callbackIt = m_funcCallbacks.find(info.callp->funcp());
+            if (callbackIt != m_funcCallbacks.end()) {
+                for (AstCFunc* const targetp : callbackIt->second) {
+                    std::string expression;
+                    if (info.callerp && info.callerp->internalFTask()) {
+                        const auto callerIt = m_funcCallbacks.find(info.callerp);
+                        UASSERT_OBJ(callerIt != m_funcCallbacks.end(), info.callp,
+                                    "Missing caller task callback");
+                        const auto targetIt
+                            = std::find(callerIt->second.begin(), callerIt->second.end(), targetp);
+                        UASSERT_OBJ(targetIt != callerIt->second.end(), info.callp,
+                                    "Missing forwarded task callback");
+                        expression = callbackName(
+                            static_cast<size_t>(std::distance(callerIt->second.begin(), targetIt)));
+                    } else {
+                        const std::string className
+                            = EmitCUtil::prefixNameProtect(targetp->scopep()->modp());
+                        const std::string functionName
+                            = className + "__" + targetp->nameProtect();
+                        expression = "&" + functionName;
+                        UASSERT_OBJ(info.callerp, info.callp,
+                                    "Task callback call outside a CFunc");
+                        // Record the address use in the AST so V3CUse emits a namespace-scope
+                        // declaration.  A raw declaration in the wrapper body is rejected by
+                        // GCC when that wrapper is itself a coroutine.
+                        auto* const declp = new AstCStmt{info.callp->fileline()};
+                        declp->add("(void)");
+                        declp->add(new AstAddrOfCFunc{info.callp->fileline(), targetp});
+                        declp->add(";");
+                        if (info.callerp->stmtsp()) {
+                            info.callerp->stmtsp()->addHereThisAsNext(declp);
+                        } else {
+                            info.callerp->addStmtsp(declp);
+                        }
+                    }
+                    if (!args.empty()) args += ", ";
+                    args += expression;
+                }
+            }
+            info.callp->argTypes(args);
+
+            const auto schedIt = m_funcSchedulers.find(info.callp->funcp());
+            if (schedIt == m_funcSchedulers.end()) continue;
+            for (const SchedulerBinding& binding : schedIt->second) {
+                AstVarRef* argp = nullptr;
+                if (info.callerp && info.callerp->internalFTask()) {
+                    const auto callerIt = m_funcSchedulers.find(info.callerp);
+                    UASSERT_OBJ(callerIt != m_funcSchedulers.end(), info.callp,
+                                "Missing caller task scheduler");
+                    const auto targetIt = std::find_if(
+                        callerIt->second.begin(), callerIt->second.end(),
+                        [&binding](const SchedulerBinding& candidate) {
+                            return candidate.targetp == binding.targetp;
+                        });
+                    UASSERT_OBJ(targetIt != callerIt->second.end(), info.callp,
+                                "Missing forwarded task scheduler");
+                    argp = new AstVarRef{info.callp->fileline(), targetIt->argp, VAccess::READ};
+                } else {
+                    argp = new AstVarRef{info.callp->fileline(), binding.targetp->varp(),
+                                         VAccess::READ};
+                    VL_RESTORER(m_modp);
+                    m_modp = info.callerModp;
+                    argp->selfPointer(scopeVlSyms(binding.targetp->scopep()));
+                }
+                info.callp->addArgsp(argp);
+            }
         }
     }
 
@@ -250,8 +531,17 @@ class DescopeVisitor final : public VNVisitor {
         // Convert the hierch name
         UINFO(9, "  ref-in " << nodep);
         UASSERT_OBJ(m_scopep, nodep, "Node not under scope");
-        const AstVar* const varp = nodep->varScopep()->varp();
-        const AstScope* const scopep = nodep->varScopep()->scopep();
+        AstVarScope* const originalVscp = nodep->varScopep();
+        const AstVar* const varp = originalVscp->varp();
+        const AstScope* const scopep = originalVscp->scopep();
+        if (m_funcp && m_funcp->internalFTask() && scopep != m_scopep && varp->basicp()
+            && varp->basicp()->isTriggerScheduler()) {
+            const size_t index = addScheduler(m_funcp, originalVscp);
+            nodep->varp(m_funcSchedulers[m_funcp][index].argp);
+            nodep->varScopep(nullptr);
+            nodep->selfPointer(VSelfPointerText{VSelfPointerText::Empty{}});
+            return;
+        }
         const AstPackage* const scopePackagep = VN_CAST(scopep->modp(), Package);
         const bool dollarUnitReference = scopePackagep && scopePackagep->isDollarUnit();
         if (varp->isFuncLocal()) {
@@ -274,7 +564,7 @@ class DescopeVisitor final : public VNVisitor {
                 VSelfPointerText{VSelfPointerText::VlSymsVarAccessor{},
                                  EmitCUtil::moduleVarAccessorName(scopep->modp(), varp)});
         } else {
-            nodep->selfPointer(descopedSelfPointer(scopep));
+            nodep->selfPointer(contextSelfPointer(scopep, descopedSelfPointer(scopep)));
         }
         nodep->varScopep(nullptr);
         UINFO(9, "  refout " << nodep << " selfPtr=" << nodep->selfPointer().asString());
@@ -285,11 +575,21 @@ class DescopeVisitor final : public VNVisitor {
         // Convert the hierch name
         UASSERT_OBJ(m_scopep, nodep, "Node not under scope");
         const AstScope* const scopep = nodep->funcp()->scopep();
-        nodep->selfPointer(descopedSelfPointer(scopep));
+        nodep->selfPointer(contextSelfPointer(scopep, descopedSelfPointer(scopep)));
+        if (m_funcp && m_funcp->internalFTask() && nodep->funcp()->beforeTrigger()) {
+            const size_t index = addCallback(m_funcp, nodep->funcp());
+            nodep->overrideName(callbackName(index));
+        }
+        m_calls.push_back(CallInfo{nodep, m_funcp, m_scopep, m_modp});
         // Can't do this, as we may have more calls later
         // nodep->funcp()->scopep(nullptr);
     }
-    void visit(AstCMethodCall* nodep) override { iterateChildren(nodep); }
+    void visit(AstCMethodCall* nodep) override {
+        iterateChildren(nodep);
+        if (nodep->funcp()->internalFTask()) {
+            m_calls.push_back(CallInfo{nodep, m_funcp, m_scopep, m_modp});
+        }
+    }
     void visit(AstCNew* nodep) override { iterateChildren(nodep); }
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_funcp);
@@ -298,6 +598,7 @@ class DescopeVisitor final : public VNVisitor {
             UASSERT_OBJ(!(nodep->isStatic() && VN_IS(m_modp, Class)), nodep,
                         "Static function under AstClass");
             m_funcp = nodep;
+            if (nodep->internalFTask()) m_internalFTasks.push_back(nodep);
             iterateChildren(nodep);
             nodep->user1(true);
             // If it's under a scope, move it up to the top
@@ -319,7 +620,10 @@ class DescopeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit DescopeVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit DescopeVisitor(AstNetlist* nodep) {
+        iterate(nodep);
+        finalizeTaskContexts();
+    }
     ~DescopeVisitor() override = default;
 };
 

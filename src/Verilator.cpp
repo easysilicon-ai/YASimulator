@@ -303,7 +303,9 @@ static void process() {
             // No more AstGenBlocks after this
             V3Begin::debeginAll(v3Global.rootp());  // Flatten cell names, before inliner
 
-            if (v3Global.opt.fourstate()) V3Fourstate::fourstateAll(v3Global.rootp());
+            if (v3Global.opt.fourstate()) {
+                V3Fourstate::fourstateAll(v3Global.rootp());
+            }
             V3WidthCommit::widthCommitClean(v3Global.rootp());
             // Expand inouts, stage 2
             // Also simplify pin connections to always be AssignWs in prep for V3Unknown
@@ -328,7 +330,12 @@ static void process() {
             if (v3Global.opt.coverageFsm()) V3FsmDetect::markWrapperStateVars(v3Global.rootp());
             if (v3Global.opt.fInline()) {
                 V3Inline::inlineAll(v3Global.rootp());
-                V3LinkDot::linkDotArrayed(v3Global.rootp());  // Cleanup as made new modules
+                // Conservative module inlining makes no hierarchy changes and preserves task
+                // links, so rebuilding the full symbol table would only add compile time and
+                // peak memory.  --flatten still changes hierarchy and therefore needs relinking.
+                if (v3Global.opt.inlineMult() != 1 || v3Global.opt.flatten()) {
+                    V3LinkDot::linkDotArrayed(v3Global.rootp());  // Cleanup as made new modules
+                }
             }
         }
 
@@ -353,6 +360,11 @@ static void process() {
 
             // Convert instantiations to wassigns and always blocks
             V3Inst::instAll(v3Global.rootp());
+            if (v3Global.opt.fourstate()) {
+                // V3Inst creates port-connection drivers after four-state lowering. Pair their
+                // A/B assignments so scoped wired-net resolution retains driver identity.
+                V3Fourstate::tagLateNetDrivers(v3Global.rootp());
+            }
 
             // Inst may have made lots of concats; fix them
             if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAll(v3Global.rootp());
@@ -533,6 +545,12 @@ static void process() {
 
             // Icache packing; combine common code in each module's functions into subroutines
             if (v3Global.opt.fCombine()) V3Combine::combineAll(v3Global.rootp());
+
+            // Preserve common-function merging before moving wide regions out of functions.
+            // Extracting them earlier changes the merge granularity exponentially.
+            if (!v3Global.opt.lintOnly() && v3Global.opt.outputSplitCFuncs()) {
+                V3DepthBlock::wideBlockAll(v3Global.rootp());
+            }
         }
 
         V3Error::abortIfErrors();
@@ -630,6 +648,10 @@ static void process() {
             && !v3Global.opt.dpiHdrOnly()) {
             // Add common methods/etc to modules
             V3Common::commonAll();
+
+            // Narrow compiler-generated temporary lifetimes only after all passes that may split
+            // one AST statement into multiple C++ statements.
+            V3Premit::scopeTemps(v3Global.rootp());
 
             // Order variables
             V3VariableOrder::orderAll(v3Global.rootp());
@@ -744,6 +766,7 @@ static bool verilate(const string& argString) {
     VBasicDTypeKwd::selfTest();
     if (v3Global.opt.debugSelfTest()) {
         AstClassRefDType::selfTest();
+        V3Order::selfTest();
         V3Os::selfTest();
         V3Number::selfTest();
         VCMethod::selfTest();

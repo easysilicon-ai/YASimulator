@@ -3243,8 +3243,7 @@ defparam_assignment<nodep>:     // ==IEEE: defparam_assignment
                 defparamIdRangeList '.' defparamIdRange '=' expr
                         { $$ = new AstDefParam{$4, $1, *$3, $5}; }
         |       defparamIdRange '=' expr
-                        { $$ = nullptr; BBUNSUP($2, "Unsupported: defparam with no dot");
-                          DEL($3); }
+                        { $$ = new AstDefParam{$2, nullptr, *$1, $3}; }
         ;
 
 defparamIdRangeList<nodeExprp>:  // IEEE: part of defparam_assignment
@@ -3481,6 +3480,7 @@ event_expression<senItemp>:     // IEEE: event_expression - split over several
 
 senitem<senItemp>:              // IEEE: part of event_expression, non-'OR' ',' terms
                 senitemEdge                             { $$ = $1; }
+        |       '(' senitemEdge ')'                     { $$ = $2; }
         |       expr
                         { $$ = new AstSenItem{$<fl>1, VEdgeType::ET_CHANGED, $1}; }
         |       expr yIFF expr
@@ -4105,15 +4105,17 @@ for_initializationItem<nodep>:          // IEEE: variable_assignment + for_varia
                           $$ = varp;
                           $$->addNext(new AstAssign{$4, new AstParseRef{$<fl>3, *$3}, $5}); }
         //                      // IEEE: variable_assignment
-        //                      // UNSUP variable_lvalue below
-        |       id/*newOrExisting*/ '=' expr
+        |       idClassSel/*newOrExisting*/ '=' expr
                         { if (GRAMMARP->m_varDecl) {
-                              AstVar* const varp = VARDONEA($<fl>1, *$1, nullptr, nullptr);
+                              AstParseRef* const refp = VN_CAST($1, ParseRef);
+                              UASSERT_OBJ(refp, $1, "Dotted lvalue in variable declaration");
+                              AstVar* const varp
+                                  = VARDONEA(refp->fileline(), refp->name(), nullptr, nullptr);
                               varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
                               $$ = varp;
-                              $$->addNext(new AstAssign{$2, new AstParseRef{$<fl>1, *$1}, $3});
+                              $$->addNext(new AstAssign{$2, refp, $3});
                           } else {
-                              $$ = new AstAssign{$2, new AstParseRef{$<fl>1, *$1}, $3};
+                              $$ = new AstAssign{$2, $1, $3};
                           }
                         }
         ;
@@ -4201,6 +4203,7 @@ task_subroutine_callNoMethod<nodeExprp>:    // function_subroutine_callNoMethod 
         //                      // We implement randomize as a normal funcRef, since randomize isn't a keyword
         //                      // Note yNULL is already part of expressions, so they come for free
         |       funcRef yWITH__CUR constraint_block     { $$ = new AstWithParse{$2, $1, nullptr, $3}; }
+        |       id yWITH__CUR constraint_block          { $$ = new AstWithParse{$2, new AstFuncRef{$<fl>1, *$1}, nullptr, $3}; }
         |       funcRef yWITH__PAREN_CUR '(' inlineConstraintIdListE ')' constraint_block
                                                         { AstWithParse* const withParsep
                                                               = new AstWithParse{$2, $1, $4, $6};
@@ -4222,6 +4225,7 @@ function_subroutine_callNoMethod<nodeExprp>:        // IEEE: function_subroutine
         //                      // We implement randomize as a normal funcRef, since randomize isn't a keyword
         //                      // Note yNULL is already part of expressions, so they come for free
         |       funcRef yWITH__CUR constraint_block     { $$ = new AstWithParse{$2, $1, nullptr, $3}; }
+        |       id yWITH__CUR constraint_block          { $$ = new AstWithParse{$2, new AstFuncRef{$<fl>1, *$1}, nullptr, $3}; }
         |       funcRef yWITH__PAREN_CUR '(' inlineConstraintIdListE ')' constraint_block
                                                         { AstWithParse* const withParsep
                                                               = new AstWithParse{$2, $1, $4, $6};

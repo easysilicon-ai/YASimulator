@@ -146,13 +146,13 @@
               end
 %000000       do ; while (0);
 -000000  point: type=line comment=block hier=top.t
-~000010       do begin
--000000  point: type=line comment=block hier=top.t
+ 000010       do begin
++000010  point: type=line comment=block hier=top.t
 +000010  point: type=line comment=block hier=top.t
  000010         $write("");
 +000010  point: type=line comment=block hier=top.t
-~000010       end while (0);
--000000  point: type=line comment=block hier=top.t
+ 000010       end while (0);
++000010  point: type=line comment=block hier=top.t
 +000010  point: type=line comment=block hier=top.t
               //===
               // Task and complicated

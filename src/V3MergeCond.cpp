@@ -492,6 +492,7 @@ class MergeCondVisitor final : public VNVisitor {
     VDouble0 m_statMergedItems;  // Statistic tracking
     VDouble0 m_statCandidateItems;  // Statistic tracking
     VDouble0 m_statLongestList;  // Statistic tracking
+    VDouble0 m_statSelfAssignsRemoved;  // Statistic tracking
 
     AstNode* m_mgFirstp = nullptr;  // First node in merged sequence
     AstNodeExpr* m_mgCondp = nullptr;  // The condition of the first node
@@ -672,6 +673,20 @@ class MergeCondVisitor final : public VNVisitor {
         // LCOV_EXCL_STOP
     }
 
+    bool removeSelfAssign(AstNodeAssign* const assignp) {
+        if (VN_IS(assignp, AssignDly) || VN_IS(assignp, AssignW)) return false;
+        const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
+        const AstVarRef* const rhsp = VN_CAST(assignp->rhsp(), VarRef);
+        if (!lhsp || !rhsp) return false;
+        // MergeCond can run before class method arguments acquire a VarScope or a self pointer,
+        // which makes AstVarRef::sameNoLvalue return false.  Exact AstVar identity is sufficient
+        // here: both references came from the same assignment and are in the same lexical scope.
+        if (lhsp->varp() != rhsp->varp() || lhsp->varScopep() != rhsp->varScopep()) return false;
+        ++m_statSelfAssignsRemoved;
+        VL_DO_DANGLING(pushDeletep(assignp), assignp);
+        return true;
+    }
+
     void mergeEnd() {
         UASSERT(m_mgFirstp, "mergeEnd without list");
         // Drop leading cheap nodes. These were only added in the hope of finding
@@ -732,8 +747,8 @@ class MergeCondVisitor final : public VNVisitor {
                     // Construct the new RHSs and add to branches
                     thenp->rhsp(foldAndUnlink(rhsp, true));
                     elsep->rhsp(foldAndUnlink(rhsp, false));
-                    resultp->addThensp(thenp);
-                    resultp->addElsesp(elsep);
+                    if (!removeSelfAssign(thenp)) resultp->addThensp(thenp);
+                    if (!removeSelfAssign(elsep)) resultp->addElsesp(elsep);
                     // Cleanup
                     VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
                 } else {
@@ -944,6 +959,8 @@ public:
         V3Stats::addStat("Optimizations, MergeCond candidate items", m_statCandidateItems);
         V3Stats::addStat("Optimizations, MergeCond merged items", m_statMergedItems);
         V3Stats::addStat("Optimizations, MergeCond longest merge", m_statLongestList);
+        V3Stats::addStat("Optimizations, MergeCond self assignments removed",
+                         m_statSelfAssignsRemoved);
     }
 };
 

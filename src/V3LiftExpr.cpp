@@ -82,11 +82,20 @@
 #include "V3Inst.h"
 #include "V3Stats.h"
 
+#include <limits>
+#include <vector>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
 
 class LiftExprVisitor final : public VNVisitor {
+    struct TempPool final {
+        AstNodeDType* m_dtypep;
+        std::vector<AstVar*> m_vars;
+        size_t m_used = 0;
+    };
+
     // NODE STATE
     // AstNodeStmt::user1()  -> bool. Statement already processed
     // AstVar::user1()       -> bool. Variable is a lifted temporary
@@ -103,6 +112,11 @@ class LiftExprVisitor final : public VNVisitor {
     // Expressions in some special locations need not, or should not be lifted
     AstNodeExpr* m_doNotLiftp = nullptr;
     size_t m_nTmps = 0;  // Sequence numbers for temporary variables
+    // Function-local lifted temporaries with the same type can share storage between complete
+    // statements.  Keep every temporary within one root statement distinct, including those in
+    // nested short-circuit arms, as earlier expression results can remain live across them.
+    std::vector<TempPool> m_tempPools;
+    bool m_tempPoolRoot = false;
     // Statistics
     VDouble0 m_statLiftedExprs;
     VDouble0 m_statLiftedCalls;
@@ -115,6 +129,10 @@ class LiftExprVisitor final : public VNVisitor {
     VDouble0 m_statTemporariesReused;
 
     // METHODS
+    void resetTempPoolUses() {
+        for (TempPool& pool : m_tempPools) pool.m_used = 0;
+    }
+
     static bool needsFourStateExpressionLift(AstNode* nodep) {
         return nodep->exists([](AstNode* const itemp) {
             AstNodeExpr* valuep = nullptr;
@@ -154,6 +172,30 @@ class LiftExprVisitor final : public VNVisitor {
             return VN_AS(exprp->user1p(), Var);
         }
 
+        AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
+        const bool poolable = m_ftaskp && m_tempPoolRoot
+                              && (exprp->isString() || dtypep->isIntegralOrPacked());
+        size_t poolIndex = std::numeric_limits<size_t>::max();
+        if (poolable) {
+            for (size_t i = 0; i < m_tempPools.size(); ++i) {
+                AstNodeDType* const poolDTypep = m_tempPools[i].m_dtypep;
+                if (poolDTypep == dtypep || poolDTypep->sameTree(dtypep)) {
+                    poolIndex = i;
+                    break;
+                }
+            }
+            if (poolIndex == std::numeric_limits<size_t>::max()) {
+                poolIndex = m_tempPools.size();
+                m_tempPools.push_back({dtypep, {}});
+            }
+            TempPool& pool = m_tempPools[poolIndex];
+            if (pool.m_used < pool.m_vars.size()) {
+                ++m_statTemporariesReused;
+                return pool.m_vars[pool.m_used++];
+            }
+            ++pool.m_used;
+        }
+
         // Need a separate name in functions vs modules, as module inlining
         // can otherwise cause spurious VARHIDDEN warnings
         std::string name = m_ftaskp ? "__Vlef" : "__Vlem";
@@ -164,9 +206,10 @@ class LiftExprVisitor final : public VNVisitor {
         // Create variable
         ++m_statTemporariesCreated;
         AstVar* const varp = new AstVar{exprp->fileline(), VVarType::MODULETEMP, name,
-                                        exprp->dtypep()->skipRefp()};
+                                        dtypep};
         varp->isInternal(true);
         varp->noReset(true);
+        varp->liftedTemp(true);
         varp->user1(1);  // Mark as lifted temporary so it can be reused
 
         // Four-state preparation runs before expression lifting.  Preserve explicit X/Z
@@ -184,6 +227,7 @@ class LiftExprVisitor final : public VNVisitor {
             for (AstVar* const maskp : {unknownp, zp}) {
                 maskp->isInternal(true);
                 maskp->noReset(true);
+                maskp->liftedTemp(true);
             }
             varp->fourStateUnknownp(unknownp);
             varp->fourStateZp(zp);
@@ -200,6 +244,7 @@ class LiftExprVisitor final : public VNVisitor {
                 maskp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             }
             m_ftaskp->stmtsp()->addHereThisAsNext(varp);
+            if (poolable) m_tempPools[poolIndex].m_vars.push_back(varp);
         } else {
             m_modp->stmtsp()->addHereThisAsNext(varp);
             // 'automatic' on a variable inside a class actually means 'member'
@@ -274,8 +319,11 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
         VL_RESTORER(m_nTmps);
+        VL_RESTORER_CLEAR(m_tempPools);
+        VL_RESTORER(m_tempPoolRoot);
         m_ftaskp = nodep;
         m_nTmps = 0;
+        m_tempPoolRoot = false;
         iterateChildren(nodep);
     }
     void visit(AstCaseItem* nodep) override {
@@ -359,12 +407,37 @@ class LiftExprVisitor final : public VNVisitor {
         m_doNotLiftp = nullptr;
         if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
     }
+    void visit(AstIf* nodep) override {
+        if (nodep->user1SetOnce()) return;
+
+        // The condition is one complete expression.  Do not keep its temporary slots live
+        // while walking the then/else statement trees: doing so makes a long sequence of
+        // generated if statements allocate a distinct C++ local for every condition.  Nested
+        // calls within this condition still share one root and therefore remain distinct.
+        if (!m_fourStateExpressionsOnly || needsFourStateExpressionLift(nodep->condp())) {
+            VL_RESTORER(m_tempPoolRoot);
+            m_tempPoolRoot = true;
+            resetTempPoolUses();
+            VL_RESTORER(m_doNotLiftp);
+            m_doNotLiftp = nullptr;
+            if (AstNode* const newStmtps = lift(nodep->condp())) {
+                nodep->addHereThisAsNext(newStmtps);
+            }
+        }
+
+        iterateAndNextNull(nodep->thensp());
+        iterateAndNextNull(nodep->elsesp());
+    }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->user1SetOnce()) return;
         if (m_fourStateExpressionsOnly && !needsFourStateExpressionLift(nodep)) {
             iterateChildren(nodep);
             return;
         }
+        VL_RESTORER(m_tempPoolRoot);
+        const bool newPoolRoot = !m_tempPoolRoot;
+        m_tempPoolRoot = true;
+        if (newPoolRoot) resetTempPoolUses();
         VL_RESTORER(m_doNotLiftp);
         // Do not lift the RHS if this is already a simple assignment to a variable
         m_doNotLiftp = VN_IS(nodep->lhsp(), NodeVarRef) ? nodep->rhsp() : nullptr;
@@ -384,6 +457,10 @@ class LiftExprVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
+        VL_RESTORER(m_tempPoolRoot);
+        const bool newPoolRoot = !m_tempPoolRoot;
+        m_tempPoolRoot = true;
+        if (newPoolRoot) resetTempPoolUses();
         // Ignore super class constructor calls - can't insert statements before them
         if (VN_IS(nodep->exprp(), New)) return;
         VL_RESTORER(m_doNotLiftp);
@@ -398,6 +475,10 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstCStmtUser* nodep) override {}
     void visit(AstWait* nodep) override {
         if (nodep->user1SetOnce()) return;
+        VL_RESTORER(m_tempPoolRoot);
+        const bool newPoolRoot = !m_tempPoolRoot;
+        m_tempPoolRoot = true;
+        if (newPoolRoot) resetTempPoolUses();
         // V3Timing re-evaluates the condition on every wakeup, so ordinary lifted
         // temporaries cannot be assigned before the wait -- those re-evaluations would
         // observe stale values (e.g. process::await() would never complete).  Four-state

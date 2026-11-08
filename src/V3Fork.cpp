@@ -78,6 +78,7 @@ public:
 class ForkDynScopeFrame final {
     // MEMBERS
     AstNodeModule* const m_modp;  // Module to insert the scope into
+    const string m_lexicalOwnerName;  // Qualified owner, including parameterized classes
     AstNode* const m_procp;  // Procedure/block associated with that dynscope
     AstNodeFTask* const m_ownerTaskp;  // Enclosing task, if any
     std::deque<AstVar*> m_captureOrder;  // Variables to be moved into the dynscope
@@ -87,9 +88,10 @@ class ForkDynScopeFrame final {
     const size_t m_id;  // Dynscope ID
 
 public:
-    ForkDynScopeFrame(AstNodeModule* modp, AstNode* procp, AstNodeFTask* ownerTaskp,
-                      size_t class_id, size_t id)
+    ForkDynScopeFrame(AstNodeModule* modp, const string& lexicalOwnerName, AstNode* procp,
+                      AstNodeFTask* ownerTaskp, size_t class_id, size_t id)
         : m_modp{modp}
+        , m_lexicalOwnerName{lexicalOwnerName}
         , m_procp{procp}
         , m_ownerTaskp{ownerTaskp}
         , m_class_id{class_id}
@@ -286,6 +288,7 @@ private:
             // scope classes originating in an unchanged library.  m_id is reset for each
             // module and source location distinguishes the owning procedure within it.
             string hashInput = m_modp->name();
+            hashInput += ':' + m_lexicalOwnerName;
             hashInput += ':' + m_procp->fileline()->filename();
             hashInput += ':' + cvtToStr(m_procp->fileline()->firstLineno());
             hashInput += ':' + cvtToStr(m_procp->fileline()->firstColumn());
@@ -332,6 +335,7 @@ class DynScopeVisitor final : public VNVisitor {
     // STATE
     bool m_inFunc = false;  // True if in a function
     AstNodeModule* m_modp = nullptr;  // Module we are currently under
+    string m_lexicalOwnerName;  // Full lexical path, including classes within a package
     AstNode* m_procp = nullptr;  // Function/task/block we are currently under
     AstNodeFTask* m_ftaskp = nullptr;  // Enclosing function/task, if any
     std::deque<AstNode*> m_frameOrder;  // Ordered list of frames (for determinism)
@@ -358,8 +362,8 @@ class DynScopeVisitor final : public VNVisitor {
     }
 
     ForkDynScopeFrame* pushDynScopeFrame(AstNode* procp) {
-        ForkDynScopeFrame* const framep
-            = new ForkDynScopeFrame{m_modp, procp, m_ftaskp, m_class_id++, m_id++};
+        ForkDynScopeFrame* const framep = new ForkDynScopeFrame{
+            m_modp, m_lexicalOwnerName, procp, m_ftaskp, m_class_id++, m_id++};
         auto r = m_frames.emplace(procp, framep);
         UASSERT_OBJ(r.second, m_modp, "Procedure already contains a frame");
         m_frameOrder.push_back(procp);
@@ -372,6 +376,7 @@ class DynScopeVisitor final : public VNVisitor {
         AstMemberSel* const membersel = new AstMemberSel{
             refp->fileline(), new AstVarRef{refp->fileline(), dynScope.m_handlep, refp->access()},
             refp->varp()};
+        membersel->access(refp->access());
         if (refp->varp()->direction().isAny()) {
             membersel->varp(
                 VN_AS(m_memberMap.findMember(dynScope.m_classp, refp->varp()->name()), Var));
@@ -429,6 +434,8 @@ class DynScopeVisitor final : public VNVisitor {
     // VISITORS
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
+        VL_RESTORER_COPY(m_lexicalOwnerName);
+        m_lexicalOwnerName += '.' + nodep->name();
         if (!VN_IS(nodep, Class)) m_modp = nodep;
         VL_RESTORER(m_id);
         m_id = 0;
@@ -507,12 +514,15 @@ class DynScopeVisitor final : public VNVisitor {
             }
             if (!isEvent && m_afterTimingControl && nodep->varp()->isWritable()
                 && nodep->access().isWriteOrRW()) {
-                // The output variable may not exist after a delay, so we can't just write to it
-                nodep->v3error(
-                    "Writing to an "
-                    << nodep->varp()->verilogKwd() << " automatic variable of a "
-                    << (m_inFunc ? "function" : "task")
-                    << " after a timing control is not allowed (IEEE 1800-2023 13.2.2)");
+                // IEEE forbids this because the variable may outlive the procedure.  The
+                // dynamic frame above gives it a safe lifetime, so accept the extension used
+                // by commercial simulators while retaining a suppressible standards warning.
+                nodep->v3warn(
+                    NONSTD, "Writing to an "
+                                << nodep->varp()->verilogKwd() << " automatic variable of a "
+                                << (m_inFunc ? "function" : "task")
+                                << " after a timing control is non-standard "
+                                   "(IEEE 1800-2023 13.2.2)");
             }
             if (!framep->instance().initialized()) framep->createInstancePrototype();
             framep->captureVarInsert(nodep->varp());

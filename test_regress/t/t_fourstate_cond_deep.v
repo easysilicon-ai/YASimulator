@@ -119,6 +119,16 @@ module t;
       wide_select[0] ? 256'd0 :
       256'hfeed_face_cafe_beef_dead_beef_0123_4567;
 
+  // V3Unknown builds the value, known-false, and unknown forms of this chain.  Keep the chain
+  // deep enough to catch accidental exponential cloning of its left-associated AST.
+  wire logical_chain =
+      select[23] && select[22] && select[21] && select[20]
+      && select[19] && select[18] && select[17] && select[16]
+      && select[15] && select[14] && select[13] && select[12]
+      && select[11] && select[10] && select[9] && select[8]
+      && select[7] && select[6] && select[5] && select[4]
+      && select[3] && select[2] && select[1] && select[0];
+
   task automatic check(input logic [7:0] expected);
     if (result !== expected) begin
       $write("%%Error: got=%b exp=%b\n", result, expected);
@@ -144,6 +154,16 @@ module t;
     select[42] = 1'bx;
     #1;
     check(8'bx010_xxxx);
+
+    select[23:0] = '1;
+    #1;
+    if (logical_chain !== 1'b1) $stop;
+    select[7] = 1'bx;
+    #1;
+    if (logical_chain !== 1'bx) $stop;
+    select[12] = 1'b0;
+    #1;
+    if (logical_chain !== 1'b0) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish;

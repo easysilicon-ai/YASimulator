@@ -95,8 +95,7 @@ class EmitCImp final : public EmitCFunc {
                         first = false;
                     }
                     UASSERT_OBJ(varp->valuep(), nodep, "No init for a param?");
-                    // Only C++ LiteralTypes can be constexpr
-                    const bool canBeConstexpr = varp->dtypep()->isLiteralType();
+                    const bool canBeConstexpr = EmitCConstInit::paramCanBeConstexpr(varp);
                     putns(varp, canBeConstexpr ? "constexpr " : "const ");
                     const string scopedName = modName + "::" + varp->nameProtect();
                     putns(varp, varp->dtypep()->cType(scopedName, false, false));
@@ -112,9 +111,6 @@ class EmitCImp final : public EmitCFunc {
     }
     void emitClassCloneImp(const AstClass* const classp) {
         if (classp->isInterfaceClass() || classp->isVirtual()) return;
-        const string className = EmitCUtil::prefixNameProtect(classp);
-        putns(classp, "\nVlClass* " + className + "::clone() const {\n");
-        puts(className + "* const clonep = new " + className + "(*this);\n");
         const auto hasEnclosingBackPointer = [](const AstClass* covergroupp) {
             return covergroupp->exists([](const AstVar* const varp) {
                 const AstClassRefDType* const refp
@@ -122,16 +118,29 @@ class EmitCImp final : public EmitCFunc {
                 return refp && refp->rawPointer();
             });
         };
-        const_cast<AstClass*>(classp)->foreachMember(
-            [&](AstClass* const memberClassp, AstVar* const varp) {
-                const AstClassRefDType* const refp
-                    = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
-                if (refp && refp->classp()->isCovergroup()
-                    && hasEnclosingBackPointer(refp->classp())) {
-                    puts("clonep->" + EmitCUtil::prefixNameProtect(memberClassp)
-                         + "::" + varp->nameProtect() + " = VlNull{};\n");
-                }
-            });
+        std::vector<std::pair<AstClass*, AstVar*>> resetMembers;
+        std::set<string> includes;
+        const_cast<AstClass*>(classp)->foreachMember([&](AstClass* const memberClassp,
+                                                         AstVar* const varp) {
+            const AstClassRefDType* const refp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            if (refp && refp->classp()->isCovergroup()
+                && hasEnclosingBackPointer(refp->classp())) {
+                resetMembers.emplace_back(memberClassp, varp);
+                includes.emplace(EmitCUtil::prefixNameProtect(refp->classp()->classOrPackagep()));
+            }
+        });
+        // These null assignments are emitted directly rather than represented in the AST.
+        // Include inherited covergroup definitions as well, since releasing a VlClassRef
+        // requires its complete class type even when only a forward declaration is visible.
+        for (const string& include : includes) puts("#include \"" + include + ".h\"\n");
+        const string className = EmitCUtil::prefixNameProtect(classp);
+        putns(classp, "\nVlClass* " + className + "::clone() const {\n");
+        puts(className + "* const clonep = new " + className + "(*this);\n");
+        for (const auto& member : resetMembers) {
+            puts("clonep->" + EmitCUtil::prefixNameProtect(member.first)
+                 + "::" + member.second->nameProtect() + " = VlNull{};\n");
+        }
         puts("return clonep;\n}\n");
     }
     void emitCtorImp(const AstNodeModule* modp) {
@@ -182,8 +191,6 @@ class EmitCImp final : public EmitCFunc {
             ofp()->indentDec();
             puts(" {\n");
         } else {
-            putns(modp, modName + "::" + modName + "() = default;\n");
-            putns(modp, modName + "::~" + modName + "() = default;\n\n");
             putns(modp, "void " + modName + "::ctor(" + ctorArgs + ") {\n");
         }
 
@@ -318,6 +325,7 @@ class EmitCImp final : public EmitCFunc {
         }
     }
     void emitDestructorImp(const AstNodeModule* modp) {
+        if (!modp->isTop() && scSection(modp, VSystemCSectionType::DTOR).first.empty()) return;
         const std::string modName = EmitCUtil::prefixNameProtect(modp);
         puts("\n");
         if (modp->isTop()) {

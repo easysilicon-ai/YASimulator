@@ -324,6 +324,10 @@ class BeginVisitor final : public VNVisitor {
                 nodep->unlinkFrBack();
             }
             nodep->name(newName);
+            // Hierarchical references to static task/function variables retain the declaration
+            // pointer across this move.  Relink them to the flattened name before LinkDot runs
+            // again.
+            m_statep->userMarkChanged(nodep);
             m_ftaskp->addHereThisAsNext(nodep);
             nodep->funcLocal(false);
         } else if (m_unnamedScope != "") {
@@ -465,6 +469,13 @@ private:
     void visit(AstVarRef* nodep) override {
         if (nodep->varp()->user1()) {  // It was converted
             UINFO(9, "    relinVarRef " << nodep);
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstVarXRef* nodep) override {
+        if (nodep->varp() && nodep->varp()->user1()) {
+            UINFO(9, "    relinkVarXRef " << nodep);
+            nodep->name(nodep->varp()->name());
         }
         iterateChildrenConst(nodep);
     }

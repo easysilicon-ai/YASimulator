@@ -13,12 +13,16 @@ test.sim_time = 100000
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--stats"])
+test.compile(threads=2 if test.vltmt else -1, verilator_flags2=["--stats"])
 
-if test.vlt or test.vltmt:
+# Parallel task boundaries subdivide batches; check deterministic counts in ST.
+if test.vlt:
     test.file_grep(test.stats, r"Scheduling, 'act' extra triggers\s+(\d+)", 1)
     test.file_grep(test.stats, r"Scheduling, 'act' pre triggers\s+(\d+)", 1)
     test.file_grep(test.stats, r"Scheduling, 'act' sense triggers\s+(\d+)", 228)
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger word guard groups\s+(\d+)", 4)
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger word guard masked loads\s+(\d+)", 2)
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger domains word guarded\s+(\d+)", 228)
 
 test.execute()
 

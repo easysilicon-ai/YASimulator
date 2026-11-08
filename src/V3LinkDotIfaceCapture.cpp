@@ -1050,7 +1050,7 @@ void V3LinkDotIfaceCapture::verifyNoDeadRefs(const LiveNodes& liveNodes) {
 }
 
 void V3LinkDotIfaceCapture::finalizeIfaceCapture() {
-    if (!s_enabled) return;
+    if (!s_enabled || s_map.empty()) return;
     UINFO(4, "finalizeIfaceCapture: fixing remaining cross-interface refs");
     if (!v3Global.rootp()) return;
     clearModuleCache();  // Ensure fresh view after all cloning/widthing

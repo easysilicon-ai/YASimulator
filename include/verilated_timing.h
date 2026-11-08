@@ -143,9 +143,7 @@ public:
         // model with some coroutines suspended
         if (VL_UNLIKELY(m_coro)) {
             m_coro.destroy();
-            if (m_process && m_process->state() != VlProcess::KILLED) {
-                m_process->state(VlProcess::FINISHED);
-            }
+            if (m_process && m_process->state() != VlProcess::KILLED) { m_process->finish(); }
         }
     }
     // METHODS
@@ -307,6 +305,12 @@ class VlTriggerScheduler final {
                              // here in ready())
     VlCoroutineVec m_toResume;  // Coroutines to resume in next resumePrep()
                                 // - moved here in commit()
+    std::vector<CData*> m_emptyFlagps;  // Compiler-generated cached empty-state flags
+
+    void updateEmptyFlags() {
+        const CData empty = m_fired.empty() && m_awaiting.empty();
+        for (CData* const flagp : m_emptyFlagps) *flagp = empty;
+    }
 
 public:
     // METHODS
@@ -318,6 +322,11 @@ public:
     void ready(const char* eventDescription = VL_UNKNOWN);
     // Are there no coroutines awaiting?
     bool empty() const { return m_fired.empty() && m_awaiting.empty(); }
+    // Register a compiler-generated flag that tracks empty() without polling this scheduler.
+    void trackEmpty(CData& flag) {
+        m_emptyFlagps.push_back(&flag);
+        flag = empty();
+    }
 #ifdef VL_DEBUG
     void dump(const char* eventDescription) const;
 #endif
@@ -328,16 +337,19 @@ public:
                                 eventDescription, filename, lineno););
         struct Awaitable final {
             VlCoroutineVec& suspended;  // Coros waiting on trigger
+            std::vector<CData*>& emptyFlagps;  // Cached scheduler-empty flags
             VlProcessRef process;  // Data of the suspended process, null if not needed
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
             void await_suspend(std::coroutine_handle<> coro) {
                 suspended.emplace_back(coro, process, fileline);
+                for (CData* const flagp : emptyFlagps) *flagp = 0;
             }
             void await_resume() const {}
         };
-        return Awaitable{ready ? m_fired : m_awaiting, process, VlFileLineDebug{filename, lineno}};
+        return Awaitable{ready ? m_fired : m_awaiting, m_emptyFlagps, process,
+                         VlFileLineDebug{filename, lineno}};
     }
 };
 
@@ -367,7 +379,9 @@ class VlDynamicTriggerScheduler final {
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
+    bool m_eventGenerationValid = false;  // Event-only scheduler generation initialized
     bool m_samplingTimeValid = false;  // True after the first dynamic sampling phase
+    uint64_t m_eventGeneration = 0;  // Last generation evaluated by an event-only scheduler
     QData m_samplingTime = 0;  // Time slot in which dynamic samples were last captured
     VlCoroutineVec m_sampling;  // Coroutines awaiting the next time-slot sampling phase
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
@@ -396,6 +410,17 @@ class VlDynamicTriggerScheduler final {
 public:
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
+    // Evaluates event-only dynamic triggers only after a named event fired.
+    bool evaluate(uint64_t eventGeneration) {
+        // The general path owns finish-time coroutine cleanup even if no event fired.
+        if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) return evaluate();
+        if (VL_LIKELY(m_eventGenerationValid && m_eventGeneration == eventGeneration)) {
+            return false;
+        }
+        m_eventGenerationValid = true;
+        m_eventGeneration = eventGeneration;
+        return evaluate();
+    }
     // Called by coroutines that evaluate triggers to notify the scheduler if any triggers were set
     void anyTriggered(bool triggered) { m_anyTriggered = m_anyTriggered || triggered; }
     // Runs post updates for all dynamic triggers (resumes coroutines that co_await postUpdate())

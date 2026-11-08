@@ -45,19 +45,19 @@
                                                 : ... Right-hand data type: 'logic$[0:1]' (4-state)
    32 |   assign nonAggregate = unpackedA;
       |                       ^
-%Error: t/t_assignment_compatibility_bad.v:33:20: Assignment between 2-state and 4-state types requires equivalent element types (IEEE 1800-2023 6.22.2, 7.6)
-                                                : ... note: In instance 't'
-                                                : ... Left-hand type: 'logic$[0:1]'(4-state)
-                                                : ... Right-hand type: 'logic$[string]'(2-state)
-   33 |   assign unpackedA = assocArrayA;
-      |                    ^
 %Error: t/t_assignment_compatibility_bad.v:33:20: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
                                                 : ... note: In instance 't'
    33 |   assign unpackedA = assocArrayA;
       |                    ^
+%Error: t/t_assignment_compatibility_bad.v:34:17: Assignment between 2-state and 4-state types requires equivalent element types (IEEE 1800-2023 6.22.2, 7.6)
+                                                : ... note: In instance 't'
+                                                : ... Left-hand type: 'logic$[$]'(4-state)
+                                                : ... Right-hand type: 'bit$[$]'(2-state)
+   34 |   assign queueA = queueB;
+      |                 ^
 %Error: t/t_assignment_compatibility_bad.v:34:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                 : ... note: In instance 't'
-                                                : ... Left-hand data type: 'logic$[$]' (2-state)
+                                                : ... Left-hand data type: 'logic$[$]' (4-state)
                                                 : ... Right-hand data type: 'bit$[$]' (2-state)
    34 |   assign queueA = queueB;
       |                 ^

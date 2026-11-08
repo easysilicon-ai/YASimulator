@@ -623,7 +623,11 @@ void V3PreProcImp::unputString(const string& strg) {
 
 void V3PreProcImp::unputDefrefString(const string& strg) {
     const int multiline = std::count(strg.begin(), strg.end(), '\n');
-    unputString(strg);
+    // Keep the token after a macro invocation separate from the final token in
+    // its replacement.  This matters when an expansion ends in a directive,
+    // for example `endif followed immediately by an identifier at the callsite.
+    // Ctrl-Z is an internal lexer separator that produces no output whitespace.
+    unputString(strg + "\032");
     // A define that inserts multiple newlines are really attributed to one source line,
     // so temporarily don't increment lineno.
     // Must be after unput - applies to new stream
@@ -1391,7 +1395,20 @@ int V3PreProcImp::getStateToken() {
             refp->nextarg(refp->nextarg() + m_lexp->m_defValue);
             m_lexp->m_defValue = "";
             UINFO(4, "defarg++ " << refp->nextarg());
-            if (tok == VP_DEFARG && yyourleng() == 1 && yyourtext()[0] == ',') {
+            if (tok == VP_ELSE || tok == VP_ELSIF || tok == VP_ENDIF || tok == VP_IFDEF
+                || tok == VP_IFNDEF) {
+                if (m_off) {
+                    // Recover from an unterminated macro call in disabled text when a conditional
+                    // directive starts a later line.  Active text still treats such a directive as
+                    // part of the macro argument, as before.
+                    VL_DO_DANGLING(m_defRefs.pop(), refp);
+                    statePop();
+                    m_lexp->popStateDefArg();
+                    break;
+                }
+                refp->nextarg(refp->nextarg() + string{yyourtext(), yyourleng()});
+                goto next_tok;
+            } else if (tok == VP_DEFARG && yyourleng() == 1 && yyourtext()[0] == ',') {
                 refp->args().push_back(refp->nextarg());
                 stateChange(ps_DEFARG);
                 m_lexp->pushStateDefArg(1);

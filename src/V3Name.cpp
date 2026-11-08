@@ -44,6 +44,7 @@ class NameVisitor final : public VNVisitorConst {
 
     // STATE - for current visit position (use VL_RESTORER)
     const AstNodeModule* m_modp = nullptr;  // Current module
+    const AstVar* m_processMemberp = nullptr;  // ABI member used by raw runtime comparison code
 
     // Rename struct / union field properly
     std::vector<V3UniqueNames> m_nameStack;  // Hierarchy-based renames
@@ -99,14 +100,15 @@ class NameVisitor final : public VNVisitorConst {
                 generatedMethodCollision = true;
             }
         }
+        // Runtime comparison operators and process helpers refer to this ABI member by name.
+        const bool processMember = nodep == m_processMemberp;
+        if (processMember) nodep->protect(false);
         rename(nodep,
                ((!m_modp || !m_modp->isTop())
                 && (!nodep->isSigPublic() || generatedMethodCollision)
                 && !nodep->isFuncLocal()  // Isn't exposed, and would mess up dpi import wrappers
                 && !nodep->isTemp()  // Don't bother to rename internal signals
-                // Special case, hardcoded m_process references in verilated_std.h and elsewhere
-                && !(m_modp && m_modp->name() == "std__03a__03aprocess"
-                     && nodep->name() == "m_process")));
+                && !processMember));
         iterateChildrenConst(nodep);
     }
     void visit(AstCFunc* nodep) override {
@@ -118,6 +120,7 @@ class NameVisitor final : public VNVisitorConst {
     void visit(AstVarRef* nodep) override { iterateConst(nodep->varp()); }
     void visit(AstCell* nodep) override {
         if (!nodep->user1()) {
+            UASSERT_OBJ(nodep->modp(), nodep, "Cell has no module during name processing");
             rename(nodep, (!nodep->modp()->modPublic() && !VN_IS(nodep->modp(), ClassPackage)));
             iterateChildrenConst(nodep);
         }
@@ -159,6 +162,9 @@ class NameVisitor final : public VNVisitorConst {
         if (!nodep->user1SetOnce()) {
             if (nodep->aboveScopep()) iterateConst(nodep->aboveScopep());
             if (nodep->aboveCellp()) iterateConst(nodep->aboveCellp());
+            UASSERT_OBJ(nodep->isTop() || VN_IS(m_modp, Class) || VN_IS(m_modp, ClassPackage)
+                            || (nodep->aboveScopep() && nodep->aboveCellp()),
+                        nodep, "Non-top scope has no instance parent during name processing");
             // Always recompute name (as many levels above scope may have changed)
             // Same formula as V3Scope
             nodep->name(nodep->isTop()         ? "TOP"
@@ -176,7 +182,23 @@ class NameVisitor final : public VNVisitorConst {
 
 public:
     // CONSTRUCTORS
-    explicit NameVisitor(AstNetlist* nodep) { iterateConst(nodep); }
+    explicit NameVisitor(AstNetlist* nodep) {
+        // References may visit a variable before its owning class is visited. Identify this
+        // ABI field from its declaration rather than the current reference's module context.
+        for (const AstNodeModule* modp = nodep->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            const AstClass* const classp = VN_CAST(modp, Class);
+            if (!classp || classp->origName() != "process"
+                || classp->fileline()->filename() != V3Options::getStdPackagePath()) {
+                continue;
+            }
+            for (const AstNode* itemp = classp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                const AstVar* const varp = VN_CAST(itemp, Var);
+                if (varp && varp->origName() == "m_process") m_processMemberp = varp;
+            }
+        }
+        iterateConst(nodep);
+    }
     ~NameVisitor() override = default;
 };
 

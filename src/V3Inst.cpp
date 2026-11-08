@@ -26,6 +26,7 @@
 #include "V3Inst.h"
 
 #include "V3Const.h"
+#include "V3String.h"
 #include "V3Width.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -494,11 +495,12 @@ private:
                 const string index = AstNode::encodeNumber(constp->toSInt() + arrp->lo());
                 if (VN_IS(arrselp->fromp(), SliceSel))
                     arrselp->fromp()->v3warn(E_UNSUPPORTED, "Unsupported: interface slices");
-                const AstVarRef* const varrefp = VN_CAST(arrselp->fromp(), VarRef);
+                const AstNodeVarRef* const varrefp = VN_CAST(arrselp->fromp(), NodeVarRef);
                 UASSERT_OBJ(varrefp, arrselp, "No interface varref under array");
+                const AstVarXRef* const varxrefp = VN_CAST(varrefp, VarXRef);
                 AstVarXRef* const newp = new AstVarXRef{
-                    nodep->fileline(), varrefp->name() + "__BRA__" + index + "__KET__", "",
-                    VAccess::WRITE};
+                    nodep->fileline(), varrefp->name() + "__BRA__" + index + "__KET__",
+                    varxrefp ? varxrefp->dotted() : "", VAccess::WRITE};
                 newp->dtypep(nodep->modVarp()->dtypep());
                 newp->classOrPackagep(varrefp->classOrPackagep());
                 arrselp->addNextHere(newp);
@@ -681,7 +683,7 @@ private:
             sels.push_back(asp);
             curp = asp->fromp();
         }
-        const AstVarRef* const varrefp = VN_CAST(curp, VarRef);
+        const AstNodeVarRef* const varrefp = VN_CAST(curp, NodeVarRef);
         if (!varrefp) return;
         // Confirm base is a (possibly nested) UnpackArray wrapping an IfaceRefDType.
         std::vector<AstUnpackArrayDType*> arrs;  // outer dim first
@@ -713,9 +715,13 @@ private:
         AstMemberSel* const parentSelp = VN_CAST(nodep->backp(), MemberSel);
         if (parentSelp && parentSelp->fromp() == nodep && parentSelp->varp()) {
             AstVar* const memberVarp = parentSelp->varp();
+            const AstVarXRef* const varxrefp = VN_CAST(varrefp, VarXRef);
+            const string dotted
+                = varxrefp ? VString::dot(varxrefp->dotted(), ".", varrefp->name() + indexStr)
+                           : varrefp->name() + indexStr;
             AstVarXRef* const newp
-                = new AstVarXRef{parentSelp->fileline(), memberVarp->name(),
-                                 varrefp->name() + indexStr, parentSelp->access()};
+                = new AstVarXRef{parentSelp->fileline(), memberVarp->name(), dotted,
+                                 parentSelp->access()};
             newp->varp(memberVarp);
             newp->dtypep(parentSelp->dtypep());
             newp->classOrPackagep(varrefp->classOrPackagep());
@@ -723,8 +729,10 @@ private:
             VL_DO_DANGLING(pushDeletep(parentSelp), parentSelp);
             return;
         }
+        const AstVarXRef* const varxrefp = VN_CAST(varrefp, VarXRef);
         AstVarXRef* const newp
-            = new AstVarXRef{nodep->fileline(), varrefp->name() + indexStr, "", VAccess::READ};
+            = new AstVarXRef{nodep->fileline(), varrefp->name() + indexStr,
+                             varxrefp ? varxrefp->dotted() : "", VAccess::READ};
         newp->dtypep(irp);
         newp->classOrPackagep(varrefp->classOrPackagep());
         nodep->addNextHere(newp);
@@ -923,6 +931,22 @@ public:
                                          new AstVarRef{pinp->fileline(), newvarp, VAccess::WRITE},
                                          pinexprp};
                 pinp->exprp(new AstVarRef{pinexprp->fileline(), newvarp, VAccess::READ});
+            }
+            // V3Fourstate creates a parallel output pin for the X/Z plane.  When a selected
+            // connection needs an intermediate wire, retain the A/B relationship on the two
+            // new temporaries so late multi-driver resolution can pair them after instantiation.
+            if (pinVarp->isFourstateComplement()) {
+                for (AstPin* otherp = cellp->pinsp(); otherp && otherp != pinp;
+                     otherp = VN_AS(otherp->nextp(), Pin)) {
+                    AstVar* const otherModVarp = otherp->modVarp();
+                    if (!otherModVarp || otherModVarp->fourstateComplementp() != pinVarp) continue;
+                    AstVarRef* const otherRefp = VN_CAST(otherp->exprp(), VarRef);
+                    if (otherRefp && !otherRefp->varp()->fourstateComplementp()
+                        && !otherRefp->varp()->isFourstateComplement()) {
+                        otherRefp->varp()->fourstateComplementp(newvarp);
+                    }
+                    break;
+                }
             }
             if (assignp) cellp->addNextHere(new AstAlways{assignp});
             // UINFOTREE(1, pinp, "", "out");

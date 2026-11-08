@@ -409,6 +409,11 @@ bom             [\357\273\277]
 <EXPR>.                 { FL_FWDC; return VP_TEXT; }
 
         /* Define arguments (use of a define) */
+<ARGMODE>^{wsn}*"`else"    { FL_FWDC; return VP_ELSE; }
+<ARGMODE>^{wsn}*"`elsif"   { FL_FWDC; return VP_ELSIF; }
+<ARGMODE>^{wsn}*"`endif"   { FL_FWDC; return VP_ENDIF; }
+<ARGMODE>^{wsn}*"`ifdef"   { FL_FWDC; return VP_IFDEF; }
+<ARGMODE>^{wsn}*"`ifndef"  { FL_FWDC; return VP_IFNDEF; }
 <ARGMODE>"/*"           { yy_push_state(CMTMODE); yymore(); }
 <ARGMODE>"//"[^\n\r]*   { FL_FWDC; return VP_COMMENT; }
 <ARGMODE>{drop}         { FL_FWDC; FL_BRK; }
@@ -499,6 +504,12 @@ void V3PreLex::pushStateDefArg(int level) {
     // Enter define substitution argument state
     yy_push_state(ARGMODE);
     m_parenLevel = level;
+    m_defValue = "";
+}
+
+void V3PreLex::popStateDefArg() {
+    yy_pop_state();
+    m_parenLevel = 0;
     m_defValue = "";
 }
 

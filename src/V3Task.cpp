@@ -103,6 +103,21 @@ public:
     string dotLabel() const override { return "w" + cvtToStr(weight()); }
 };
 
+class TaskFinishClassVertex final : public V3GraphVertex {
+    VL_RTTI_IMPL(TaskFinishClassVertex, V3GraphVertex);
+    AstClass* const m_classp;
+
+public:
+    using Methods = std::vector<TaskFTaskVertex*>;
+    std::map<std::string, Methods> m_methods;  // Virtual methods declared in this class
+    std::vector<std::pair<std::string, const Methods*>> m_restore;  // Ancestor bindings
+    TaskFinishClassVertex(V3Graph* graphp, AstClass* classp)
+        : V3GraphVertex{graphp}
+        , m_classp{classp} {}
+    AstClass* classp() const { return m_classp; }
+    string name() const override VL_MT_STABLE { return m_classp->name(); }
+};
+
 //######################################################################
 
 class TaskStateVisitor final : public VNVisitor {
@@ -150,6 +165,10 @@ public:
         const auto iter = m_varToScopeMap.find(std::make_pair(scopep, nodep));
         UASSERT_OBJ(iter != m_varToScopeMap.end(), nodep, "No scope for var");
         return iter->second;
+    }
+    AstVarScope* findVarScopeNull(AstScope* scopep, AstVar* nodep) const {
+        const auto iter = m_varToScopeMap.find(std::make_pair(scopep, nodep));
+        return iter == m_varToScopeMap.end() ? nullptr : iter->second;
     }
     AstClass* getClassp(AstNodeFTask* nodep) {
         AstClass* const classp = m_funcToClassMap[nodep];
@@ -207,6 +226,80 @@ private:
         }
     }
 
+    std::vector<TaskEdge*> makeFinishInheritanceEdges() {
+        // Connect each override to its nearest ancestor declaration. These sparse,
+        // bidirectional edges have the same connected components as comparing every
+        // pair of virtual methods for an ancestor/descendant relationship.
+        V3Graph inheritance;
+        std::map<const AstClass*, TaskFinishClassVertex*> classes;
+        for (V3GraphVertex& vtx : m_callGraph.vertices()) {
+            TaskFTaskVertex* const taskp = vtx.cast<TaskFTaskVertex>();
+            if (!taskp || !taskp->nodep()->isVirtual()) continue;
+            AstClass* const ownerp = findClassp(taskp->nodep());
+            if (!ownerp) continue;
+            for (AstClass* classp = ownerp; classp;) {
+                const auto entry = classes.emplace(classp, nullptr);
+                if (!entry.second) break;
+                entry.first->second = new TaskFinishClassVertex{&inheritance, classp};
+                classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
+            }
+            classes.at(ownerp)->m_methods[taskp->nodep()->name()].emplace_back(taskp);
+        }
+        for (V3GraphVertex& vtx : inheritance.vertices()) {
+            TaskFinishClassVertex* const classp = vtx.as<TaskFinishClassVertex>();
+            if (const AstClassExtends* const extendsp = classp->classp()->extendsp()) {
+                new V3GraphEdge{&inheritance, classes.at(extendsp->classp()), classp, 1};
+            }
+        }
+        std::vector<TaskEdge*> edges;
+        std::map<std::string, const TaskFinishClassVertex::Methods*> active;
+        std::vector<std::pair<TaskFinishClassVertex*, bool>> stack;
+        for (V3GraphVertex& vtx : inheritance.vertices()) {
+            if (vtx.inEmpty()) stack.emplace_back(vtx.as<TaskFinishClassVertex>(), false);
+        }
+        while (!stack.empty()) {
+            TaskFinishClassVertex* const classp = stack.back().first;
+            const bool leaving = stack.back().second;
+            stack.pop_back();
+            if (leaving) {
+                for (const auto& binding : classp->m_restore) {
+                    if (binding.second) {
+                        active[binding.first] = binding.second;
+                    } else {
+                        active.erase(binding.first);
+                    }
+                }
+                continue;
+            }
+            for (const auto& method : classp->m_methods) {
+                const auto previous = active.find(method.first);
+                const TaskFinishClassVertex::Methods* const ancestorp
+                    = previous == active.end() ? nullptr : previous->second;
+                classp->m_restore.emplace_back(method.first, ancestorp);
+                if (ancestorp) {
+                    // A spanning tree also preserves multiple vertices for one declaration.
+                    // Same-class vertices are connected only when an actual relative exists.
+                    for (TaskFTaskVertex* const taskp : method.second) {
+                        edges.emplace_back(new TaskEdge{&m_callGraph, taskp, ancestorp->front()});
+                        edges.emplace_back(new TaskEdge{&m_callGraph, ancestorp->front(), taskp});
+                    }
+                    for (size_t i = 1; i < ancestorp->size(); ++i) {
+                        edges.emplace_back(
+                            new TaskEdge{&m_callGraph, method.second.front(), (*ancestorp)[i]});
+                        edges.emplace_back(
+                            new TaskEdge{&m_callGraph, (*ancestorp)[i], method.second.front()});
+                    }
+                }
+                active[method.first] = &method.second;
+            }
+            stack.emplace_back(classp, true);
+            for (V3GraphEdge& edge : classp->outEdges()) {
+                stack.emplace_back(edge.top()->as<TaskFinishClassVertex>(), false);
+            }
+        }
+        return edges;
+    }
+
     void propagateMayFinish() {
         std::vector<TaskFTaskVertex*> workList;
         for (V3GraphVertex& vtx : m_callGraph.vertices()) {
@@ -214,42 +307,13 @@ private:
                 if (ftVtxp->mayFinish()) workList.emplace_back(ftVtxp);
             }
         }
+        if (workList.empty()) return;
+        const std::vector<TaskEdge*> inheritanceEdges = makeFinishInheritanceEdges();
+        V3Stats::addStat("Optimizations, Virtual finish inheritance edges",
+                         inheritanceEdges.size());
         while (!workList.empty()) {
             TaskFTaskVertex* const calleep = workList.back();
             workList.pop_back();
-
-            // A virtual call may dispatch to an override in the same inheritance family.
-            // Propagate both up and down that family so calls through any compatible handle
-            // receive a finish check without penalizing unrelated virtual methods.
-            AstNodeFTask* const calleeTaskp = calleep->nodep();
-            if (calleeTaskp->isVirtual()) {
-                AstClass* const calleeClassp = findClassp(calleeTaskp);
-                const auto isBaseOf = [](const AstClass* basep, const AstClass* derivedp) {
-                    for (const AstClassExtends* extendsp = derivedp->extendsp(); extendsp;
-                         extendsp = extendsp->classp()->extendsp()) {
-                        if (extendsp->classp() == basep) return true;
-                    }
-                    return false;
-                };
-                if (calleeClassp) {
-                    for (V3GraphVertex& vtx : m_callGraph.vertices()) {
-                        TaskFTaskVertex* const relativep = vtx.cast<TaskFTaskVertex>();
-                        if (!relativep || relativep->mayFinish()) continue;
-                        AstNodeFTask* const relativeTaskp = relativep->nodep();
-                        if (!relativeTaskp->isVirtual()
-                            || relativeTaskp->name() != calleeTaskp->name()) {
-                            continue;
-                        }
-                        AstClass* const relativeClassp = findClassp(relativeTaskp);
-                        if (!relativeClassp) continue;
-                        if (isBaseOf(calleeClassp, relativeClassp)
-                            || isBaseOf(relativeClassp, calleeClassp)) {
-                            relativep->mayFinish(true);
-                            workList.emplace_back(relativep);
-                        }
-                    }
-                }
-            }
 
             for (V3GraphEdge& edge : calleep->inEdges()) {
                 if (TaskFTaskVertex* const callerp = edge.fromp()->cast<TaskFTaskVertex>()) {
@@ -259,6 +323,8 @@ private:
                 }
             }
         }
+        // These edges describe dispatch, not calls. Keep purity and inlining unchanged.
+        for (TaskEdge* const edgep : inheritanceEdges) edgep->unlinkDelete();
     }
 
     void decideInlining() {
@@ -630,6 +696,14 @@ class TaskVisitor final : public VNVisitor {
             outPinp = VN_AS(outPinp, NodeUniop)->lhsp();
             postRhsp = new AstRToIRoundS{pinp->fileline(), postRhsp};
             postRhsp->dtypeFrom(outPinp);
+        } else if (VN_IS(outPinp, RToIRoundS)) {
+            outPinp = VN_AS(outPinp, NodeUniop)->lhsp();
+            if (postRhsp->isSigned()) {
+                postRhsp = new AstISToRD{pinp->fileline(), postRhsp};
+            } else {
+                postRhsp = new AstIToRD{pinp->fileline(), postRhsp};
+            }
+            postRhsp->dtypeFrom(outPinp);
         }
         // Put output assignment AFTER function call
         AstNodeExpr* const outPinClonep
@@ -804,30 +878,28 @@ class TaskVisitor final : public VNVisitor {
         }
         UASSERT_OBJ(!refp->argsp(), refp, "Arg wasn't removed by above loop");
         {
-            AstNode* nextstmtp;
-            for (AstNode* stmtp = beginp; stmtp; stmtp = nextstmtp) {
-                nextstmtp = stmtp->nextp();
-                if (AstVar* const portp = VN_CAST(stmtp, Var)) {
-                    // Any I/O variables that fell out of above loop were already linked
-                    if (!portp->user2p()) {
-                        // Move it to a new localized variable
-                        AstVarScope* const localVscp
-                            = createVarScope(portp, namePrefix + "__" + portp->shortName());
-                        portp->user2p(localVscp);
-                        if (portp->needsCReset() && portp->lifetime().isAutomatic()
-                            && !portp->valuep()) {
-                            // Reset automatic var to its default, on each invocation of function
-                            AstNode* const crstp = new AstAssign{
-                                portp->fileline(),
-                                new AstVarRef{portp->fileline(), portp, VAccess::WRITE},
-                                new AstCReset{portp->fileline(), portp, false}};
-                            portp->replaceWith(crstp);
-                        } else {
-                            portp->unlinkFrBack();
-                        }
-                        pushDeletep(portp);  // Remove it from the clone (not original)
-                    }
+            // Lowering can introduce declarations below control flow, such as randcase
+            // temporaries inside case items.  Localize every declaration in the cloned body,
+            // rather than only declarations at the top level of the function.
+            std::vector<AstVar*> localVarps;
+            beginp->foreachAndNext(
+                [&](AstVar* const varp) { localVarps.push_back(varp); });
+            for (AstVar* const varp : localVarps) {
+                // Any I/O variables that fell out of the connection loop were already linked.
+                if (varp->user2p()) continue;
+                AstVarScope* const localVscp
+                    = createVarScope(varp, namePrefix + "__" + varp->shortName());
+                varp->user2p(localVscp);
+                if (varp->needsCReset() && varp->lifetime().isAutomatic() && !varp->valuep()) {
+                    // Reset automatic variables to their default on each invocation.
+                    AstNode* const crstp = new AstAssign{
+                        varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE},
+                        new AstCReset{varp->fileline(), varp, false}};
+                    varp->replaceWith(crstp);
+                } else {
+                    varp->unlinkFrBack();
                 }
+                pushDeletep(varp);  // Remove it from the clone (not original)
             }
         }
         // Create function output variables
@@ -895,7 +967,8 @@ class TaskVisitor final : public VNVisitor {
             }
         }
         // First argument is symbol table, then output if a function
-        const bool needSyms = !refp->taskp()->dpiImport() || v3Global.opt.profExec();
+        const bool needSyms = !cfuncp->internalFTask()
+                              && (!refp->taskp()->dpiImport() || v3Global.opt.profExec());
         if (needSyms) ccallp->argTypes("vlSymsp");
 
         if (refp->taskp()->dpiContext()) {
@@ -1262,11 +1335,7 @@ class TaskVisitor final : public VNVisitor {
         // Output conversion does not need process context, but keep it active through the SV
         // callback so any object constructed there inherits the correct random state.
         string processCleanup = "if (__VownProcess) {\n";
-        // state() is implemented in verilated_timing.cpp.  A no-timing model has no suspended
-        // work that can outlive this DPI call and intentionally does not link that runtime file.
-        if (v3Global.usesTiming()) {
-            processCleanup += "    vlProcess->state(VlProcess::FINISHED);\n";
-        }
+        processCleanup += "    vlProcess->finish();\n";
         processCleanup += "    VlProcess::currentp(nullptr);\n}";
         funcp->addStmtsp(new AstCStmt{flp, processCleanup});
         // Convert return value
@@ -1598,14 +1667,28 @@ class TaskVisitor final : public VNVisitor {
         AstCFunc* const cfuncp = new AstCFunc{
             nodep->fileline(), name, m_scopep,
             ((nodep->taskPublic() && rtnvarp) ? rtnvarp->cPubArgType(true, true) : "")};
+        const bool classOwned = VN_IS(m_scopep->modp(), Class);
+        const bool internalFTask = !nodep->dpiImport() && !nodep->dpiExport()
+                                   && !nodep->taskPublic() && !nodep->classMethod() && !classOwned
+                                   && !nodep->recursive();
         // It's ok to combine imports because this is just a wrapper;
         // duplicate wrappers can get merged.
-        cfuncp->dontCombine(!nodep->dpiImport());
-        cfuncp->entryPoint(!nodep->dpiImport());
+        // Internal task/function bodies are reached through explicit AstCCall nodes.  They are
+        // not C++ entry points and may be combined once V3Descope has made their references
+        // instance independent.  Treating every non-DPI body as an entry point prevents
+        // V3Combine from sharing identical bodies across instances, which can multiply large
+        // timing tasks by the instance count.  Recursive bodies remain entry points because
+        // V3Life does not descend through entry-point calls and therefore avoids following a
+        // recursive call graph.  Public functions remain true external entry points; DPI entry
+        // points are handled by their dispatcher above.
+        cfuncp->dontCombine(!nodep->dpiImport() && !internalFTask);
+        cfuncp->entryPoint(!nodep->dpiImport() && !internalFTask);
         cfuncp->funcPublic(nodep->taskPublic());
         cfuncp->dpiContext(nodep->dpiContext());
         cfuncp->dpiExportImpl(nodep->dpiExport());
         cfuncp->dpiImportWrapper(nodep->dpiImport());
+        cfuncp->internalFTask(internalFTask);
+        if (internalFTask) cfuncp->isLoose(true);
         cfuncp->recursive(nodep->recursive());
         if (nodep->dpiImport() || nodep->dpiExport()) {
             cfuncp->isStatic(true);
@@ -1627,7 +1710,8 @@ class TaskVisitor final : public VNVisitor {
         if (cfuncp->dpiImportWrapper()) cfuncp->cname(nodep->cname());
 
         const bool needSyms
-            = (!nodep->dpiImport() && !nodep->taskPublic()) || v3Global.opt.profExec();
+            = !internalFTask
+              && ((!nodep->dpiImport() && !nodep->taskPublic()) || v3Global.opt.profExec());
         if (needSyms) cfuncp->argTypes(EmitCUtil::symClassVar());
 
         if (!nodep->dpiImport() && !nodep->taskPublic()) {
@@ -1722,6 +1806,15 @@ class TaskVisitor final : public VNVisitor {
             VL_DO_DANGLING(tempp->deleteTree(), tempp);
         }
         if (nodep->dpiImport()) bodyDpiImportFunc(nodep, rtnvscp, cfuncp, dpiFuncp);
+
+        // Lowering can introduce declarations below nested control flow.  They remain local to
+        // the generated CFunc, but need VarScopes just like declarations at the top level.
+        cfuncp->foreach([&](AstVar* const varp) {
+            if (varp->user2p()) return;
+            AstVarScope* const vscp = new AstVarScope{varp->fileline(), m_scopep, varp};
+            m_scopep->addVarsp(vscp);
+            varp->user2p(vscp);
+        });
 
         // Return statement
         if (rtnvscp && nodep->taskPublic()) {
@@ -2052,22 +2145,22 @@ class TaskVisitor final : public VNVisitor {
                 }
             }
 
-            // Any variables inside the function still have varscopes pointing to them.
-            // We're going to delete the vars, so delete the varscopes.
-            if (nodep->isFunction()) {
-                if (AstVar* const portp = VN_CAST(nodep->fvarp(), Var)) {
-                    AstVarScope* const vscp = m_statep->findVarScope(m_scopep, portp);
-                    UINFO(9, "   funcremovevsc " << vscp);
-                    VL_DO_DANGLING(pushDeletep(vscp->unlinkFrBack()), vscp);
-                }
-            }
-            for (AstNode *nextp, *stmtp = nodep->stmtsp(); stmtp; stmtp = nextp) {
-                nextp = stmtp->nextp();
-                if (AstVar* const portp = VN_CAST(stmtp, Var)) {
-                    AstVarScope* const vscp = m_statep->findVarScope(m_scopep, portp);
-                    UINFO(9, "   funcremovevsc " << vscp);
-                    VL_DO_DANGLING(pushDeletep(vscp->unlinkFrBack()), vscp);
-                }
+            // The function subtree is about to be deleted, so remove VarScopes for all of its
+            // variables.  Lowering can introduce declarations below nested control flow (for
+            // example, the temporary for a randcase inside a case item), not only directly in
+            // stmtsp().
+            std::set<AstVar*> seenVarps;
+            std::vector<AstVar*> localVarps;
+            const auto addLocalVar = [&](AstVar* const varp) {
+                if (varp && seenVarps.emplace(varp).second) localVarps.push_back(varp);
+            };
+            if (nodep->isFunction()) addLocalVar(VN_CAST(nodep->fvarp(), Var));
+            nodep->foreach([&](AstVar* const varp) { addLocalVar(varp); });
+            for (AstVar* const varp : localVarps) {
+                AstVarScope* const vscp = m_statep->findVarScopeNull(m_scopep, varp);
+                if (!vscp || !vscp->backp()) continue;
+                UINFO(9, "   funcremovevsc " << vscp);
+                VL_DO_DANGLING(pushDeletep(vscp->unlinkFrBack()), vscp);
             }
             // Just push for deletion, as other references to func may
             // remain until visitor exits
@@ -2156,6 +2249,72 @@ public:
         V3Stats::addStat("Optimizations, Functions inlined", m_statInlines);
         V3Stats::addStat("Optimizations, Hierarchical DPI wrappers with costs",
                          m_statHierDpisWithCosts);
+    }
+};
+
+//######################################################################
+// Express references to nested interfaces through the interface method's receiver before scoped
+// optimizations. An absolute VarScope denotes just one instance of a shared interface method.
+
+class TaskIfaceMemberVisitor final : public VNVisitor {
+    // STATE
+    AstScope* m_scopep = nullptr;  // Interface scope owning the current method
+    std::map<const AstScope*, AstVarScope*> m_ifaceRefs;  // Scope to interface companion variable
+
+    // VISITORS
+    void visit(AstCFunc* nodep) override {
+        VL_RESTORER(m_scopep);
+        m_scopep = !nodep->isStatic() && VN_IS(nodep->scopep()->modp(), Iface) ? nodep->scopep()
+                                                                               : nullptr;
+        iterateChildren(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (!m_scopep || !nodep->varScopep() || nodep->varp()->isFuncLocal()) return;
+        const AstScope* ancestorp = nodep->varScopep()->scopep();
+        if (ancestorp == m_scopep) return;
+        std::vector<AstVarScope*> path;
+        while (ancestorp && ancestorp != m_scopep) {
+            const auto it = m_ifaceRefs.find(ancestorp);
+            if (it == m_ifaceRefs.end()) return;
+            path.push_back(it->second);
+            ancestorp = ancestorp->aboveScopep();
+        }
+        if (ancestorp != m_scopep) return;
+        const auto selfIt = m_ifaceRefs.find(m_scopep);
+        // Dummy instances created for never-assigned virtual interface handles have no companion
+        // receiver. Their methods cannot be invoked through a non-null handle at runtime.
+        if (selfIt == m_ifaceRefs.end()) return;
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* exprp = new AstVarRef{fl, selfIt->second, VAccess::READ};
+        for (auto it = path.crbegin(); it != path.crend(); ++it) {
+            AstMemberSel* const memberp = new AstMemberSel{fl, exprp, (*it)->varp()};
+            memberp->name((*it)->scopep()->aboveCellp()->name());
+            memberp->access(VAccess::READ);
+            (*it)->varp()->sensIfacep(VN_AS((*it)->scopep()->modp(), Iface));
+            exprp = memberp;
+        }
+        if (!nodep->varp()->isIfaceRef()) {
+            AstMemberSel* const memberp = new AstMemberSel{fl, exprp, nodep->varp()};
+            memberp->access(nodep->access());
+            nodep->varp()->sensIfacep(VN_AS(nodep->varScopep()->scopep()->modp(), Iface));
+            exprp = memberp;
+        }
+        exprp->dtypeFrom(nodep);
+        nodep->replaceWith(exprp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit TaskIfaceMemberVisitor(AstNetlist* nodep) {
+        nodep->foreach([this](AstVarScope* const vscp) {
+            if (vscp->varp()->isIfaceRef()) {
+                const AstIfaceRefDType* const dtypep
+                    = VN_AS(vscp->varp()->dtypep()->skipRefp(), IfaceRefDType);
+                if (dtypep->cellp()) m_ifaceRefs.emplace(vscp->scopep(), vscp);
+            }
+        });
+        iterateChildren(nodep);
     }
 };
 
@@ -2313,6 +2472,19 @@ V3TaskConnects V3Task::taskConnects(AstNodeFTaskRef* nodep, AstNode* taskStmtsp,
                 if (funcp->classMethod() && funcp->isStatic()) newvaluep = funcRefp;
             } else if (AstConst* const constp = VN_CAST(portp->valuep(), Const)) {
                 newvaluep = constp;
+            } else if (AstEmptyQueue* const emptyp = VN_CAST(portp->valuep(), EmptyQueue)) {
+                // An empty queue literal has no references into the callee's scope, so it is
+                // safe to clone directly at the call site.  Besides avoiding an unnecessary
+                // wrapper, this is required for constructors, which have no function return
+                // variable for taskConnectWrapNew to forward.
+                newvaluep = emptyp;
+            } else if (AstConsQueue* const queuep = VN_CAST(portp->valuep(), ConsQueue)) {
+                // Widthing may already have lowered '{} into an empty ConsQueue.
+                if (!queuep->lhsp() && !queuep->rhsp()) newvaluep = queuep;
+            } else if (AstConsDynArray* const arrayp
+                       = VN_CAST(portp->valuep(), ConsDynArray)) {
+                // Likewise for an empty dynamic-array literal.
+                if (!arrayp->lhsp() && !arrayp->rhsp()) newvaluep = arrayp;
             }
 
             if (!newvaluep) {
@@ -2718,6 +2890,7 @@ void V3Task::taskAll(AstNetlist* nodep) {
         TaskStateVisitor visitors{nodep};
         const TaskVisitor visitor{nodep, &visitors};
     }  // Destruct before checking
+    { TaskIfaceMemberVisitor{nodep}; }
     { TaskIfaceSensVisitor{nodep}; }
     V3Global::dumpCheckGlobalTree("task", 0, dumpTreeEitherLevel() >= 3);
 }

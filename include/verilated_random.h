@@ -776,8 +776,18 @@ public:
 
     void hard(std::string&& constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
+    /// Copy an expression in caller-owned storage without consuming its value.
+    void hard(const std::string& constraint, const char* filename = "", uint32_t linenum = 0,
+              const char* source = "") {
+        hard(std::string{constraint}, filename, linenum, source);
+    }
     void soft(std::string&& constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
+    /// Copy an expression in caller-owned storage without consuming its value.
+    void soft(const std::string& constraint, const char* filename = "", uint32_t linenum = 0,
+              const char* source = "") {
+        soft(std::string{constraint}, filename, linenum, source);
+    }
     void blockUniform(const std::string& name) { m_uniformBlocked.insert(name); }
     void uniformPopcount(const std::string& name, int width, int count);
     void uniformValue(const std::string& name, int width, uint64_t value, bool first);

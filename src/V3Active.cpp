@@ -406,6 +406,7 @@ class ActiveVisitor final : public VNVisitor {
     bool m_allChanged = false;  // Whether all SenItem in the SenTree are ET_CHANGED
     bool m_walkingBody = false;  // Walking body of a process
     bool m_canBeComb = false;  // Whether current clocked process can be turned into a comb process
+    bool m_staticSensitivity = false;  // Visiting an elaborated process sensitivity list
 
     // METHODS
     template <typename T>
@@ -433,6 +434,8 @@ class ActiveVisitor final : public VNVisitor {
             m_allChanged = true;
             if (oldsentreep) {
                 oldsentreep->unlinkFrBack();
+                VL_RESTORER(m_staticSensitivity);
+                m_staticSensitivity = true;
                 iterateChildrenConst(oldsentreep);
             }
 
@@ -482,7 +485,10 @@ class ActiveVisitor final : public VNVisitor {
             if (!senip->sensp()) continue;
             if (const AstNodeDType* const dtypep = senip->sensp()->dtypep()) {
                 if (const AstBasicDType* const basicp = dtypep->basicp()) {
-                    if (basicp->isEvent()) senip->edgeType(VEdgeType::ET_EVENT);
+                    if (basicp->isEvent()) {
+                        senip->edgeType(VEdgeType::ET_EVENT);
+                        senip->staticEvent(true);
+                    }
                 }
             }
         }
@@ -552,13 +558,21 @@ class ActiveVisitor final : public VNVisitor {
         if (!nodep->sensp()) return;  // Ignore sequential items (e.g.: initial, comb, etc.)
 
         m_clockedProcess = true;
-        if (nodep->edgeType() != VEdgeType::ET_CHANGED) m_allChanged = false;
-
+        // Remember that this sensitivity belongs to an elaborated process rather than a dynamic
+        // event control inside a coroutine.  Besides named-event handle capture, scheduling uses
+        // this distinction to preserve the initial value-change trigger of static always blocks.
+        nodep->staticEvent(m_staticSensitivity);
         if (const AstNodeDType* const dtypep = nodep->sensp()->dtypep()) {
             if (const AstBasicDType* const basicp = dtypep->basicp()) {
-                if (basicp->isEvent()) nodep->edgeType(VEdgeType::ET_EVENT);
+                if (basicp->isEvent()) {
+                    nodep->edgeType(VEdgeType::ET_EVENT);
+                }
             }
         }
+        // A named event is not a value whose sensitivity can be inferred from the body.  In
+        // particular, an event process that only writes state must remain event-triggered rather
+        // than being converted to combinational logic and run during initialization.
+        if (nodep->edgeType() != VEdgeType::ET_CHANGED) m_allChanged = false;
 
         nodep->sensp()->foreach([](const AstVarRef* refp) { refp->varScopep()->user1(true); });
     }

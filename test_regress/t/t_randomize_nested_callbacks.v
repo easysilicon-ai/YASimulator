@@ -22,6 +22,11 @@ class Helper;
   function void post_randomize(); posts++; endfunction
 endclass
 
+class InlineParent;
+  rand Helper child;
+  function new(); child = new; endfunction
+endclass
+
 class Leaf;
   rand int stamp = 3;
   rand int value = 11;
@@ -109,6 +114,7 @@ endclass
 
 module t;
   Outer obj;
+  InlineParent inline_obj;
   task automatic check_leaf(Leaf leaf, int pres, int posts);
     `checkd(leaf.pres, pres)
     `checkd(leaf.posts, posts)
@@ -171,6 +177,17 @@ module t;
     check_record(obj.record, 3, 1);
     check_record(obj.records[0], 3, 1);
     check_leaf(obj.fixed_array[0], 4, 2);
+    inline_obj = new;
+    randomize_result = inline_obj.randomize() with { child.value == 7; };
+    `checkd(randomize_result, 1)
+    `checkd(inline_obj.child.value, 7)
+    `checkd(inline_obj.child.pres, 1)
+    `checkd(inline_obj.child.posts, 1)
+    randomize_result = inline_obj.randomize() with { child.value == 0; child.value == 1; };
+    `checkd(randomize_result, 0)
+    `checkd(inline_obj.child.value, 7)
+    `checkd(inline_obj.child.pres, 2)
+    `checkd(inline_obj.child.posts, 1)
     $write("*-* All Finished *-*\n");
     $finish;
   end

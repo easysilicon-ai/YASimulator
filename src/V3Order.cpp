@@ -75,6 +75,7 @@
 
 #include "V3OrderInternal.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 #include <memory>
 #include <vector>
@@ -99,20 +100,79 @@ void V3Order::orderOrderGraph(OrderGraph& graph, const std::string& tag) {
 
 //######################################################################
 
+bool V3Order::VirtIfaceMemberLess::operator()(const VirtIfaceMember& lhs,
+                                               const VirtIfaceMember& rhs) const {
+    if (lhs.first != rhs.first) {
+        if (!lhs.first || !rhs.first) {
+            return std::less<const AstIface*>{}(lhs.first, rhs.first);
+        }
+        if (lhs.first->name() != rhs.first->name()) return lhs.first->name() < rhs.first->name();
+        return std::less<const AstIface*>{}(lhs.first, rhs.first);
+    }
+    return lhs.second < rhs.second;
+}
+
+std::string V3Order::virtIfaceMemberName(const VirtIfaceMember& member) {
+    return (member.first ? member.first->name() : "<no-interface>") + "." + member.second;
+}
+
+void V3Order::selfTest() {
+    FileLine* const flp = new FileLine{FileLine::commandLineFilename()};
+    AstIface* const ap = new AstIface{flp, "A", ""};
+    AstIface* const sameNamep = new AstIface{flp, "A", ""};
+    AstIface* const bp = new AstIface{flp, "B", ""};
+    {
+        // Unbound interface types use null keys. Check both comparison directions,
+        // member ordering and same-name interface declarations as one ordered set.
+        const std::vector<VirtIfaceMember> keys{{nullptr, "a"}, {nullptr, "b"},
+                                               {ap, "a"}, {ap, "b"},
+                                               {sameNamep, "a"}, {bp, "a"}};
+        const VirtIfaceMemberLess less;
+        UASSERT(virtIfaceMemberName({nullptr, "a"}) == "<no-interface>.a",
+                "Unbound interface member diagnostics must not dereference null");
+        UASSERT(virtIfaceMemberName({ap, "a"}) == "A.a",
+                "Bound interface member diagnostics must preserve their names");
+        for (const VirtIfaceMember& a : keys) {
+            UASSERT(!less(a, a), "Interface member ordering must be irreflexive");
+            for (const VirtIfaceMember& b : keys) {
+                UASSERT(!(less(a, b) && less(b, a)),
+                        "Interface member ordering must be asymmetric");
+                for (const VirtIfaceMember& c : keys) {
+                    UASSERT(!less(a, b) || !less(b, c) || less(a, c),
+                            "Interface member ordering must be transitive");
+                }
+            }
+        }
+        VirtIfaceMemberReads ordered;
+        ordered.insert(keys.rbegin(), keys.rend());
+        ordered.insert(keys.begin(), keys.end());
+        UASSERT(ordered.size() == keys.size(), "Interface member keys must remain distinct");
+        UASSERT(ordered.count({nullptr, "a"}) && ordered.count({nullptr, "b"}),
+                "Unbound interface members must be retained");
+    }
+    VL_DO_DANGLING(ap->deleteTree(), ap);
+    VL_DO_DANGLING(sameNamep->deleteTree(), sameNamep);
+    VL_DO_DANGLING(bp->deleteTree(), bp);
+}
+
 AstCFunc* V3Order::order(AstNetlist* netlistp,  //
                          const std::vector<V3Sched::LogicByScope*>& logic,  //
                          const V3Order::TrigToSenMap& trigToSen,
                          const string& tag,  //
                          bool parallel,  //
                          bool slow,  //
-                         const ExternalDomainsProvider& externalDomains) {
+                         const ExternalDomainsProvider& externalDomains,
+                         const ExternalLogicDomainsProvider& externalLogicDomains) {
     // Build the OrderGraph
     const std::unique_ptr<OrderGraph> graph
-        = buildOrderGraph(netlistp, logic, trigToSen, parallel);
+        = buildOrderGraph(netlistp, logic, trigToSen, parallel, tag);
+    V3Stats::addStat("Scheduling, '" + tag + "' order graph edges", graph->edgeCount());
+    V3Stats::addStat("Scheduling, '" + tag + "' order graph vertices",
+                     graph->vertices().size());
     // Order it
     orderOrderGraph(*graph, tag);
     // Assign sensitivity domains to combinational logic
-    processDomains(netlistp, *graph, tag, externalDomains);
+    processDomains(netlistp, *graph, tag, externalDomains, externalLogicDomains);
     // Build the move graph
     OrderMoveDomScope::clear();
     const std::unique_ptr<OrderMoveGraph> moveGraphp = OrderMoveGraph::build(*graph, trigToSen);

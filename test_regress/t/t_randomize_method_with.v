@@ -80,6 +80,21 @@ class Baz2;
   endfunction
 endclass
 
+typedef class ForwardRandomized;
+
+class ForwardCaller;
+  static function bit test(ForwardRandomized obj);
+    return obj.randomize with { inherited_v == 7; } == 1;
+  endfunction
+endclass
+
+class ForwardRandomizedBase #(int UNUSED = 0);
+  rand int inherited_v;
+endclass
+
+class ForwardRandomized extends ForwardRandomizedBase #(1);
+endclass
+
 module submodule();
   int sub_var = 7;
 endmodule
@@ -115,6 +130,7 @@ module mwith();
     automatic Bar bar = new;
     automatic Cls2 cls2 = new;
     automatic Cls cls = cls2;
+    automatic ForwardRandomized forward_randomized = new;
 
     $display("foo.x = %d", foo.x);
     $display("-----------------");
@@ -137,14 +153,17 @@ module mwith();
 
     if (cls.randomize() with { b == 1;} != 1) $stop;
     if (cls.b != 1) $stop;
+    if (cls.randomize with { b == 3;} != 1) $stop;
+    if (cls.b != 3) $stop;
     `check_rand(cls2, cls2.a);
     `check_rand(cls2, cls2.c);
 
     // Check randomize as a task
     // verilator lint_off IGNOREDRETURN
     cls.randomize() with { b == 2;};
+    cls.randomize with { b == 4;};
     // verilator lint_on IGNOREDRETURN
-    if (cls.b != 2) $stop;
+    if (cls.b != 4) $stop;
 
     // Check capture of a static variable
     if (foo.randomize() with { a > sub1.sub_var; } != 1) $stop;
@@ -161,6 +180,8 @@ module mwith();
     if (!foo.test_this_randomize()) $stop;
     // Check this.randomize() with no constraints
     if (!baz2.test_this_randomize()) $stop;
+    if (!ForwardCaller::test(forward_randomized)) $stop;
+    if (forward_randomized.inherited_v != 7) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish();

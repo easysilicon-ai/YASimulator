@@ -33,10 +33,22 @@ public:
     struct Results final {
         std::vector<AstNodeStmt*> m_inits;  // Initialization statements for previous values
         std::vector<AstNodeStmt*> m_preUpdates;  // Pre update assignments
+        std::vector<const AstNodeExpr*> m_preUpdateSources;  // Sensitivities for pre updates
+        std::vector<AstVarScope*> m_preUpdateKeys;  // Canonical snapshot keys for pre updates
         std::vector<AstNodeStmt*> m_postUpdates;  // Post update assignments
+        std::vector<const AstNodeExpr*> m_postUpdateSources;  // Sensitivities for post updates
+        std::vector<AstVarScope*> m_postUpdateKeys;  // Canonical snapshot keys for post updates
+        // Every structurally equivalent source points at the same snapshot key.  Trigger
+        // scheduling can therefore merge update gates by pointer identity without rehashing deep
+        // sensitivity expressions.
+        std::unordered_map<const AstNodeExpr*, AstVarScope*> m_preUpdateKeyBySource;
+        std::unordered_map<const AstNodeExpr*, AstVarScope*> m_postUpdateKeyBySource;
         // Aliases of destructive post updates (for example event clearFired) that may need
         // to run once before entering a fresh dynamic wait loop.
         std::vector<AstNodeStmt*> m_destructivePostUpdates;
+        // clearFired updates for statically captured event handles.  The global trigger builder
+        // may replace these with dirty-group-local clears without changing dynamic waits.
+        std::unordered_set<const AstNodeStmt*> m_staticEventClearUpdates;
         std::vector<AstVar*> m_vars;  // Created temporary variables
     };
 
@@ -48,6 +60,9 @@ private:
 
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_prev;  // The 'previous value' signals
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_curr;  // The 'current value' signals
+    // Event handles captured when static sensitivity lists are elaborated.  Assigning an event
+    // variable later must not retarget an already elaborated always block.
+    std::unordered_map<VNRef<AstNode>, AstVarScope*> m_eventCaptures;
     std::unordered_set<VNRef<AstNode>> m_hasPreUpdate;  // Whether the given sen expression already
                                                         // has an update statement in m_preUpdates
     std::unordered_set<VNRef<AstNode>> m_hasPostUpdate;  // Likewise for m_postUpdates
@@ -75,40 +90,45 @@ private:
         });
     }
 
-    // Check if expression contains a class member access that could be null
-    // (e.g., accessing an event through a class reference that may not be initialized)
-    static bool hasClassMemberAccess(const AstNode* const exprp) {
-        return exprp && exprp->exists([](const AstNode* const nodep) {
-            if (const AstMemberSel* const mselp = VN_CAST(nodep, MemberSel)) {
-                // Check if the base expression is a class reference
-                return mselp->fromp()->dtypep()
-                       && VN_IS(mselp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+    // Build a short-circuiting guard for all class handles dereferenced by an expression.  Sort
+    // inner handles before outer handles so a chain such as a.b.c checks a before evaluating a.b.
+    // V3Cast has already wrapped member receivers in AstNullCheck; strip only the receiver's
+    // outer wrapper because the guard itself is what makes that access safe.
+    static AstNodeExpr* makeClassMemberGuard(FileLine* flp, const AstNodeExpr* exprp) {
+        std::vector<const AstNodeExpr*> bases;
+        exprp->foreach([&bases](const AstMemberSel* const mselp) {
+            const AstNodeExpr* const fromp = mselp->fromp();
+            if (fromp->dtypep() && VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) {
+                bases.push_back(fromp);
             }
-            return false;
         });
-    }
-
-    // Get the base class reference expression from a member selection chain
-    // Returns the outermost class reference that needs to be null-checked
-    // Note: Returns a pointer into the original tree - caller must clone if needed
-    static const AstNodeExpr* getBaseClassRef(const AstNodeExpr* exprp) {
-        while (exprp) {
-            if (const AstMemberSel* const mselp = VN_CAST(exprp, MemberSel)) {
+        const auto depth = [](const AstNodeExpr* const nodep) {
+            size_t result = 0;
+            nodep->foreach([&result](const AstMemberSel* const mselp) {
                 const AstNodeExpr* const fromp = mselp->fromp();
                 if (fromp->dtypep() && VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) {
-                    // Check if the base itself has class member access
-                    if (hasClassMemberAccess(fromp)) {
-                        exprp = fromp;
-                        continue;
-                    }
-                    return fromp;
+                    ++result;
                 }
-                exprp = fromp;
-            } else {
-                return nullptr;
+            });
+            return result;
+        };
+        std::stable_sort(bases.begin(), bases.end(),
+                         [&depth](const AstNodeExpr* const ap, const AstNodeExpr* const bp) {
+                             return depth(ap) < depth(bp);
+                         });
+
+        AstNodeExpr* guardp = nullptr;
+        for (const AstNodeExpr* basep : bases) {
+            if (const AstNullCheck* const checkp = VN_CAST(basep, NullCheck)) {
+                basep = checkp->lhsp();
             }
+            AstNodeExpr* const nonNullp
+                = new AstNeq{flp, const_cast<AstNodeExpr*>(basep)->cloneTree(false),
+                             new AstConst{flp, AstConst::Null{}}};
+            guardp = guardp ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, guardp, nonNullp})
+                            : nonNullp;
         }
-        return nullptr;
+        return guardp;
     }
 
     // METHODS
@@ -129,26 +149,37 @@ private:
         return vscp;
     }
 
+    static void markWritable(AstNodeExpr* nodep) {
+        if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            refp->access(VAccess::WRITE);
+        } else if (AstMemberSel* const selp = VN_CAST(nodep, MemberSel)) {
+            selp->access(VAccess::WRITE);
+        } else if (AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
+            markWritable(selp->fromp());
+        } else if (AstSel* const selp = VN_CAST(nodep, Sel)) {
+            markWritable(selp->fromp());
+        } else if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            markWritable(selp->fromp());
+        } else if (AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+            markWritable(callp->fromp());
+        } else {
+            nodep->v3fatalSrc("Event clear target is not writable");
+        }
+    }
+
     // Helper to wrap a statement with a null check: if (baseRef != null) stmt
     AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
-                                       const AstNodeExpr* baseClassRefp) {
-        if (!baseClassRefp) return stmtp;
-        AstNodeExpr* const nullp = new AstConst{flp, AstConst::Null{}};
-        // const_cast safe: cloneTree doesn't modify the source
-        AstNodeExpr* const checkp
-            = new AstNeq{flp, const_cast<AstNodeExpr*>(baseClassRefp)->cloneTree(false), nullp};
-        return new AstIf{flp, checkp, stmtp};
+                                       const AstNodeExpr* exprp) {
+        AstNodeExpr* const guardp = makeClassMemberGuard(flp, exprp);
+        return guardp ? static_cast<AstNodeStmt*>(new AstIf{flp, guardp, stmtp}) : stmtp;
     }
 
     // Helper to wrap a trigger expression with a null check if needed
     // Returns the expression wrapped in: (baseRef != null) ? expr : 0
     AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* exprp,
-                                       const AstNodeExpr* baseClassRefp) {
-        if (!baseClassRefp) return exprp;
-        AstNodeExpr* const nullp = new AstConst{flp, AstConst::Null{}};
-        // const_cast safe: cloneTree doesn't modify the source
-        AstNodeExpr* const checkp
-            = new AstNeq{flp, const_cast<AstNodeExpr*>(baseClassRefp)->cloneTree(false), nullp};
+                                       const AstNodeExpr* guardExprp) {
+        AstNodeExpr* const checkp = makeClassMemberGuard(flp, guardExprp);
+        if (!checkp) return exprp;
         AstNodeExpr* const falsep = new AstConst{flp, AstConst::BitFalse{}};
         AstNodeExpr* const condp = new AstCond{flp, checkp, exprp, falsep};
         condp->dtypeSetBit();
@@ -164,18 +195,18 @@ private:
         auto result = m_curr.emplace(*exprp, nullptr);
         if (result.second) result.first->second = crateTemp(exprp);
         AstVarScope* const currp = result.first->second;
+        m_results.m_preUpdateKeyBySource.emplace(exprp, currp);
 
         // Check if we need null guards for class member access
-        const AstNodeExpr* const baseClassRefp
-            = hasClassMemberAccess(exprp) ? getBaseClassRef(exprp) : nullptr;
-
         // Add pre update if it does not exist yet in this round
         if (m_hasPreUpdate.emplace(*currp).second) {
             m_results.m_preUpdates.push_back(
                 wrapStmtWithNullCheck(flp,
                                       new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE},
                                                     exprp->cloneTree(false)},
-                                      baseClassRefp));
+                                      exprp));
+            m_results.m_preUpdateSources.push_back(exprp);
+            m_results.m_preUpdateKeys.push_back(currp);
         }
         return new AstVarRef{flp, currp, VAccess::READ};
     }
@@ -185,9 +216,6 @@ private:
         const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
 
         // Check if we need null guards for class member access
-        const AstNodeExpr* const baseClassRefp
-            = hasClassMemberAccess(exprp) ? getBaseClassRef(exprp) : nullptr;
-
         AstNode* scopeExprp = exprp;
         if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) scopeExprp = refp->varScopep();
         // Create the 'previous value' variable
@@ -198,10 +226,11 @@ private:
             // Add the initializer init (guarded if class member access)
             AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
                                                    exprp->cloneTree(false)};
-            m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, baseClassRefp));
+            m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, exprp));
         }
 
         AstVarScope* const prevp = pair.first->second;
+        m_results.m_postUpdateKeyBySource.emplace(exprp, prevp);
 
         const auto wrPrev = [=]() { return new AstVarRef{flp, prevp, VAccess::WRITE}; };
 
@@ -222,14 +251,34 @@ private:
                     = new AstCMethodHard{flp, wrPrev(), VCMethod::UNPACKED_ASSIGN, rdCurr()};
                 cmhp->dtypeSetVoid();
                 m_results.m_postUpdates.push_back(
-                    wrapStmtWithNullCheck(flp, cmhp->makeStmt(), baseClassRefp));
+                    wrapStmtWithNullCheck(flp, cmhp->makeStmt(), exprp));
             } else {
                 m_results.m_postUpdates.push_back(wrapStmtWithNullCheck(
-                    flp, new AstAssign{flp, wrPrev(), rdCurr()}, baseClassRefp));
+                    flp, new AstAssign{flp, wrPrev(), rdCurr()}, exprp));
             }
+            m_results.m_postUpdateSources.push_back(exprp);
+            m_results.m_postUpdateKeys.push_back(prevp);
         }
 
         return prevp;
+    }
+
+    AstVarScope* getEventCapture(AstNodeExpr* exprp) {
+        AstNode* scopeExprp = exprp;
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) scopeExprp = refp->varScopep();
+        const auto pair = m_eventCaptures.emplace(*scopeExprp, nullptr);
+        if (pair.second) {
+            FileLine* const flp = exprp->fileline();
+            AstVarScope* const capturep = crateTemp(exprp);
+            pair.first->second = capturep;
+            m_results.m_inits.push_back(
+                wrapStmtWithNullCheck(flp,
+                                      new AstAssign{flp,
+                                                    new AstVarRef{flp, capturep, VAccess::WRITE},
+                                                    exprp->cloneTree(false)},
+                                      exprp));
+        }
+        return pair.first->second;
     }
 
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) {
@@ -239,9 +288,6 @@ private:
         // Check if the sensitivity expression involves accessing through a class reference
         // that may be null (e.g., DynScope handles created in fork blocks, or class member
         // virtual interfaces). If so, we need to guard against null pointer dereference.
-        const AstNodeExpr* const baseClassRefp
-            = hasClassMemberAccess(senp) ? getBaseClassRef(senp) : nullptr;
-
         const auto currp = [this, senp]() { return getCurr(senp); };
         const auto prevp
             = [this, flp, senp]() { return new AstVarRef{flp, getPrev(senp), VAccess::READ}; };
@@ -281,22 +327,32 @@ private:
             case VEdgeType::ET_BOTHEDGE: edgep = new AstOr{flp, posedgep(), negedgep()}; break;
             default: VL_UNREACHABLE;
             }
-            return {wrapExprWithNullCheck(flp, edgep, baseClassRefp), false};
+            return {wrapExprWithNullCheck(flp, edgep, senp), false};
         }
 
         // All event signals should be 1-bit at this point
         switch (senItemp->edgeType()) {
         case VEdgeType::ET_CHANGED:
-        case VEdgeType::ET_HYBRID:  //
+        case VEdgeType::ET_HYBRID: {
+            // Hybrid sensitivities are internal combinational scheduling constructs and must run
+            // once to establish the initial combinational state.  Static always blocks preserve
+            // Verilator's initial-edge behavior as well.  A dynamic value-change event control,
+            // however, starts by waiting for a change and must not run at time zero.
+            const bool fireAtInitialization
+                = senItemp->edgeType() == VEdgeType::ET_HYBRID
+                  || (senItemp->staticEvent()
+                      && (fourstateExpr || senp->dtypep()->isFourstate()));
             if (fourstateExpr) {
                 UASSERT_OBJ(!VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType), fourstateExpr,
                             "Unpacked arrays containing a four-state type are not supported");
                 return {wrapExprWithNullCheck(
                             flp,
-                            lsb(new AstOr{flp, new AstXor{flp, prevValp(), currValp()},
-                                          new AstXor{flp, prevXZp(), currXZp()}}),
-                            baseClassRefp),
-                        true};
+                            // Compare each rail as a boolean to avoid materializing wide
+                            // XOR/OR temporaries. Bitwise OR retains evaluation of both rails.
+                            new AstOr{flp, new AstNeq{flp, prevValp(), currValp()},
+                                      new AstNeq{flp, prevXZp(), currXZp()}},
+                            senp),
+                        fireAtInitialization};
             }
             if (VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType)) {
                 // operand order reversed to avoid calling neq() method on non-VlUnpacked type, see
@@ -304,10 +360,11 @@ private:
                 AstCMethodHard* const resultp
                     = new AstCMethodHard{flp, prevp(), VCMethod::UNPACKED_NEQ, currp()};
                 resultp->dtypeSetBit();
-                return {wrapExprWithNullCheck(flp, resultp, baseClassRefp), true};
+                return {wrapExprWithNullCheck(flp, resultp, senp), fireAtInitialization};
             }
-            return {wrapExprWithNullCheck(flp, new AstNeq{flp, currp(), prevp()}, baseClassRefp),
-                    true};
+            return {wrapExprWithNullCheck(flp, new AstNeq{flp, currp(), prevp()}, senp),
+                    fireAtInitialization};
+        }
         case VEdgeType::ET_BOTHEDGE:  //
             if (fourstateExpr) {
                 return {wrapExprWithNullCheck(
@@ -315,11 +372,11 @@ private:
                             lsb(new AstOr{flp, new AstXor{flp, currXZp(), prevXZp()},
                                           new AstAnd{flp, new AstNot{flp, prevXZp()},
                                                      new AstXor{flp, currValp(), prevValp()}}}),
-                            baseClassRefp),
+                            senp),
                         false};
             }
             return {
-                wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), baseClassRefp),
+                wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), senp),
                 false};
         case VEdgeType::ET_POSEDGE:  //
             if (fourstateExpr) {
@@ -330,12 +387,12 @@ private:
                                 new AstAnd{flp, new AstOr{flp, currValp(), currXZp()},
                                            new AstOr{flp, prevXZp(), new AstNot{flp, prevValp()}}},
                                 new AstNot{flp, new AstAnd{flp, prevXZp(), currXZp()}}}),
-                            baseClassRefp),
+                            senp),
                         false};
             }
             return {wrapExprWithNullCheck(flp,
                                           lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}),
-                                          baseClassRefp),
+                                          senp),
                     false};
         case VEdgeType::ET_NEGEDGE:  //
             if (fourstateExpr) {
@@ -346,30 +403,49 @@ private:
                                 new AstAnd{flp, new AstOr{flp, prevValp(), prevXZp()},
                                            new AstOr{flp, currXZp(), new AstNot{flp, currValp()}}},
                                 new AstNot{flp, new AstAnd{flp, prevXZp(), currXZp()}}}),
-                            baseClassRefp),
+                            senp),
                         false};
             }
             return {wrapExprWithNullCheck(flp,
                                           lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}),
-                                          baseClassRefp),
+                                          senp),
                     false};
         case VEdgeType::ET_EVENT: {
             UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
 
+            // Static event controls bind to the event object that the expression denotes during
+            // elaboration.  A later event-variable assignment changes the variable's handle, but
+            // does not retarget an already elaborated always block.
+            AstVarScope* const capturep
+                = v3Global.assignsEvents() && senItemp->staticEvent() ? getEventCapture(senp)
+                                                                     : nullptr;
+            AstNodeExpr* const eventp
+                = capturep ? static_cast<AstNodeExpr*>(
+                                 new AstVarRef{flp, capturep, VAccess::READ})
+                           : currp();
+
             // Clear 'fired' state when done (guarded if class member access)
+            // Use the original event expression rather than the read-only expression returned by
+            // getCurr().  In particular, associative-array selections must emit atWrite() here so
+            // clearFired() receives a mutable VlAssignableEvent.
+            AstNodeExpr* const clearTargetp = eventp->cloneTree(false);
+            markWritable(clearTargetp);
             AstCMethodHard* const clearp
-                = new AstCMethodHard{flp, currp(), VCMethod::EVENT_CLEAR_FIRED};
+                = new AstCMethodHard{flp, clearTargetp, VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
             AstNodeStmt* const clearStmtp
-                = wrapStmtWithNullCheck(flp, clearp->makeStmt(), baseClassRefp);
+                = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
             m_results.m_postUpdates.push_back(clearStmtp);
+            m_results.m_postUpdateSources.push_back(senp);
+            m_results.m_postUpdateKeys.push_back(nullptr);
             m_results.m_destructivePostUpdates.push_back(clearStmtp);
+            if (capturep) m_results.m_staticEventClearUpdates.emplace(clearStmtp);
 
             // Get 'fired' state
             AstCMethodHard* const callp
-                = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+                = new AstCMethodHard{flp, eventp, VCMethod::EVENT_IS_FIRED};
             callp->dtypeSetBit();
-            AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, baseClassRefp);
+            AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
             if (const AstVarRef* const refp = VN_CAST(senp, VarRef)) {
                 // The private NBA event must run so pending assignments finish settling.
                 if (refp->varScopep() == v3Global.rootp()->nbaEventp()) return {firedp, false};
@@ -425,6 +501,31 @@ public:
                 break;
             default: VL_UNREACHABLE;
             }
+        } else if (AstFourstateExpr* const fourp = VN_CAST(senItemp->sensp(), FourstateExpr)) {
+            // Four-state lowering has already run. Build from the value/XZ rails rather
+            // than leaving a FourstateExpr wrapper for the C++ emitter. An emulated
+            // X edge reaches a known value only; X->X and X->Z are not edges.
+            const auto valueBit = [flp](AstNodeExpr* const railp) {
+                return new AstSel{flp, railp->cloneTree(false), 0, 1};
+            };
+            switch (senItemp->edgeType()) {
+            case VEdgeType::ET_CHANGED:
+            case VEdgeType::ET_HYBRID:
+                initialp = new AstConst{flp, AstConst::BitTrue{}};
+                break;
+            case VEdgeType::ET_POSEDGE:
+                initialp = new AstAnd{flp, valueBit(fourp->valuep()),
+                                      new AstNot{flp, valueBit(fourp->xzp())}};
+                break;
+            case VEdgeType::ET_NEGEDGE:
+                initialp = new AstAnd{flp, new AstNot{flp, valueBit(fourp->valuep())},
+                                      new AstNot{flp, valueBit(fourp->xzp())}};
+                break;
+            case VEdgeType::ET_BOTHEDGE:
+                initialp = new AstNot{flp, valueBit(fourp->xzp())};
+                break;
+            default: break;
+            }
         } else {
             switch (senItemp->edgeType()) {
             case VEdgeType::ET_CHANGED:
@@ -447,10 +548,7 @@ public:
         if (AstNodeExpr* const condp = senItemp->condp()) {
             initialp = new AstAnd{flp, condp->cloneTreePure(false), initialp};
         }
-        const AstNodeExpr* const senp = senItemp->sensp();
-        const AstNodeExpr* const baseClassRefp
-            = hasClassMemberAccess(senp) ? getBaseClassRef(senp) : nullptr;
-        return wrapExprWithNullCheck(flp, initialp, baseClassRefp);
+        return wrapExprWithNullCheck(flp, initialp, senItemp->sensp());
     }
 
     // Like above, but for a whole SenTree
@@ -475,6 +573,18 @@ public:
         Results ans = std::move(m_results);
         m_results = {};
         return ans;
+    }
+
+    AstVarScope* staticEventCapture(const AstSenItem* const senItemp) const {
+        if (!v3Global.assignsEvents() || senItemp->edgeType() != VEdgeType::ET_EVENT
+            || !senItemp->staticEvent()) {
+            return nullptr;
+        }
+        AstNode* scopeExprp = senItemp->sensp();
+        if (AstVarRef* const refp = VN_CAST(scopeExprp, VarRef)) scopeExprp = refp->varScopep();
+        const auto it = m_eventCaptures.find(*scopeExprp);
+        UASSERT_OBJ(it != m_eventCaptures.end(), senItemp, "Missing static event capture");
+        return it->second;
     }
 
     Results getAndClearResults() {

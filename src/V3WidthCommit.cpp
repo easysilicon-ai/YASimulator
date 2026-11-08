@@ -213,6 +213,7 @@ private:
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
+            nodep->timingImplicitSen(true);
             const bool noReads = nodep->forall(
                 [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
             if (noReads) {

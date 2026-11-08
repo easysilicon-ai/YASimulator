@@ -27,14 +27,34 @@ module t;
     }
   endclass
 
+  class dynamic_item;
+    rand int unsigned arr[];
+
+    constraint size_c { arr.size() == 4; }
+    constraint dist_c {
+      foreach (arr[i]) {
+        arr[i] dist {3 := 1, 7 := 1};
+      }
+    }
+  endclass
+
   initial begin
     static item it = new;
+    static dynamic_item dynamic_it = new;
     int randomize_result;
     repeat (20) begin
       randomize_result = it.randomize();
       `checkd(randomize_result, 1);
       foreach (it.arr[i]) begin
         `checkd(it.arr[i] <= 32'd15, 1);
+      end
+    end
+    repeat (20) begin
+      randomize_result = dynamic_it.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(dynamic_it.arr.size(), 4);
+      foreach (dynamic_it.arr[i]) begin
+        `checkd((dynamic_it.arr[i] == 3) || (dynamic_it.arr[i] == 7), 1);
       end
     end
     $write("*-* All Finished *-*\n");

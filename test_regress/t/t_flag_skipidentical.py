@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import vltest_bootstrap
+import shutil
 import time
 
 FileTimes = {}
@@ -60,6 +61,25 @@ print("\nTest skip with hash fallback")
 os.utime(test.top_filename, None)
 test.setenv('VERILATOR_DEBUG_SKIP_IDENTICAL', "1")
 test.setenv('VERILATOR_DEBUG_SKIP_HASH', "")
+test.compile(verilator_flags2=['--stats'])
+check_times()
+
+print("\nTest compiler executable changes")
+test.setenv('VERILATOR_DEBUG_SKIP_IDENTICAL', "")
+compiler = os.environ.get('VERILATOR_BIN') or os.environ['VERILATOR_ROOT'] + '/bin/verilator_bin'
+for name in ['compiler_a', 'compiler_b']:
+    replacement = os.path.abspath(test.obj_dir + '/' + name)
+    shutil.copy2(compiler, replacement)
+    test.setenv('VERILATOR_BIN', replacement)
+    test.compile(verilator_flags2=['--stats'])
+    with open(test.obj_dir + '/V' + test.name + '__verFiles.dat',
+              encoding='utf8') as dependency_file:
+        if replacement not in dependency_file.read():
+            test.error('Compiler change did not refresh generated dependencies')
+
+prep_output_file(test.obj_dir + "/V" + test.name + ".cpp")
+prep_output_file(test.obj_dir + "/V" + test.name + "__stats.txt")
+test.setenv('VERILATOR_DEBUG_SKIP_IDENTICAL', "1")
 test.compile(verilator_flags2=['--stats'])
 check_times()
 
