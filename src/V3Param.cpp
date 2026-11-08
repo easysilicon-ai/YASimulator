@@ -87,6 +87,9 @@ static bool moduleFromLibrary(const AstNodeModule* modp) {
     if (const AstPackage* const packagep = VN_CAST(modp, Package)) {
         if (packagep->isDollarUnit()) return false;
     }
+    // Physical input provenance survives preprocessed `line locations and distinguishes
+    // library packages from project packages sharing the same displayed source filename.
+    if (modp->librarySource()) return true;
     if (modp->internal()) return true;
     if (const AstClass* const classp = VN_CAST(modp, Class)) {
         if (classp->inLibrary()) return true;

@@ -302,21 +302,31 @@ endif
 #   2. Create a new archive from extracted .o and given .o
 %.a: | %.a.verilator_deplist.tmp
 	$(foreach L, $(filter-out %.a,$^), $(shell echo $L >>$@.verilator_deplist.tmp))
-	@if test $(words $(filter %.a,$^)) -eq 0; then \
+	@set -e; if test $(words $(filter %.a,$^)) -eq 0; then \
 		$(RM) -f $@; \
 		cat $@.verilator_deplist.tmp | xargs $(AR) -rc $@; \
 		$(AR) -s $@; \
 	else \
-		$(RM) -rf $@.tmpdir; \
-		for archive in $(filter %.a,$^); do \
-			mkdir -p $@.tmpdir/$$(basename $${archive}); \
-			cd $@.tmpdir/$$(basename $${archive}); \
-			$(AR) -x ../../$${archive}; \
-			cd ../..; \
-		done; \
 		$(RM) -f $@; \
 		cat $@.verilator_deplist.tmp | xargs $(AR) -rc $@; \
-		$(AR) -rcs $@ $@.tmpdir/*/*.o; \
+		if test "$$(head -c 7 $@)" = '!<thin>'; then \
+			$(AR) -rcs $@ $(filter %.a,$^); \
+		else \
+			$(RM) -rf $@.tmpdir; \
+			for archive in $(filter %.a,$^); do \
+				mkdir -p $@.tmpdir/$$(basename $${archive}); \
+				cd $@.tmpdir/$$(basename $${archive}); \
+				if test "$$(head -c 7 ../../$${archive})" = '!<thin>'; then \
+					$(AR) -t ../../$${archive} | while IFS= read -r member; do \
+						$(AR) -p ../../$${archive} "$$member" > "$$(basename "$$member")"; \
+					done; \
+				else \
+					$(AR) -x ../../$${archive}; \
+				fi; \
+				cd ../..; \
+			done; \
+			$(AR) -rcs $@ $@.tmpdir/*/*.o; \
+		fi; \
 	fi \
 	; $(RM) -rf $@.verilator_deplist.tmp $@.tmpdir
 

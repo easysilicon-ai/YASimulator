@@ -19,8 +19,11 @@
 #include "V3EmitMk.h"
 
 #include "V3EmitCBase.h"
+#include "V3Graph.h"
 #include "V3HierBlock.h"
 #include "V3Os.h"
+
+#include <deque>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -38,6 +41,7 @@ public:
         const std::string m_filename;  // Input filename
         const uint64_t m_score;  // Input file complexity
         uint64_t m_groupingScore = 0;  // Complexity plus per-file compiler frontend overhead
+        std::string m_libraryCohort;  // Semantic package and its transitive package dependencies
     };
 
 private:
@@ -391,53 +395,52 @@ private:
     }
 
     void buildCrossProjectStableOutputList() {
-        // A local stable.dat preserves assignments only within one Mdir.  Library cache groups
-        // must instead be identical in unrelated projects, so assign each generated filename to
-        // a bucket using a stable hash.  Adding a new specialization then invalidates only one
-        // bucket rather than reshuffling all cached objects.
-        const size_t bucketsNum = static_cast<size_t>(m_bucketsNum);
-        const uint64_t concatenableFileMaxScore = m_totalScore / bucketsNum / 2;
-        std::vector<std::vector<std::string>> buckets{bucketsNum};
+        // Unrelated packages must not share cache units, filenames, or size thresholds.
+        std::map<std::string, std::vector<const FilenameWithScore*>> cohorts;
         for (const FilenameWithScore& file : m_inputFiles) {
-            if (file.m_score > concatenableFileMaxScore) {
-                m_outputFiles.push_back({file.m_filename, {}});
-                continue;
-            }
-            const size_t bucket = VHashSha256{file.m_filename}.digestUInt64() % bucketsNum;
-            buckets[bucket].push_back(file.m_filename);
+            cohorts[file.m_libraryCohort].push_back(&file);
         }
-        for (size_t i = 0; i < buckets.size(); ++i) {
-            std::vector<std::string>& files = buckets[i];
-            if (files.empty()) continue;
-            std::sort(files.begin(), files.end());
-            if (files.size() == 1) {
-                m_outputFiles.push_back({std::move(files.front()), {}});
-            } else {
-                m_outputFiles.push_back(
-                    {outputGroupPrefix() + std::to_string(i), std::move(files)});
+        const size_t bucketsNum = static_cast<size_t>(m_bucketsNum);
+        for (const auto& cohort : cohorts) {
+            uint64_t totalScore = 0;
+            for (const FilenameWithScore* const filep : cohort.second)
+                totalScore += filep->m_score;
+            const uint64_t maxScore = totalScore / bucketsNum / 2;
+            const bool tooFew
+                = (cohort.second.size() < MIN_FILES_COUNT && cohort.second.size() <= bucketsNum)
+                  || cohort.second.size() < MIN_FILES_PER_BUCKET * bucketsNum;
+            std::vector<std::vector<std::string>> buckets{bucketsNum};
+            for (const FilenameWithScore* const filep : cohort.second) {
+                if (tooFew || filep->m_score > maxScore) {
+                    m_outputFiles.push_back({filep->m_filename, {}});
+                    m_stableAssignments.emplace(filep->m_filename, -1);
+                    continue;
+                }
+                const size_t bucket = VHashSha256{filep->m_filename}.digestUInt64() % bucketsNum;
+                buckets[bucket].push_back(filep->m_filename);
+            }
+            for (size_t i = 0; i < buckets.size(); ++i) {
+                std::vector<std::string>& files = buckets[i];
+                if (files.empty()) continue;
+                std::sort(files.begin(), files.end());
+                for (const std::string& filename : files) {
+                    m_stableAssignments.emplace(filename,
+                                                files.size() == 1 ? -1 : static_cast<int>(i));
+                }
+                if (files.size() == 1) {
+                    m_outputFiles.push_back({std::move(files.front()), {}});
+                } else {
+                    m_outputFiles.push_back(
+                        {outputGroupPrefix(cohort.first) + std::to_string(i), std::move(files)});
+                }
             }
         }
     }
 
-    std::string outputGroupPrefix() const {
-        // The input filenames and assignments of a reusable library group are canonical, but the
-        // unity source filename must be canonical as well.  Otherwise __FILE__ in preprocessing
-        // makes byte-identical groups from different model prefixes produce different cache keys.
+    std::string outputGroupPrefix(const std::string& libraryCohort = "") const {
         if (!m_crossProjectStable) return v3Global.opt.prefix() + "_" + m_groupFilePrefix;
-
-        // Include the full library implementation set in the name.  This keeps distinct reusable
-        // libraries from colliding when separate models share an Mdir, while retaining the same
-        // name for the same library in unrelated projects.
-        std::vector<std::string> filenames;
-        filenames.reserve(m_inputFiles.size());
-        for (const FilenameWithScore& file : m_inputFiles) filenames.push_back(file.m_filename);
-        std::sort(filenames.begin(), filenames.end());
-        std::string identity = m_groupFilePrefix;
-        identity += '\0';
-        for (const std::string& filename : filenames) {
-            identity += filename;
-            identity += '\0';
-        }
+        // Keep group filenames independent of the package's complete specialization set.
+        const std::string identity = m_groupFilePrefix + '\0' + libraryCohort;
         return "V__verilator_library_" + VHashSha256{identity}.digestHex().substr(0, 16) + "_"
                + m_groupFilePrefix;
     }
@@ -457,15 +460,23 @@ private:
     }
 
     void removeUnusedStableGroupFiles() const {
-        const std::string groupPrefix = outputGroupPrefix();
-        for (int i = 0; i < m_bucketsNum; ++i) {
-            const std::string groupName = groupPrefix + std::to_string(i);
-            const bool used = std::any_of(m_outputFiles.begin(), m_outputFiles.end(),
-                                          [&](const FileOrConcatenatedFilesList& output) {
-                                              return output.m_filename == groupName;
-                                          });
-            if (!used) {
-                std::remove((v3Global.opt.makeDir() + "/" + groupName + ".cpp").c_str());
+        std::set<std::string> groupPrefixes;
+        if (m_crossProjectStable) {
+            for (const FilenameWithScore& file : m_inputFiles) {
+                groupPrefixes.emplace(outputGroupPrefix(file.m_libraryCohort));
+            }
+        } else {
+            groupPrefixes.emplace(outputGroupPrefix());
+        }
+        std::set<std::string> used;
+        for (const FileOrConcatenatedFilesList& output : m_outputFiles)
+            used.emplace(output.m_filename);
+        for (const std::string& groupPrefix : groupPrefixes) {
+            for (int i = 0; i < m_bucketsNum; ++i) {
+                const std::string groupName = groupPrefix + std::to_string(i);
+                if (!used.count(groupName)) {
+                    std::remove((v3Global.opt.makeDir() + "/" + groupName + ".cpp").c_str());
+                }
             }
         }
     }
@@ -628,17 +639,18 @@ private:
         UINFO(5, "Number of buckets: " << totalBucketsNum);
         UASSERT(totalBucketsNum > 0, "More than 0 buckets required");
 
-        if (fallbackNoGrouping(m_inputFiles.size())) {
-            if (m_stable) removeStableGroupFiles();
+        if (m_crossProjectStable) {
+            buildCrossProjectStableOutputList();
+            removeUnusedStableGroupFiles();
             assertFilesSame();
             if (m_stable) saveStableAssignments();
             return;
         }
 
-        if (m_crossProjectStable) {
-            buildCrossProjectStableOutputList();
-            removeUnusedStableGroupFiles();
+        if (fallbackNoGrouping(m_inputFiles.size())) {
+            if (m_stable) removeStableGroupFiles();
             assertFilesSame();
+            if (m_stable) saveStableAssignments();
             return;
         }
 
@@ -724,6 +736,123 @@ public:
     }
 };
 
+// Keep consumer-specific specializations out of otherwise reusable library package groups.
+// Propagate package labels along dependency edges once per label, including through cycles.
+class LibraryCohortVertex final : public V3GraphVertex {
+    VL_RTTI_IMPL(LibraryCohortVertex, V3GraphVertex);
+    const AstNodeModule* const m_modp;
+
+public:
+    const std::string m_package;
+    std::set<std::string> m_dependencies;
+    std::set<std::string> m_requesters;
+
+    LibraryCohortVertex(V3Graph* graphp, const AstNodeModule* modp)
+        : V3GraphVertex{graphp}
+        , m_modp{modp}
+        , m_package{packageName(modp)} {}
+    string name() const override VL_MT_STABLE { return m_modp->name(); }
+
+    static std::string packageName(const AstNodeModule* modp) {
+        const std::string& name = modp->name();
+        const size_t packageEnd = name.find("__03a__03a");
+        if (packageEnd != std::string::npos) return name.substr(0, packageEnd);
+        // Unscoped classes share a compilation-unit namespace. Treating each class as a
+        // separate package would make long inheritance chains accumulate quadratic labels.
+        return VN_IS(modp, ClassPackage) ? "$unit" : name;
+    }
+};
+
+static std::map<std::string, std::string> libraryCohorts() {
+    V3Graph graph;
+    std::map<std::string, LibraryCohortVertex*> vertices;
+    std::vector<std::pair<const AstNodeModule*, LibraryCohortVertex*>> modules;
+    for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        if (!EmitCUtil::modInLibrary(modp) || VN_IS(modp, Class)) continue;
+        LibraryCohortVertex* const vertexp = new LibraryCohortVertex{&graph, modp};
+        vertices.emplace(modp->name(), vertexp);
+        modules.emplace_back(modp, vertexp);
+        if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+            vertices.emplace(packagep->classp()->name(), vertexp);
+        }
+    }
+    for (const auto& module : modules) {
+        std::set<LibraryCohortVertex*> dependencies;
+        const auto addUses = [&](const AstNodeModule* const modp) {
+            for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                if (const AstCUse* const usep = VN_CAST(nodep, CUse)) {
+                    const auto it = vertices.find(usep->name());
+                    if (it != vertices.end()) dependencies.emplace(it->second);
+                }
+            }
+        };
+        addUses(module.first);
+        if (const AstClassPackage* const packagep = VN_CAST(module.first, ClassPackage)) {
+            addUses(packagep->classp());
+            if (const AstClassExtends* const extendsp = packagep->classp()->extendsp()) {
+                const auto it = vertices.find(extendsp->classp()->name());
+                if (it != vertices.end()) dependencies.emplace(it->second);
+            }
+        }
+        dependencies.erase(module.second);
+        for (LibraryCohortVertex* const dependencyp : dependencies) {
+            new V3GraphEdge{&graph, dependencyp, module.second, 1};
+        }
+    }
+    std::deque<std::pair<LibraryCohortVertex*, std::string>> pending;
+    for (const auto& module : modules) {
+        module.second->m_dependencies.emplace(module.second->m_package);
+        pending.emplace_back(module.second, module.second->m_package);
+    }
+    while (!pending.empty()) {
+        const auto item = std::move(pending.front());
+        pending.pop_front();
+        for (V3GraphEdge& edge : item.first->outEdges()) {
+            LibraryCohortVertex* const consumerp = edge.top()->as<LibraryCohortVertex>();
+            if (consumerp->m_dependencies.emplace(item.second).second) {
+                pending.emplace_back(consumerp, item.second);
+            }
+        }
+    }
+    // Follow uses back from non-parameterized library declarations. A specialization
+    // requested only by another package must not extend the defining package's base
+    // output groups, even when all its parameters are otherwise reusable library types.
+    // Internal helper classes are not independent declaration roots.
+    for (const auto& module : modules) {
+        if (module.first->parameterizedSpecialization() || module.first->internal()) continue;
+        module.second->m_requesters.emplace(module.second->m_package);
+        pending.emplace_back(module.second, module.second->m_package);
+    }
+    while (!pending.empty()) {
+        const auto item = std::move(pending.front());
+        pending.pop_front();
+        for (V3GraphEdge& edge : item.first->inEdges()) {
+            LibraryCohortVertex* const dependencyp = edge.fromp()->as<LibraryCohortVertex>();
+            if (dependencyp->m_requesters.emplace(item.second).second) {
+                pending.emplace_back(dependencyp, item.second);
+            }
+        }
+    }
+    std::map<std::string, std::string> cohorts;
+    std::set<std::string> identities;
+    for (const auto& module : modules) {
+        std::string identity = module.second->m_package + '\0';
+        for (const std::string& dependency : module.second->m_dependencies) {
+            identity += std::to_string(dependency.size()) + ':' + dependency;
+        }
+        if (module.first->parameterizedSpecialization()
+            && !module.second->m_requesters.count(module.second->m_package)) {
+            // Keep each extension independent of other consumers' specialization sets.
+            identity += '\0' + module.first->name();
+        }
+        identities.emplace(identity);
+        cohorts.emplace(EmitCUtil::prefixNameProtect(module.first), std::move(identity));
+    }
+    V3Stats::addStat("Library dependency cohorts", identities.size());
+    return cohorts;
+}
+
 // ######################################################################
 //  Emit statements and expressions
 
@@ -767,6 +896,12 @@ public:
             uint64_t librarySlowTotalScore = 0;
             uint64_t libraryFastTotalScore = 0;
 
+            // Match generated implementation filenames to semantic owners before identifier
+            // protection. Longest-prefix lookup below also handles split constructor helpers.
+            const std::map<std::string, std::string> libraryOwners
+                = v3Global.opt.outputGroupsLibrary() > 0 ? libraryCohorts()
+                                                         : std::map<std::string, std::string>{};
+
             for (AstNodeFile* nodep = v3Global.rootp()->filesp(); nodep;
                  nodep = VN_AS(nodep->nextp(), NodeFile)) {
                 const AstCFile* const cfilep = VN_CAST(nodep, CFile);
@@ -781,9 +916,24 @@ public:
                               ? (cfilep->slow() ? librarySlowTotalScore : libraryFastTotalScore)
                               : (cfilep->slow() ? slowTotalScore : fastTotalScore);
 
+                    const std::string filename = V3Os::filenameNonDirExt(cfilep->name());
+                    std::string cohort;
+                    if (library) {
+                        std::string owner = filename;
+                        while (!owner.empty()) {
+                            const auto it = libraryOwners.find(owner);
+                            if (it != libraryOwners.end()) {
+                                cohort = it->second;
+                                break;
+                            }
+                            const size_t split = owner.rfind("__");
+                            if (split == std::string::npos) break;
+                            owner.resize(split);
+                        }
+                        UASSERT_OBJ(!cohort.empty(), cfilep, "Missing generated library owner");
+                    }
                     totalScore += cfilep->complexityScore();
-                    files.push_back(
-                        {V3Os::filenameNonDirExt(cfilep->name()), cfilep->complexityScore(), 0});
+                    files.push_back({filename, cfilep->complexityScore(), 0, std::move(cohort)});
                 }
             }
 
@@ -877,6 +1027,20 @@ public:
                         putMakeClassEntry(of, entry.m_filename);
                     }
                 } else {
+                    // Match generated implementation filenames to semantic owners before
+                    // identifier
+                    // protection. Longest-prefix lookup below also handles split constructor
+                    // helpers.
+                    std::map<std::string, std::string> libraryOwners;
+                    for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+                         modp = VN_AS(modp->nextp(), NodeModule)) {
+                        if (!EmitCUtil::modInLibrary(modp) || VN_IS(modp, Class)) continue;
+                        const std::string& name = modp->name();
+                        const size_t packageEnd = name.find("__03a__03a");
+                        libraryOwners.emplace(EmitCUtil::prefixNameProtect(modp),
+                                              name.substr(0, packageEnd));
+                    }
+
                     for (AstNodeFile* nodep = v3Global.rootp()->filesp(); nodep;
                          nodep = VN_AS(nodep->nextp(), NodeFile)) {
                         const AstCFile* const cfilep = VN_CAST(nodep, CFile);

@@ -400,9 +400,13 @@ class TimingSuspendableVisitor final : public VNVisitor {
         // one consumer to another.  A process handle is cheap to pass, so make the entire
         // reusable side conservative and project-independent.
         if (v3Global.opt.outputGroupsLibrary() > 0 && !nodep->dpiExportDispatcher()
-            && nodep->scopep() && EmitCUtil::modInLibrary(nodep->scopep()->modp())) {
+            && !nodep->dpiImportPrototype() && !nodep->dpiImportWrapper() && nodep->scopep()
+            && EmitCUtil::modInLibrary(nodep->scopep()->modp())) {
             nodep->setNeedProcess();
         }
+        // V3Task gives reusable SV tasks a coroutine ABI even when their current body does
+        // not suspend. Propagate that signature through callers and virtual overrides too.
+        if (nodep->isCoroutine()) addFlags(nodep, T_SUSPENDEE);
         iterateChildren(nodep);
         if (nodep->needProcess()) addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
         DepVtx* const sVxp = getSuspendDepVtx(nodep);
@@ -527,6 +531,20 @@ public:
     TimingSuspendableVisitor(AstNetlist* const nodep, const MutableEventHandles& eventHandles)
         : m_eventHandles{eventHandles} {
         iterate(nodep);
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            // A library ABI keeps process arguments even for methods with no live callers.
+            // Preserve that signature on every override before reducing the dependency graph;
+            // allocation-path propagation alone cannot reach unused project overrides.
+            for (V3GraphVertex& vtx : m_procGraph.vertices()) {
+                DepVtx& depVtx = static_cast<DepVtx&>(vtx);
+                AstCFunc* const funcp = VN_CAST(depVtx.nodep(), CFunc);
+                if (!funcp || !funcp->needProcess()) continue;
+                addFlags(funcp, T_HAS_PROC);
+                propagateFlagsIf(&depVtx, T_HAS_PROC, [](const V3GraphEdge* edgep) {
+                    return edgep->weight() == P_SIGNATURE;
+                });
+            }
+        }
         m_suspGraph.removeTransitiveEdges();
         m_procGraph.removeTransitiveEdges();
         // Propagate suspendability
@@ -1369,9 +1387,10 @@ class TimingControlVisitor final : public VNVisitor {
         VL_RESTORER(m_hasProcess);
         VL_RESTORER(m_underIfaceCFunc);
         m_procp = nodep;
-        const bool reusableLibrary = v3Global.opt.outputGroupsLibrary() > 0
-                                     && !nodep->dpiExportDispatcher() && nodep->scopep()
-                                     && EmitCUtil::modInLibrary(nodep->scopep()->modp());
+        const bool reusableLibrary
+            = v3Global.opt.outputGroupsLibrary() > 0 && !nodep->dpiExportDispatcher()
+              && !nodep->dpiImportPrototype() && !nodep->dpiImportWrapper() && nodep->scopep()
+              && EmitCUtil::modInLibrary(nodep->scopep()->modp());
         m_hasProcess = hasFlags(nodep, T_HAS_PROC) || reusableLibrary;
         m_underIfaceCFunc = VN_IS(m_scopep->modp(), Iface);
         iterateChildren(nodep);

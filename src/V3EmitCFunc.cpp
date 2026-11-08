@@ -383,7 +383,10 @@ void EmitCFunc::emitCCallArgs(const AstNodeCCall* nodep, const string& selfPoint
                               AstNodeExpr* selfExprp) {
     putns(nodep, "(");
     bool comma = false;
-    if (nodep->funcp()->isLoose() && !nodep->funcp()->isStatic()) {
+    if (nodep->funcp()->isSymsBridge()) {
+        puts("vlSymsp");
+        comma = true;
+    } else if (nodep->funcp()->isLoose() && !nodep->funcp()->isStatic()) {
         if (selfExprp) {
             iterateConst(selfExprp);
         } else {

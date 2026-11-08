@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# pylint: disable=R0913,R0917
+# pylint: disable=R0913
 # DESCRIPTION: Verilator: Strict generated library object cache
 #
 # This program is free software; you can redistribute it and/or modify it
@@ -47,14 +47,17 @@ def run_cache(directory,
               include_dir=".",
               environment=None,
               source="input.cpp",
-              launcher=None):
+              launcher=None,
+              cache_helper=helper,
+              output_dir=""):
     logfile = directory + "/cache" + suffix + ".log"
     environment = environment or []
     command = ([launcher] if launcher else []) + [compiler, optimization, "-I" + include_dir]
     test.run(cmd=["cd", directory, "&&", "env"] + environment + [
-        sys.executable, helper, "--cache-dir", cache, "--max-mib", "16", "--object", "input.o",
-        "--source", source, "--depfile", "input.d", "--manifest", "input.manifest.json",
-        "--compiler", compiler, "--"
+        sys.executable, cache_helper, "--cache-dir", cache, "--max-mib", "16", "--object",
+        os.path.join(output_dir, "input.o"), "--source", source, "--depfile",
+        os.path.join(output_dir, "input.d"), "--manifest",
+        os.path.join(output_dir, "input.manifest.json"), "--compiler", compiler, "--"
     ] + command,
              logfile=logfile,
              tee=False)
@@ -85,6 +88,119 @@ second_log = run_cache(second_dir,
 test.file_grep(second_log, r"library cache hit")
 if manifest_key(second_dir) != first_key:
     test.error("Identical inputs did not produce the same library cache key")
+test.files_identical(first_dir + "/input.o", second_dir + "/input.o")
+
+# Compiler dependency paths are relative to its working directory, even when -MF places the
+# dependency file in a nested directory or an absolute location outside the source directory.
+test.mkdir_ok(first_dir + "/objects")
+external_output_dir = os.path.abspath(test.obj_dir + "/external-output")
+for label, output_dir in [("nested", "objects/nested"), ("external", external_output_dir)]:
+    physical_output = os.path.join(first_dir, output_dir)
+    test.mkdir_ok(physical_output)
+    output_log = run_cache(first_dir,
+                           "-O1",
+                           suffix="_output_" + label,
+                           environment=["LC_ALL=C", "LC_CTYPE=C"],
+                           output_dir=output_dir)
+    test.file_grep(output_log, r"library cache hit")
+    if manifest_key(physical_output) != first_key:
+        test.error("Object output location changed the library cache key")
+    test.files_identical(first_dir + "/input.o", physical_output + "/input.o")
+
+write_inputs(first_dir, 29)
+output_changed_log = run_cache(first_dir,
+                               "-O1",
+                               suffix="_external_dependency_changed",
+                               environment=["LC_ALL=C", "LC_CTYPE=C"],
+                               output_dir=external_output_dir)
+test.file_grep(output_changed_log, r"library cache miss")
+if manifest_key(external_output_dir) == first_key:
+    test.error("External dependency file hid a changed header")
+write_inputs(first_dir, 11)
+
+# An installation may ship known UVM 1.2 objects as a read-only seed cache.  Look there after a
+# user-cache miss, without requiring or modifying the real Verilator installation under test.
+seed_root = os.path.abspath(test.obj_dir + "/seed-install")
+seed_helper = seed_root + "/bin/verilator_library_cache"
+seed_cache = seed_root + "/cache/library/uvm-1.2"
+seed_entry = seed_cache + "/" + first_key[:2]
+empty_cache = os.path.abspath(test.obj_dir + "/empty-user-cache")
+shutil.rmtree(seed_root, ignore_errors=True)
+shutil.rmtree(empty_cache, ignore_errors=True)
+test.mkdir_ok(seed_root)
+test.mkdir_ok(seed_root + "/bin")
+test.mkdir_ok(seed_root + "/cache")
+test.mkdir_ok(seed_root + "/cache/library")
+test.mkdir_ok(seed_cache)
+test.mkdir_ok(seed_entry)
+shutil.copy2(helper, seed_helper)
+shutil.copy2(cache_dir + "/" + first_key[:2] + "/" + first_key[2:] + ".o",
+             seed_entry + "/" + first_key[2:] + ".o")
+shutil.copy2(cache_dir + "/" + first_key[:2] + "/" + first_key[2:] + ".json",
+             seed_entry + "/" + first_key[2:] + ".json")
+seed_log = run_cache(second_dir,
+                     "-O1",
+                     cache=empty_cache,
+                     suffix="_installed_uvm_seed",
+                     include_dir=second_dir + "/different-unused-search-path",
+                     environment=["LC_ALL=C", "LC_CTYPE=C.UTF-8"],
+                     source="renamed.cpp",
+                     cache_helper=seed_helper)
+test.file_grep(seed_log, r"installed UVM 1.2 cache hit")
+if os.path.exists(empty_cache):
+    test.error("Installed UVM seed hit unexpectedly populated the user cache")
+test.files_identical(first_dir + "/input.o", second_dir + "/input.o")
+
+# Installed runtime headers may expand __FILE__.  Normalize both that expansion and dependency
+# names so moving the complete Verilator installation does not invalidate an otherwise identical
+# seed object.
+producer_root = os.path.abspath(test.obj_dir + "/producer-install")
+producer_helper = producer_root + "/bin/verilator_library_cache"
+producer_cache = os.path.abspath(test.obj_dir + "/producer-cache")
+relocated_empty_cache = os.path.abspath(test.obj_dir + "/relocated-empty-user-cache")
+shutil.rmtree(producer_cache, ignore_errors=True)
+shutil.rmtree(relocated_empty_cache, ignore_errors=True)
+test.mkdir_ok(producer_root)
+test.mkdir_ok(producer_root + "/bin")
+test.mkdir_ok(producer_root + "/include")
+test.mkdir_ok(seed_root + "/include")
+shutil.copy2(helper, producer_helper)
+header_contents = ('#define INPUT_VALUE 37\n'
+                   'inline const char* seed_header_path() { return __FILE__; }\n')
+for root in (producer_root, seed_root):
+    with open(root + "/include/seed_input.h", "w", encoding="utf8") as output:
+        output.write(header_contents)
+source_contents = ('#include <seed_input.h>\n'
+                   'int cached_value() { return INPUT_VALUE; }\n'
+                   'const char* cached_path() { return seed_header_path(); }\n')
+for directory in (first_dir, second_dir):
+    with open(directory + "/relocated.cpp", "w", encoding="utf8") as output:
+        output.write(source_contents)
+relocation_first_log = run_cache(first_dir,
+                                 "-O1",
+                                 cache=producer_cache,
+                                 suffix="_relocation_first",
+                                 include_dir=producer_root + "/include",
+                                 source="relocated.cpp",
+                                 cache_helper=producer_helper)
+test.file_grep(relocation_first_log, r"library cache miss")
+relocation_key = manifest_key(first_dir)
+relocation_seed_entry = seed_cache + "/" + relocation_key[:2]
+test.mkdir_ok(relocation_seed_entry)
+shutil.copy2(producer_cache + "/" + relocation_key[:2] + "/" + relocation_key[2:] + ".o",
+             relocation_seed_entry + "/" + relocation_key[2:] + ".o")
+shutil.copy2(producer_cache + "/" + relocation_key[:2] + "/" + relocation_key[2:] + ".json",
+             relocation_seed_entry + "/" + relocation_key[2:] + ".json")
+relocation_second_log = run_cache(second_dir,
+                                  "-O1",
+                                  cache=relocated_empty_cache,
+                                  suffix="_relocation_seed",
+                                  include_dir=seed_root + "/include",
+                                  source="relocated.cpp",
+                                  cache_helper=seed_helper)
+test.file_grep(relocation_second_log, r"installed UVM 1.2 cache hit")
+if os.path.exists(relocated_empty_cache):
+    test.error("Relocated installed UVM seed hit unexpectedly populated the user cache")
 test.files_identical(first_dir + "/input.o", second_dir + "/input.o")
 
 # Debug objects embed their compilation directory unless the user supplies an explicit prefix

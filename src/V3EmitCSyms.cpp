@@ -110,6 +110,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     // on each module object so no-inline instances keep independent counters
     // when forcePerInstance is used.
     int m_modCoverBins = 0;  // Per-module coverage bin number
+    std::map<std::string, int> m_coverModuleBases;  // Stable accessor name to global segment base
     const bool m_dpiHdrOnly;  // Only emit the DPI header
     std::vector<std::string> m_splitFuncNames;  // Split file names
     VDouble0 m_statVarScopeBytes;  // Statistic tracking
@@ -940,6 +941,13 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         // coverage uses module-local counters, but static/package/class helper
         // functions may have no vlSelf and still need the global array.
         if (!nodep->dataDeclNullp()) {  // else duplicate we don't need code for
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                const int base = m_coverBins - m_modCoverBins;
+                const auto entry = m_coverModuleBases.emplace(
+                    EmitCUtil::moduleCoverageAccessorName(m_modp), base);
+                UASSERT_OBJ(entry.first->second == base, nodep,
+                            "Module coverage segment is not contiguous");
+            }
             nodep->binNum(m_coverBins);
             m_coverBins += nodep->size();
             nodep->localBinNum(m_modCoverBins);
@@ -987,6 +995,7 @@ void EmitCSyms::emitSymHdr() {
     puts("\n#include \"" + topClassName() + ".h\"\n");
 
     puts("\n// INCLUDE MODULE CLASSES\n");
+    std::set<std::string> stableIncludes;
     for (AstNodeModule *nodep = v3Global.rootp()->modulesp(), *nextp; nodep; nodep = nextp) {
         nextp = VN_AS(nodep->nextp(), NodeModule);
         if (VN_IS(nodep, Class)) continue;  // Class included earlier
@@ -994,9 +1003,15 @@ void EmitCSyms::emitSymHdr() {
         if (indirectClassPackage(nodep)) {
             continue;
         } else {
-            putns(nodep, "#include \"" + name + ".h\"\n");
+            const std::string include = "#include \"" + name + ".h\"\n";
+            if (v3Global.opt.outputGroupsStable()) {
+                stableIncludes.emplace(include);
+            } else {
+                putns(nodep, include);
+            }
         }
     }
+    for (const std::string& include : stableIncludes) puts(include);
 
     if (v3Global.dpi()) {
         puts("\n// DPI TYPES for DPI Export callbacks (Internal use)\n");
@@ -1161,7 +1176,11 @@ void EmitCSyms::emitSymHdr() {
              + "* vlSymsp);\n");
         puts("VlDeleter& " + EmitCUtil::symsDeleterAccessorName() + "(" + symClassName()
              + "* vlSymsp);\n");
+        puts((v3Global.opt.threads() > 1 ? "std::atomic<uint32_t>* " : "uint32_t* ")
+             + EmitCUtil::symsCoverageAccessorName() + "(" + symClassName() + "* vlSymsp);\n");
         if (v3Global.hasEvents()) {
+            puts("uint64_t " + EmitCUtil::symsEventGenerationAccessorName() + "("
+                 + symClassName() + "* vlSymsp);\n");
             puts("void " + EmitCUtil::symsFireEventAccessorName() + "(" + symClassName()
                  + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
                  + " event);\n");
@@ -1756,7 +1775,22 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("\nVlDeleter& " + EmitCUtil::symsDeleterAccessorName() + "(" + symClassName()
              + "* vlSymsp) {\n");
         puts("    return vlSymsp->__Vm_deleter;\n}\n");
+        if (m_coverBins) {
+            puts("\n"s + (v3Global.opt.threads() > 1 ? "std::atomic<uint32_t>* " : "uint32_t* ")
+                 + EmitCUtil::symsCoverageAccessorName() + "(" + symClassName()
+                 + "* vlSymsp) {\n");
+            puts("    return vlSymsp->__Vcoverage;\n}\n");
+            for (const auto& entry : m_coverModuleBases) {
+                puts("\n"s
+                     + (v3Global.opt.threads() > 1 ? "std::atomic<uint32_t>* " : "uint32_t* ")
+                     + entry.first + "(" + symClassName() + "* vlSymsp) {\n");
+                puts("    return vlSymsp->__Vcoverage + " + cvtToStr(entry.second) + ";\n}\n");
+            }
+        }
         if (v3Global.hasEvents()) {
+            puts("\nuint64_t " + EmitCUtil::symsEventGenerationAccessorName() + "("
+                 + symClassName() + "* vlSymsp) {\n");
+            puts("    return vlSymsp->eventGeneration();\n}\n");
             puts("\nvoid " + EmitCUtil::symsFireEventAccessorName() + "(" + symClassName()
                  + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
                  + " event) {\n");

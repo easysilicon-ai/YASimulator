@@ -56,8 +56,9 @@ public:
     static bool modInLibrary(const AstNodeModule* modp) VL_MT_STABLE {
         // AstNodeModule::inLibrary() is also set on every package so packages cannot become
         // top modules.  It therefore does not describe -v provenance.  ClassPackage nodes are
-        // compiler-created and carry the explicit provenance copied by V3Class; all original
-        // source modules must be checked against the command-line library-file set instead.
+        // compiler-created and carry the explicit provenance copied by V3Class. Preserve the
+        // parser's physical-input provenance because `line locations may name another file.
+        if (modp->librarySource()) return true;
         if (VN_IS(modp, ClassPackage)) return modp->inLibrary() || modp->internal();
         const AstClass* const classp = VN_CAST(modp, Class);
         return (classp
@@ -76,6 +77,7 @@ public:
     static std::set<const AstVar*>
     libraryAbiVarps(const std::set<const AstNodeModule*>& libraryModules);
     static std::set<const AstNodeModule*> reusableLibraryModules();
+    static bool modNeedsProjectSyms(const AstNodeModule* modp);
     static string voidSelfAssign(const AstNodeModule* modp) {
         const string className = prefixNameProtect(modp);
         return className + "* const __restrict vlSelf VL_ATTR_UNUSED = static_cast<" + className
@@ -93,11 +95,21 @@ public:
     static string symsContextAccessorName() VL_MT_STABLE {
         return libraryPrefix() + "__VsymsContext";
     }
+    static string symsCoverageAccessorName() VL_MT_STABLE {
+        return libraryPrefix() + "__VsymsCoverage";
+    }
+    static string moduleCoverageAccessorName(const AstNodeModule* modp) VL_MT_STABLE {
+        return prefixNameProtect(modp) + "__Vcoveragep";
+    }
+    static std::vector<const AstNodeModule*> libraryCoverageModules(const AstNodeModule* modp);
     static string symsDeleterAccessorName() VL_MT_STABLE {
         return libraryPrefix() + "__VsymsDeleter";
     }
     static string symsFireEventAccessorName() VL_MT_STABLE {
         return libraryPrefix() + "__VsymsFireEvent";
+    }
+    static string symsEventGenerationAccessorName() VL_MT_STABLE {
+        return libraryPrefix() + "__VsymsEventGeneration";
     }
     static string symsNameAccessorName() VL_MT_STABLE { return libraryPrefix() + "__VsymsName"; }
     static string moduleVarAccessorName(const AstNodeModule* modp,

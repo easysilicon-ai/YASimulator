@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # mypy: disallow-untyped-defs
-# pylint: disable=C0114
+# pylint: disable=C0114,R0914
 # DESCRIPTION: Verilator: Cache stable generated library objects by complete inputs
 #
 # This program is free software; you can redistribute it and/or modify it
@@ -10,6 +10,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -41,6 +42,24 @@ def file_digest(filename: str) -> Tuple[str, int]:
     return hasher.hexdigest(), size
 
 
+def verilator_root() -> str:
+    """Return the Verilator data root containing this installed helper."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def logical_dependency_name(logical_name: str, filename: str) -> str:
+    """Normalize dependencies shipped under a relocatable Verilator installation."""
+    root = os.path.join(verilator_root(), "include")
+    absolute = os.path.realpath(filename)
+    try:
+        relative = os.path.relpath(absolute, root)
+    except ValueError:
+        return logical_name
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return logical_name
+    return "<verilator-root>/include/" + relative.replace(os.sep, "/")
+
+
 def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
     """Return stable logical and physical dependency path pairs."""
     with open(depfile, encoding="utf8") as input_file:
@@ -49,7 +68,6 @@ def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
     if colon < 0:
         raise RuntimeError("Malformed dependency file: " + depfile)
 
-    depdir = os.path.dirname(os.path.abspath(depfile))
     dependencies = []
     seen = set()
     for name in shlex.split(contents[colon + 1:], posix=True):
@@ -58,31 +76,66 @@ def dependency_paths(depfile: str) -> List[Tuple[str, str]]:
         if logical_name in seen:
             continue
         seen.add(logical_name)
-        filename = normalized if os.path.isabs(normalized) else os.path.join(depdir, normalized)
+        # Compiler -MF only selects the output file; dependency paths still refer to cwd.
+        filename = os.path.abspath(normalized)
         dependencies.append((logical_name, filename))
     return sorted(dependencies)
+
+
+@functools.lru_cache(maxsize=None)
+def compiler_version(compiler: str) -> bytes:
+    """Return the compiler's version output, or an empty byte string on failure."""
+    resolved = shutil.which(compiler) or compiler
+    try:
+        return subprocess.run([resolved, "--version"], check=True, capture_output=True,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b""
 
 
 def compiler_identity(compiler: str) -> bytes:
     """Describe the compiler executable and version for cache isolation."""
     resolved = shutil.which(compiler) or compiler
     realpath = os.path.realpath(resolved)
-    try:
-        version = subprocess.run([resolved, "--version"],
-                                 check=True,
-                                 capture_output=True,
-                                 timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        version = b""
+    version = compiler_version(compiler)
     try:
         compiler_stat = os.stat(realpath)
         metadata = f"{realpath}:{compiler_stat.st_size}:{compiler_stat.st_mtime_ns}"
     except OSError:
         metadata = realpath
-    return metadata.encode("utf8") + b"\0" + version
+    identity = metadata.encode("utf8") + b"\0" + version
+    # A relocatable C++ object is not useful if the destination toolchain links it against an
+    # incompatible C++ ABI.  Fingerprint the runtime libraries selected by this compiler.  This
+    # is deliberately strict; a false miss costs compilation, while a false hit can fail later at
+    # link or runtime.
+    for library in ("libc++.so", "libgcc_s.so.1", "libstdc++.so"):
+        try:
+            selected = subprocess.run([resolved, "-print-file-name=" + library],
+                                      check=True,
+                                      capture_output=True,
+                                      timeout=10).stdout.decode("utf8").strip()
+            if selected == library or not os.path.isfile(selected):
+                continue
+            digest, size = file_digest(os.path.realpath(selected))
+            identity += f"\0{library}:{digest}:{size}".encode("utf8")
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            continue
+    return identity
 
 
-def cache_environment() -> Dict[str, str]:
+def operating_system_identity() -> Dict[str, Any]:
+    """Describe host ABI details that are not part of a relocatable object itself."""
+    result: Dict[str, Any] = {"libc": list(platform.libc_ver()), "system": platform.system()}
+    try:
+        digest, size = file_digest("/etc/os-release")
+        result["os_release_sha256"] = digest
+        result["os_release_size"] = size
+    except OSError:
+        pass
+    return result
+
+
+def cache_environment(compiler: str, command: List[str]) -> Dict[str, str]:
     """Return environment settings that can affect preprocessing or code generation."""
     names = [
         "COMPILER_PATH",
@@ -92,11 +145,17 @@ def cache_environment() -> Dict[str, str]:
         "GCC_EXEC_PREFIX",
         "LIBRARY_PATH",
         "MACOSX_DEPLOYMENT_TARGET",
-        "PATH",
         "SDKROOT",
         "SOURCE_DATE_EPOCH",
         "TMPDIR",
     ]
+    # Clang compiles objects using its integrated frontend and assembler.  Once the resolved
+    # compiler identity is in the key, PATH does not affect the object unless the user explicitly
+    # requests an external assembler.  Omitting it makes installed seed objects usable from
+    # different login shells.  GCC and unusual Clang modes retain the conservative PATH check.
+    version = compiler_version(compiler).lower()
+    if b"clang" not in version or "-fno-integrated-as" in command:
+        names.append("PATH")
     result = {name: os.environ.get(name, "") for name in names}
     # LC_ALL overrides every locale category, while LC_CTYPE overrides LANG for the character
     # category used by the compiler.  Hash the effective setting so an ignored lower-precedence
@@ -134,6 +193,15 @@ def preprocess(args: argparse.Namespace) -> Tuple[str, int]:
     return hasher.hexdigest(), size
 
 
+def add_relocation_option(command: List[str], compiler: str) -> List[str]:
+    """Normalize __FILE__ strings from installed runtime headers when supported."""
+    version = compiler_version(compiler).lower()
+    if b"clang" not in version and b"free software foundation" not in version:
+        return command
+    option = "-ffile-prefix-map=" + verilator_root() + "=<verilator-root>"
+    return command if option in command else command + [option]
+
+
 def codegen_command(command: List[str], compiler: str) -> List[str]:
     """Return code-generation options with launchers and preprocessor-only options removed."""
     # Object-cache launchers such as ccache and sccache do not affect generated code.  Make the
@@ -147,6 +215,7 @@ def codegen_command(command: List[str], compiler: str) -> List[str]:
             break
 
     result = []
+    relocation_option = "-ffile-prefix-map=" + verilator_root() + "=<verilator-root>"
     skip_next = False
     separate_preprocessor_options = {
         "-D",
@@ -186,6 +255,8 @@ def codegen_command(command: List[str], compiler: str) -> List[str]:
     for argument in command:
         if skip_next:
             skip_next = False
+        elif argument == relocation_option:
+            result.append("-ffile-prefix-map=<verilator-root>=<verilator-root>")
         elif argument in separate_preprocessor_options:
             skip_next = True
         elif (argument.startswith(joined_preprocessor_prefixes)
@@ -265,18 +336,20 @@ def input_manifest(args: argparse.Namespace) -> Tuple[str, Dict[str, Any]]:
         digest, size = file_digest(filename)
         if os.path.abspath(filename) == os.path.abspath(args.source):
             logical_name = "<library-source>"
+        else:
+            logical_name = logical_dependency_name(logical_name, filename)
         dependencies.append({"path": logical_name, "sha256": digest, "size": size})
     # dependency_paths sorts before the project-specific generated source name is normalized.
     # Sort again afterwards so different model prefixes cannot change only the manifest order.
     dependencies.sort(key=lambda dependency: dependency["path"])
 
     manifest = {
-        "schema": "verilator-library-cache-v2",
-        "platform": platform.system(),
+        "schema": "verilator-library-cache-v3",
+        "operating_system": operating_system_identity(),
         "machine": platform.machine(),
         "compiler_sha256": hashlib.sha256(identity).hexdigest(),
         "codegen_command": codegen_command(args.command, args.compiler),
-        "environment": cache_environment(),
+        "environment": cache_environment(args.compiler, args.command),
         "preprocessed_sha256": preprocessed_sha256,
         "preprocessed_size": preprocessed_size,
         "dependencies": dependencies,
@@ -424,6 +497,11 @@ def default_cache_dir() -> str:
     return os.path.join(base, "verilator", "library")
 
 
+def installed_uvm_cache_dir() -> str:
+    """Return the read-only UVM 1.2 cache shipped with this Verilator installation."""
+    return os.path.join(verilator_root(), "cache", "library", "uvm-1.2")
+
+
 def prune_cache(cache_dir: str, maximum_mib: int, keep: str) -> None:
     """Remove oldest cache entries until the configured size limit is met."""
     if maximum_mib <= 0:
@@ -460,6 +538,20 @@ def prune_cache(cache_dir: str, maximum_mib: int, keep: str) -> None:
             pass
 
 
+def compact_manifest_path(filename: str) -> str:
+    """Keep metadata names within the directory's component-length limit."""
+    directory = os.path.dirname(filename) or "."
+    basename = os.path.basename(filename)
+    try:
+        maximum = os.pathconf(directory, "PC_NAME_MAX")
+    except (AttributeError, OSError, ValueError):
+        maximum = 255
+    if maximum <= 0 or len(os.fsencode(basename)) <= maximum:
+        return filename
+    digest = hashlib.sha256(os.fsencode(basename)).hexdigest()
+    return os.path.join(directory, ".library-manifest-" + digest + ".json")
+
+
 def main() -> None:
     """Validate, reuse, or rebuild one stable generated library object."""
     parser = argparse.ArgumentParser()
@@ -472,6 +564,7 @@ def main() -> None:
     parser.add_argument("--source", required=True)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    args.manifest = compact_manifest_path(args.manifest)
     if args.command and args.command[0] == "--":
         args.command = args.command[1:]
     if not args.command:
@@ -479,6 +572,7 @@ def main() -> None:
 
     if compile_uncacheable(args):
         return
+    args.command = add_relocation_option(args.command, args.compiler)
 
     key, inputs = input_manifest(args)
     cache_dir = default_cache_dir() if args.cache_dir == "auto" else args.cache_dir
@@ -487,17 +581,27 @@ def main() -> None:
     cached_object = os.path.join(entry_dir, key[2:] + ".o")
     cached_manifest = os.path.join(entry_dir, key[2:] + ".json")
 
-    manifest = validated_cached_manifest(cached_object, cached_manifest, key, inputs)
-    if manifest is not None:
+    installed_cache_dir = installed_uvm_cache_dir()
+    cache_candidates = [
+        (cached_object, cached_manifest, "Verilator library cache hit: ", True),
+        (os.path.join(installed_cache_dir, key[:2], key[2:] + ".o"),
+         os.path.join(installed_cache_dir, key[:2],
+                      key[2:] + ".json"), "Verilator installed UVM 1.2 cache hit: ", False),
+    ]
+    for candidate_object, candidate_manifest, hit_message, update_access_time in cache_candidates:
+        manifest = validated_cached_manifest(candidate_object, candidate_manifest, key, inputs)
+        if manifest is None:
+            continue
         try:
-            replace_from_cache(cached_object, args.object, manifest["object_sha256"],
+            replace_from_cache(candidate_object, args.object, manifest["object_sha256"],
                                manifest["object_size"])
             write_json_atomic(args.manifest, manifest)
-            try:
-                os.utime(cached_object, None)
-            except OSError:
-                pass
-            print("Verilator library cache hit: " + args.source, flush=True)
+            if update_access_time:
+                try:
+                    os.utime(candidate_object, None)
+                except OSError:
+                    pass
+            print(hit_message + args.source, flush=True)
             return
         except (OSError, RuntimeError) as error:
             # Another build may prune an entry after validation but before it is copied.  Treat

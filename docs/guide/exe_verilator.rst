@@ -1346,12 +1346,21 @@ Summary:
 
 .. option:: --output-groups-library <numfiles>
 
+   Disabled by default (zero). Set a positive value to enable reusable library
+   groups, or explicitly pass ``--output-groups-library 0`` to disable them.
+   To retain library groups while disabling object-cache reuse, build the
+   generated model with ``make VM_LIBRARY_CACHE=``.
+
    With :vlopt:`--output-groups`, concatenate generated class implementation
    files originating from ``-v`` library inputs into a separate set of the
-   given number of effective C++ files. This allows stable libraries, such as a
-   UVM package, to use a small number of large unity compilation units while
-   user testbench and RTL code retain finer-grained output groups for
-   incremental rebuilding.
+   given number of effective C++ files for each library package and dependency
+   set. Groups from distinct packages, or with distinct transitive package
+   dependencies, are kept separate to allow independent reuse. Specializations
+   of UVM factories for a VIP type therefore remain separate from generic UVM
+   code. This allows
+   stable libraries, such as a UVM package, to use a small number of large unity
+   compilation units while user testbench and RTL code retain finer-grained
+   output groups for incremental rebuilding.
 
    Library groups use canonical ``V__verilator_library_*`` unity filenames,
    are compiled without the project precompiled header, and are placed in a
@@ -1364,6 +1373,25 @@ Summary:
    normally and populates a new cache entry. If the cache is not
    accessible or cannot be populated, the build warns and keeps the locally
    compiled object instead of failing.
+
+   With :vlopt:`--timing`, reusable SystemVerilog library tasks use a fixed
+   coroutine calling convention, including tasks whose current body does not
+   suspend. Adding a consumer with a suspending virtual override therefore does
+   not change the existing library task declarations. SystemVerilog functions
+   and DPI interfaces keep their synchronous calling convention. With
+   :vlopt:`--no-timing`, library tasks do not require coroutine support.
+
+   This cache reuses C++ object files. SystemVerilog parsing, elaboration, and
+   C++ generation still run unless the unchanged-input shortcut applies.
+
+   YVS installations may also provide a read-only UVM 1.2 seed cache under
+   ``$VERILATOR_ROOT/cache/library/uvm-1.2``. The writable user cache is checked
+   first. On a miss, a seed object is reused only when the same complete cache
+   validation succeeds, including the operating-system release, libc, C++
+   runtime, compiler, target architecture, flags, and dependency contents;
+   otherwise compilation and user-cache population proceed normally. Seed
+   objects are therefore candidates rather than an assumption of binary
+   compatibility across operating systems or toolchains.
 
    Builds with compiler coverage, profile-guided optimization, split DWARF,
    save-temporaries, compiler auxiliary-output options, native-CPU tuning, or

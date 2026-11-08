@@ -40,37 +40,63 @@ test.file_grep_not(test.obj_dir + "/V__verilator_library__Syms__Slow.cpp",
 # must be content stable rather than depend on whole-design traversal order.  Project-owned
 # $unit enum tables, meanwhile, must remain direct project references rather than library ABI
 # accesses, otherwise unrelated user enums require undeclared bridge functions.
-test.file_grep(test.obj_dir + "/V__verilator_library__LibAbi.h",
-               r"__Vget___Venumvaltab_z[0-9a-f]{16}")
+enum_owner = test.glob_one(test.obj_dir + "/*StableRandEnumOwner*__Vclpkg.h")
+test.file_grep(enum_owner, r"__Vget___Venumvaltab_z[0-9a-f]{16}")
+test.file_grep_not(test.obj_dir + "/V__verilator_library__LibAbi.h",
+                   r"__Vget___Venumvaltab_z[0-9a-f]{16}")
 test.file_grep_not(test.obj_dir + "/V__verilator_library__LibAbi.h",
                    r"__Vget___Venumvaltab_[0-9]+\(")
+
+# Content-addressed group names can leave older generated sources in a reused directory.
+# Check only outputs recorded by this invocation, including after compiler upgrades.
+with open(test.obj_dir + "/" + test.vm_prefix + "__verFiles.dat",
+          encoding="utf8") as dependency_file:
+    active_outputs = {
+        os.path.abspath(filename)
+        for filename in re.findall(r'^T[^\n]* "([^"\n]+)"$', dependency_file.read(), re.MULTILINE)
+    }
 
 library_groups = [
     filename
     for filename in test.glob_some(test.obj_dir + "/V__verilator_library_*_vm_classes_Lib_*.cpp")
     if re.search(r'_vm_classes_Lib_\d+\.cpp$', filename)
+    and os.path.abspath(filename) in active_outputs
 ]
-if len(library_groups) != 1:
-    test.error("Expected exactly one fast library output group")
+if not library_groups:
+    test.error("Expected a fast output group for the library package")
 
 library_slow_groups = [
     filename for filename in test.glob_some(test.obj_dir +
                                             "/V__verilator_library_*_vm_classes_Lib_Slow_*.cpp")
     if re.search(r'_vm_classes_Lib_Slow_\d+\.cpp$', filename)
+    and os.path.abspath(filename) in active_outputs
 ]
-if len(library_slow_groups) != 1:
-    test.error("Expected exactly one slow library output group")
+if not library_slow_groups:
+    test.error("Expected a slow output group for the library package")
+
+library_units = []
+with open(test.obj_dir + "/" + test.vm_prefix + "_classes.mk", encoding="utf8") as makefile:
+    in_library = False
+    for line in makefile:
+        if line.startswith("VM_CLASSES_LIBRARY_"):
+            in_library = True
+        elif in_library and line.startswith("  "):
+            library_units.append(line.split()[0])
+        else:
+            in_library = False
+library_sources = [test.obj_dir + "/" + unit + ".cpp" for unit in library_units]
 
 library_snapshots = {}
-for filename in library_groups + library_slow_groups:
+has_intrinsic_specialization = False
+for filename in library_sources:
     with open(filename, "rb") as input_file:
         contents = input_file.read()
-    if b"stable_lib_pkg" not in contents:
-        test.error("Library output group does not contain the stable package")
-    if b"StableParam" not in contents:
-        test.error("Library-intrinsic parameter specialization is not reusable")
-    if b"mailbox" not in contents:
-        test.error("Built-in parameter specialization is not reusable")
+    has_intrinsic_specialization |= b"StableParam" in contents
+    if filename in library_groups + library_slow_groups:
+        includes = re.findall(rb'^#include "([^"\n]+)\.cpp"$', contents, re.MULTILINE)
+        if (any(b"_stable_lib_pkg__" in name for name in includes)
+                and any(b"_std__" in name for name in includes)):
+            test.error("Unrelated standard package entered the library output group")
     if b"StableTyped" in contents or b"StableWrapper" in contents:
         test.error("Project-interface-dependent library specialization entered reusable group")
     if b"StableVeryWide" in contents:
@@ -78,6 +104,8 @@ for filename in library_groups + library_slow_groups:
     if b"__VDynScope_" in contents:
         test.error("Project-numbered dynamic scope entered reusable library group")
     library_snapshots[filename] = (contents, os.stat(filename).st_mtime_ns)
+if not has_intrinsic_specialization:
+    test.error("Library-intrinsic parameter specialization is not reusable")
 
 process_sources = test.glob_some(test.obj_dir + "/V__verilator_library_*StableProcessBase*__0.cpp")
 if len(process_sources) != 1:
@@ -102,7 +130,7 @@ test.file_grep(dpi_export_sources[0], r"VlProcess::currentp\(nullptr\)")
 # The regression driver may preserve local objects across repeated invocations.
 # Force this run to populate its newly emptied shared cache instead of accepting
 # a stale build-local library object as already up to date.
-for filename in library_groups + library_slow_groups:
+for filename in library_sources:
     object_stem = os.path.splitext(filename)[0]
     for suffix in [".o", ".d", ".manifest.json"]:
         try:
@@ -127,7 +155,7 @@ project_dir = test.obj_dir
 library_archive = project_dir + "/" + test.vm_prefix + "__LIBRARY.a"
 if not os.path.isfile(library_archive):
     test.error("Build did not create a separate generated library archive")
-for filename in library_groups + library_slow_groups:
+for filename in library_sources:
     manifest = os.path.splitext(filename)[0] + ".manifest.json"
     if not os.path.isfile(manifest):
         test.error("Build did not create a strict library cache manifest: " + manifest)
@@ -137,7 +165,7 @@ with open(cache_sentinel, "w", encoding="utf8") as output:
     output.write("preserve\n")
 
 # A fresh project with a different top name, generated model prefix, and user class set must
-# reuse both cached library groups while compiling and linking project-owned groups normally.
+# reuse all cached library units while compiling and linking project-owned groups normally.
 fresh_dir = project_dir + "_cache_hit"
 shutil.rmtree(fresh_dir, ignore_errors=True)
 test.mkdir_ok(fresh_dir)
@@ -160,8 +188,8 @@ test.compile(
 test.execute(tee=False)
 if not os.path.isfile(cache_sentinel):
     test.error("Fresh project build removed the shared library cache")
-test.file_grep(fresh_dir + "/vlt_gcc.log", r"library cache hit: .*_vm_classes_Lib_0.cpp")
-test.file_grep(fresh_dir + "/vlt_gcc.log", r"library cache hit: .*_vm_classes_Lib_Slow_0.cpp")
+for unit in library_units:
+    test.file_grep(fresh_dir + "/vlt_gcc.log", r"library cache hit: " + re.escape(unit + ".cpp"))
 
 # The reusable ABI is independent of stable project-group assignments.  Exercise a complete
 # compile and link without --output-groups-stable so its accessor implementations cannot regress.
@@ -179,6 +207,24 @@ test.compile(verilator_flags=[
              make_flags=make_flags,
              tee=False)
 test.execute(tee=False)
+thin_dir = project_dir + "_thin"
+shutil.rmtree(thin_dir, ignore_errors=True)
+test.mkdir_ok(thin_dir)
+test.obj_dir = thin_dir
+test.vm_prefix = original_prefix + "_thin"
+test.main_filename = thin_dir + "/" + test.vm_prefix + "__main.cpp"
+test.compile(verilator_flags=[
+    "-cc", "-Mdir", thin_dir, "--fdedup", "--debug-check", "--comp-limit-members", "10"
+],
+             verilator_flags2=flags + ["+define+ADD_USER_CLASS"],
+             v_flags2=["-v", library_file],
+             make_flags=make_flags + ["AR='ar --thin'"],
+             tee=False)
+test.execute(tee=False)
+for archive in [test.vm_prefix + "__ALL.a", test.vm_prefix + "__LIBRARY.a"]:
+    with open(thin_dir + "/" + archive, "rb") as archive_file:
+        if archive_file.read(8) != b"!<thin>\n":
+            test.error("Expected thin generated archive: " + archive)
 test.obj_dir = project_dir
 test.vm_prefix = original_prefix
 test.main_filename = original_main

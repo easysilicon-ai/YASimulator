@@ -575,8 +575,12 @@ class DescopeVisitor final : public VNVisitor {
         // Convert the hierch name
         UASSERT_OBJ(m_scopep, nodep, "Node not under scope");
         const AstScope* const scopep = nodep->funcp()->scopep();
-        nodep->selfPointer(contextSelfPointer(scopep, descopedSelfPointer(scopep)));
-        if (m_funcp && m_funcp->internalFTask() && nodep->funcp()->beforeTrigger()) {
+        nodep->selfPointer(
+            nodep->funcp()->isSymsBridge()
+                ? VSelfPointerText{VSelfPointerText::Empty{}}
+                : contextSelfPointer(scopep, descopedSelfPointer(scopep)));
+        if (m_funcp && m_funcp->internalFTask() && !nodep->funcp()->isSymsBridge()
+            && nodep->funcp()->beforeTrigger()) {
             const size_t index = addCallback(m_funcp, nodep->funcp());
             nodep->overrideName(callbackName(index));
         }

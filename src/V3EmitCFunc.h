@@ -207,7 +207,7 @@ protected:
                && EmitCParentModule::get(declp->dataDeclThisp()) == m_modp;
     }
     int coverageBinNum(AstNodeCoverDecl* const declp, bool forceGlobal = false) const {
-        return !forceGlobal && coverageUsesLocalCounter(declp)
+        return (!forceGlobal && coverageUsesLocalCounter(declp)) || usesLibraryAbi()
                    ? declp->dataDeclThisp()->localBinNum()
                    : declp->dataDeclThisp()->binNum();
     }
@@ -217,6 +217,11 @@ protected:
             // no-inline instance has storage available if coverage output is
             // later written with forcePerInstance.
             puts(m_cfuncp->isLoose() ? "vlSelf->__Vcoverage" : "this->__Vcoverage");
+        } else if (usesLibraryAbi()) {
+            // The declaration owner's segment has stable local indices even when another
+            // library or project changes the global symbol-table coverage offsets.
+            const AstNodeModule* const ownerp = EmitCParentModule::get(declp->dataDeclThisp());
+            puts(EmitCUtil::moduleCoverageAccessorName(ownerp) + "(vlSymsp)");
         } else {
             // Static/package/class helper functions do not have vlSelf, so
             // keep using the shared symbol-table coverage array there.
@@ -420,6 +425,9 @@ public:
                     text = VString::replaceSubstr(text, "vlSymsp->fireEvent(",
                                                   EmitCUtil::symsFireEventAccessorName()
                                                       + "(vlSymsp, ");
+                    text = VString::replaceSubstr(
+                        text, "vlSymsp->eventGeneration()",
+                        EmitCUtil::symsEventGenerationAccessorName() + "(vlSymsp)");
                 }
                 if (tracking) {
                     puts(text);
@@ -509,8 +517,9 @@ public:
 
         // "+" in the debug indicates a print from the model
         puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+  ");
-        // Consumer hierarchy depth must not perturb reusable library object contents.
-        const int debugLevel = usesLibraryAbi() ? 0 : m_modp->level();
+        // Consumer hierarchy depth must not perturb otherwise unchanged stable output groups.
+        const int debugLevel
+            = usesLibraryAbi() || v3Global.opt.outputGroupsStable() ? 0 : m_modp->level();
         for (int i = 0; i < debugLevel; ++i) puts("  ");
         puts(EmitCUtil::prefixNameProtect(m_modp));
         puts(nodep->isLoose() ? "__" : "::");
@@ -520,7 +529,13 @@ public:
             m_lazyDecls.declared(nodep);  // Defined here, so no longer needs declaration
             if (!nodep->isStatic()) {  // Standard prologue
                 m_useSelfForThis = true;
-                if (!VN_IS(m_modp, Class)) {
+                if (nodep->isSymsBridge()) {
+                    // The stable declaration accepts only Syms. Resolve project layout in
+                    // this project-owned implementation before evaluating its triggers.
+                    const string className = EmitCUtil::prefixNameProtect(m_modp);
+                    puts(className + "* const __restrict vlSelf VL_ATTR_UNUSED = "
+                         + EmitCUtil::classPackageAccessorName(m_modp) + "(vlSymsp);\n");
+                } else if (!VN_IS(m_modp, Class)) {
                     puts(EmitCUtil::symClassAssign());  // Uses vlSelf
                 } else {
                     puts("(void)vlSelf;  // Prevent unused variable warning\n");

@@ -1314,6 +1314,7 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
             // Library waits must not expose the consuming design's root type in their
             // function declarations or calls. Keep trigger evaluation in the root, reached
             // through the shared symbol-table ABI.
+            funcp->isSymsBridge(v3Global.opt.outputGroupsLibrary() > 0);
             senTreep->user1p(funcp);
 
             // This function can be called multiple times, and accesses model state, which
@@ -1384,6 +1385,7 @@ public:
                 AstCFunc* const funcp = util::makeSubFunction(
                     m_netlistp,
                     "__VbeforeTrigReady__" + cvtToStr(word) + "__" + cvtToStr(bit), false);
+                funcp->isSymsBridge(v3Global.opt.outputGroupsLibrary() > 0);
                 AstVarScope* const argVscp
                     = newArgument(funcp, m_netlistp->findBasicDType(VBasicDTypeKwd::CHARPTR),
                                   "__VeventDescription", VDirection::INPUT);

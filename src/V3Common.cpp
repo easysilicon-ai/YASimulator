@@ -220,7 +220,9 @@ class ToStringVisitor final : public VNVisitorConst {
         if (structp->user1())
             return;  // if to_string() was already emitted skip the rest of the function
         VL_RESTORER(m_emitForMembers);
-        if (structp->emitToString()) {
+        if (structp->emitToString()
+            || (v3Global.opt.outputGroupsLibrary() > 0 && structp->classOrPackagep()
+                && EmitCUtil::modInLibrary(structp->classOrPackagep()))) {
             ++m_emitForMembers;
         }
         if (m_emitForMembers
@@ -254,8 +256,9 @@ class ToStringVisitor final : public VNVisitorConst {
     void visit(AstIface* ifacep) override {
         if (ifacep->user1())
             return;  // if to_string() was already emitted skip the rest of the function
-        if (m_emitForMembers
-            > 0) {  // class that has this iface as a field requires it to emit to_string()
+        if ((v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(ifacep))
+            || m_emitForMembers
+                   > 0) {  // class that has this iface as a field requires it to emit to_string()
             makeVlToString(ifacep);
             ++m_statInterfaceToString;
             ifacep->user1(true);  // mark that to_string() was emitted to not emit it twice (if e.g
@@ -266,7 +269,10 @@ class ToStringVisitor final : public VNVisitorConst {
     // ancestors, and mark everything on the return path from the printed from class
     void visit(AstClass* classp) override {
         if (classp->user1()) return;
-        if (classp->isPrintedFrom()) {
+        // A reusable library class must keep its virtual printing ABI independent of whether
+        // the consuming project happens to format an object with %p.
+        if (classp->isPrintedFrom()
+            || (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(classp))) {
             markClassIterate(classp);
             VL_RESTORER(m_emitTowardsRoot);
             ++m_emitTowardsRoot;
@@ -329,7 +335,7 @@ class ToStringVisitor final : public VNVisitorConst {
 
 public:
     explicit ToStringVisitor(AstNode* nodep) {
-        if (v3Global.hasPrintedObjects()) {
+        if (v3Global.hasPrintedObjects() || v3Global.opt.outputGroupsLibrary() > 0) {
             AstNode::user1ClearTree();
             AstNode::user2ClearTree();
 

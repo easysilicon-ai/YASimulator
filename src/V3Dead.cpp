@@ -74,6 +74,7 @@ class DeadVisitor final : public VNVisitor {
     std::vector<AstCell*> m_cellsp;
     std::vector<AstClass*> m_classesp;
     std::vector<AstTypedef*> m_typedefsp;
+    std::set<const AstTypedef*> m_libraryStructTypedefs;  // Reusable library type declarations
     std::set<const AstNodeFTask*>
         m_upwardFTaskTargets;  // Tasks reachable through an instance-parent call
     std::queue<AstNodeFTask*> m_tasksp;  // All the tasks that could be removed if not called
@@ -338,6 +339,12 @@ class DeadVisitor final : public VNVisitor {
     void visit(AstTypedef* nodep) override {
         iterateChildren(nodep);
         m_typedefsp.push_back(nodep);
+        if (v3Global.opt.outputGroupsLibrary() > 0 && m_modp && m_modp->librarySource()) {
+            if (const AstNodeUOrStructDType* const structp
+                = VN_CAST(nodep->subDTypep(), NodeUOrStructDType)) {
+                if (!structp->packed()) m_libraryStructTypedefs.emplace(nodep);
+            }
+        }
 
         // Don't let packages with only public variables disappear
         // Normal modules may disappear, e.g. if they are parameterized then removed
@@ -446,7 +453,11 @@ class DeadVisitor final : public VNVisitor {
     }
     bool shouldDeleteTypedef(const AstTypedef* typedefp) const {
         if (const auto* const structp = VN_CAST(typedefp->subDTypep(), NodeUOrStructDType)) {
-            if (structp->user1() && !structp->packed()) return false;
+            if (!structp->packed()) {
+                // Reusable package declarations must retain named unpacked library types
+                // independently of the consuming project's temporary or formatting uses.
+                if (structp->user1() || m_libraryStructTypedefs.count(typedefp)) return false;
+            }
         }
         return m_elimCells && !typedefp->attrPublic();
     }

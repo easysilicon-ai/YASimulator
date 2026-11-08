@@ -446,6 +446,7 @@ class HasherVisitor final : public VNVisitorConst {
                 // Having a constant in the hash just means the recursion will
                 // end, it shouldn't change the CFunc having a unique hash itself.
                 m_hash += nodep->isLoose();
+                m_hash += nodep->isSymsBridge();
                 m_hash += nodep->beforeTrigger();
                 m_hash += nodep->internalFTask();
             });
