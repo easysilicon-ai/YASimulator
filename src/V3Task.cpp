@@ -1697,6 +1697,15 @@ class TaskVisitor final : public VNVisitor {
             cfuncp->isStatic(false);
         }
         cfuncp->isVirtual(nodep->isVirtual());
+        // A later consumer may override a library task with a timing control. Use the same
+        // coroutine ABI before that consumer exists, including ordinary tasks calling it.
+        // SV functions and DPI entry points retain their synchronous calling convention.
+        if (nodep->verilogTask() && v3Global.opt.timing().isSetTrue()
+            && v3Global.opt.outputGroupsLibrary() > 0 && !nodep->dpiImport() && !nodep->dpiExport()
+            && EmitCUtil::modInLibrary(m_modp)) {
+            cfuncp->rtnType("VlCoroutine");
+            v3Global.setUsesTiming();
+        }
         cfuncp->dpiPure(nodep->dpiPure());
         if (nodep->name() == "new") cfuncp->isConstructor(true);
         if (nodep->isCovergroupSample()) cfuncp->isCovergroupSample(true);

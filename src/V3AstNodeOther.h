@@ -310,6 +310,7 @@ class AstNodeModule VL_NOT_FINAL : public AstNode {
     bool m_modPublic : 1;  // Module has public references
     bool m_modTrace : 1;  // Tracing this module
     bool m_inLibrary : 1;  // From a library, no error if not used, never top level
+    bool m_librarySource : 1;  // Parsed from a library input, independent of `line locations
     bool m_ctorVarReset : 1;  // Ctor needs to call ctor_var_reset
     bool m_dead : 1;  // LinkDot believes is dead; will remove in Dead visitors
     bool m_hasGParam : 1;  // Has global parameter (for link)
@@ -334,6 +335,7 @@ protected:
         , m_modPublic{false}
         , m_modTrace{false}
         , m_inLibrary{false}
+        , m_librarySource{false}
         , m_ctorVarReset{false}
         , m_dead{false}
         , m_hasGParam{false}
@@ -369,6 +371,8 @@ public:
     void defaultDisablep(AstDefaultDisable* nodep) { m_defaultDisablep = nodep; }
     bool inLibrary() const { return m_inLibrary; }
     void inLibrary(bool flag) { m_inLibrary = flag; }
+    bool librarySource() const { return m_librarySource; }
+    void librarySource(bool flag) { m_librarySource = flag; }
     void depth(int value) { m_depth = value; }
     int depth() const VL_MT_SAFE { return m_depth; }
     void level(int value) { m_level = value; }
@@ -553,6 +557,7 @@ class AstCFunc final : public AstNode {
                          // an explicitly passed 'self' pointer as the first argument.  This can
                          // be slightly faster due to __restrict, and we do not declare in header
                          // so adding/removing loose functions doesn't recompile everything.
+    bool m_isSymsBridge : 1;  // Loose function takes Syms instead of self across the library ABI
     bool m_isVirtual : 1;  // Virtual function
     bool m_entryPoint : 1;  // User may call into this top level function
     bool m_dpiPure : 1;  // Pure DPI function
@@ -587,6 +592,7 @@ public:
         m_isDestructor = false;
         m_isMethod = true;
         m_isLoose = false;
+        m_isSymsBridge = false;
         m_isVirtual = false;
         m_needProcess = false;
         m_entryPoint = false;
@@ -612,6 +618,7 @@ public:
         const AstCFunc* const asamep = VN_DBG_AS(samep, CFunc);
         return ((isTrace() == asamep->isTrace()) && (rtnTypeVoid() == asamep->rtnTypeVoid())
                 && (argTypes() == asamep->argTypes()) && isLoose() == asamep->isLoose()
+                && isSymsBridge() == asamep->isSymsBridge()
                 && beforeTrigger() == asamep->beforeTrigger()
                 && internalFTask() == asamep->internalFTask()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
@@ -654,6 +661,8 @@ public:
     void isMethod(bool flag) { m_isMethod = flag; }
     bool isLoose() const { return m_isLoose; }
     void isLoose(bool flag) { m_isLoose = flag; }
+    bool isSymsBridge() const { return m_isSymsBridge; }
+    void isSymsBridge(bool flag) { m_isSymsBridge = flag; }
     bool isProperMethod() const { return isMethod() && !isLoose(); }
     bool isVirtual() const { return m_isVirtual; }
     void isVirtual(bool flag) { m_isVirtual = flag; }

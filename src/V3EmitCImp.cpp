@@ -21,6 +21,7 @@
 #include "V3ThreadPool.h"
 #include "V3UniqueNames.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -41,11 +42,14 @@ class EmitCImp final : public EmitCFunc {
 
     // METHODS
     bool usesLibraryAbi(const AstNodeModule* modp) const {
-        return v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp);
+        return v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp)
+               && !EmitCUtil::modNeedsProjectSyms(modp);
     }
     void openNextOutputFile(const std::string& fileName) {
         openNewOutputSourceFile(fileName, m_slow, false, "Design implementation internals");
         const bool librarySource = usesLibraryAbi(m_modp);
+        const bool libraryDeclaration
+            = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp);
         if (librarySource) {
             puts("// Generated reusable library implementation\n");
         } else {
@@ -58,8 +62,11 @@ class EmitCImp final : public EmitCFunc {
             puts("#include \"" + abiName + ".h\"\n");
         } else {
             puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+            if (libraryDeclaration) {
+                puts("#include \"" + EmitCUtil::libraryProjectAbiClassName() + ".h\"\n");
+            }
         }
-        if (v3Global.opt.outputGroupsStable() || librarySource) {
+        if (v3Global.opt.outputGroupsStable() || libraryDeclaration) {
             puts("#include \"" + m_fileBaseName + ".h\"\n");
             emitModCUse(m_fileModp, VUseType::IMP_INCLUDE);
             if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
@@ -513,6 +520,26 @@ class EmitCImp final : public EmitCFunc {
         // Do not create empty files
         if (funcps.empty()) return;
 
+        // Match declaration ordering within each overload family. Preserve emission positions
+        // between distinct names so existing split-file boundaries remain stable.
+        std::map<string, std::vector<size_t>> overloadIndices;
+        for (size_t index = 0; index < funcps.size(); ++index) {
+            overloadIndices[funcps[index]->name()].push_back(index);
+        }
+        for (const auto& entry : overloadIndices) {
+            const std::vector<size_t>& indices = entry.second;
+            if (indices.size() < 2) continue;
+            std::vector<AstCFunc*> overloads;
+            for (const size_t index : indices) overloads.push_back(funcps[index]);
+            std::stable_sort(overloads.begin(), overloads.end(),
+                             [](const AstCFunc* ap, const AstCFunc* bp) {
+                                 return ap->argTypes() < bp->argTypes();
+                             });
+            for (size_t index = 0; index < indices.size(); ++index) {
+                funcps[indices[index]] = overloads[index];
+            }
+        }
+
         // Open output file
         openNextOutputFile(m_uniqueNames.get(m_fileBaseName));
         // Emit all functions
@@ -565,7 +592,9 @@ public:
                                        bool reusableLibrary) VL_MT_STABLE {
         EmitCImp emitCImp{modp, slow, reusableLibrary};
         std::vector<AstCFile*> cfileps = emitCImp.getAndClearCfileps();
-        for (AstCFile* const cfilep : cfileps) cfilep->library(reusableLibrary);
+        for (AstCFile* const cfilep : cfileps) {
+            cfilep->library(reusableLibrary && emitCImp.usesLibraryAbi(modp));
+        }
         return cfileps;
     }
 };

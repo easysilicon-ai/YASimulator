@@ -1092,6 +1092,7 @@ packageFront<nodeModulep>:
                               }
                           }
                           $$->inLibrary(true);  // packages are always libraries; don't want to make them a "top"
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->lifetime($2);
                           $$->modTrace(GRAMMARP->allTracingOn($$->fileline()));
                           $$->timeunit(PARSEP->timeLastUnit());
@@ -1233,6 +1234,7 @@ modFront<nodeModulep>:
                         { $$ = new AstModule{$<fl>3, *$3, PARSEP->libname()};
                           $$->lifetime($2);
                           $$->inLibrary(PARSEP->inLibrary() || $$->fileline()->celldefineOn());
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->modTrace(GRAMMARP->allTracingOn($$->fileline()));
                           $$->timeunit(PARSEP->timeLastUnit());
                           PARSEP->rootp()->timeprecisionMerge($$->fileline(),
@@ -1255,6 +1257,7 @@ udpFront<nodeModulep>:
                 yPRIMITIVE lifetimeE idAny
                         { $$ = new AstPrimitive{$<fl>3, *$3, PARSEP->libname()};
                           $$->inLibrary(true);
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->lifetime($2);
                           $$->modTrace(false);
                           $$->addStmtsp(new AstPragma{$<fl>3, VPragmaType::INLINE_MODULE});
@@ -1546,6 +1549,7 @@ intFront<nodeModulep>:
                 yINTERFACE lifetimeE idAny/*new_interface*/
                         { $$ = new AstIface{$<fl>3, *$3, PARSEP->libname()};
                           $$->inLibrary(true);
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->lifetime($2);
                           PARSEP->rootp()->addModulesp($$); }
         |       intFront sigAttrScope                   { $$ = $1; }
@@ -1646,6 +1650,7 @@ pgmFront<nodeModulep>:
                         { $$ = new AstModule{$<fl>3, *$3, PARSEP->libname(), AstModule::Program{}};
                           $$->lifetime($2);
                           $$->inLibrary(PARSEP->inLibrary() || $$->fileline()->celldefineOn());
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->modTrace(GRAMMARP->allTracingOn($$->fileline()));
                           $$->timeunit(PARSEP->timeLastUnit());
                           PARSEP->rootp()->timeprecisionMerge($$->fileline(),
@@ -7947,6 +7952,7 @@ classFront<classp>:             // IEEE: part of class_declaration
                         { $$ = new AstClass{$2, *$5, PARSEP->libname()};
                           $$->baseOverride($3);
                           $$->inLibrary(PARSEP->inLibrary());
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->isVirtual($1);
                           v3Global.setHasClasses(); }
         //                      // IEEE: part of interface_class_declaration
@@ -7954,6 +7960,7 @@ classFront<classp>:             // IEEE: part of class_declaration
         |       yINTERFACE yCLASS idAny/*class_identifier*/
                         { $$ = new AstClass{$2, *$3, PARSEP->libname()};
                           $$->inLibrary(PARSEP->inLibrary());
+                          $$->librarySource(PARSEP->inLibrary());
                           $$->isInterfaceClass(true);
                           v3Global.setHasClasses(); }
         ;

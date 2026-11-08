@@ -10,6 +10,7 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 import vltest_bootstrap
@@ -86,5 +87,41 @@ test.run(cmd=['cd', str(root), '&&', ar, 't', 'fixture.a'],
          tee=False)
 if archive_list.read_text(encoding='utf8').splitlines() != ['a.o', 'b.o']:
     test.error('Real archive contains duplicate or missing members')
+
+# Thin outputs must retain references to the original members after temporary
+# extraction directories are removed. Normal outputs must also accept thin inputs.
+help_output = subprocess.run([ar, '--help'], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, check=False).stdout
+if b'--thin' in help_output:
+    for thin_input in [False, True]:
+        for thin_output in [False, True]:
+            directory = root / ('merge_' + str(int(thin_input)) + str(int(thin_output)))
+            directory.mkdir()
+            for name in ['a.o', 'b.o']:
+                shutil.copyfile(root / name, directory / name)
+            (directory / 'fixture.mk').write_text(
+                'VERILATOR_ROOT := ' + str(verilator_root) + '\n'
+                'VM_PARALLEL_BUILDS := 1\n'
+                'VM_PREFIX := Vmerge\n'
+                'VM_DEFAULT_RULES := 0\n'
+                'include $(VERILATOR_ROOT)/include/verilated.mk\n'
+                'merged.a: b.o input.a\n', encoding='utf8')
+            test.run(cmd=['cd', str(directory), '&&', ar]
+                     + (['--thin'] if thin_input else []) + ['-rcs', 'input.a', 'a.o'],
+                     logfile=str(directory / 'input.log'), tee=False)
+            test.run(cmd=['cd', str(directory), '&&', make, '-f', 'fixture.mk', 'merged.a',
+                          "AR='" + ar + (' --thin' if thin_output else '') + "'"],
+                     logfile=str(directory / 'merge.log'), tee=False)
+            expected_magic = b'!<thin>\n' if thin_output else b'!<arch>\n'
+            if (directory / 'merged.a').read_bytes()[:8] != expected_magic:
+                test.error('Merged archive has the wrong format')
+            if (directory / 'merged.a.tmpdir').exists():
+                test.error('Archive merge left its extraction directory behind')
+            for member in ['a.o', 'b.o']:
+                contents = directory / (member + '.contents')
+                test.run(cmd=['cd', str(directory), '&&', ar, '-p', 'merged.a', member],
+                         logfile=str(contents), tee=False)
+                if contents.read_bytes() != (directory / member).read_bytes():
+                    test.error('Merged archive lost member contents: ' + member)
 
 test.passes()

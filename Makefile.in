@@ -279,6 +279,11 @@ VL_INST_DATA_SRCDIR_FILES = \
   examples/*/Makefile* \
   examples/*/vl_* \
 
+VL_INST_UVM_CACHE_FILES = \
+  cache/library/uvm-1.2/README \
+  cache/library/uvm-1.2/UVM-LICENSE.txt \
+  cache/library/uvm-1.2/UVM-NOTICE.txt
+
 mkbindirs:
 	$(MKINSTALLDIRS) $(DESTDIR)$(pkgdatadir)/bin
 	$(MKINSTALLDIRS) $(DESTDIR)$(bindir)
@@ -319,7 +324,7 @@ installman: $(VL_INST_MAN_FILES)
 		$(INSTALL_DATA) $$p $(DESTDIR)$(mandir)/man1/$$p; \
 	done
 
-installdata:
+installdata: installdata-uvm-cache
 	$(MKINSTALLDIRS) $(DESTDIR)$(pkgdatadir)/include/fstcpp
 	$(MKINSTALLDIRS) $(DESTDIR)$(pkgdatadir)/include/vltstd
 	for p in $(VL_INST_INC_BLDDIR_FILES) ; do \
@@ -350,8 +355,47 @@ installdata:
 	$(INSTALL_DATA) verilator-config.cmake $(DESTDIR)$(pkgdatadir)
 	$(INSTALL_DATA) verilator-config-version.cmake $(DESTDIR)$(pkgdatadir)
 
+.PHONY: installdata-uvm-cache uninstall-uvm-cache
+installdata-uvm-cache:
+ifneq ($(wildcard $(srcdir)/cache/library/uvm-1.2),)
+	$(MKINSTALLDIRS) "$(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2"
+	set -e; for p in $(VL_INST_UVM_CACHE_FILES); do \
+	  $(INSTALL_DATA) "$(srcdir)/$$p" "$(DESTDIR)$(pkgdatadir)/$$p"; \
+	done
+# Expand cache filenames in the shell, not into one potentially oversized exec argument.
+	set -e; for d in "$(srcdir)"/cache/library/uvm-1.2/*; do \
+	  test -d "$$d" || continue; \
+	  shard=$${d##*/}; \
+	  $(MKINSTALLDIRS) "$(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2/$$shard"; \
+	  for p in "$$d"/*.json "$$d"/*.o; do \
+	    test -f "$$p" || continue; \
+	    name=$${p##*/}; \
+	    $(INSTALL_DATA) "$$p" "$(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2/$$shard/$$name"; \
+	  done; \
+	done
+endif
+
+uninstall-uvm-cache:
+	-for p in $(VL_INST_UVM_CACHE_FILES); do \
+	  rm -f "$(DESTDIR)$(pkgdatadir)/$$p"; \
+	done
+# Enumerate source-owned entries so uninstall preserves files added to the installation.
+	-for d in "$(srcdir)"/cache/library/uvm-1.2/*; do \
+	  test -d "$$d" || continue; \
+	  shard=$${d##*/}; \
+	  for p in "$$d"/*.json "$$d"/*.o; do \
+	    test -f "$$p" || continue; \
+	    name=$${p##*/}; \
+	    rm -f "$(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2/$$shard/$$name"; \
+	  done; \
+	  rmdir "$(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2/$$shard"; \
+	done
+	-rmdir $(DESTDIR)$(pkgdatadir)/cache/library/uvm-1.2
+	-rmdir $(DESTDIR)$(pkgdatadir)/cache/library
+	-rmdir $(DESTDIR)$(pkgdatadir)/cache
+
 # We don't trust rm -rf, so rmdir instead as it will fail if user put in other files
-uninstall:
+uninstall: uninstall-uvm-cache
 	-cd $(DESTDIR)$(bindir) && rm -f $(VL_INST_PUBLIC_SCRIPT_FILES)
 	-cd $(DESTDIR)$(bindir) && rm -f $(VL_INST_PUBLIC_BIN_FILES)
 	-cd $(DESTDIR)$(pkgdatadir)/bin && rm -f $(VL_INST_PUBLIC_SCRIPT_FILES)

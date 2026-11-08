@@ -181,8 +181,11 @@ class CCtorsVisitor final : public VNVisitor {
             AstCFunc* const funcp = new AstCFunc{classp->fileline(), "~", nullptr, ""};
             funcp->isDestructor(true);
             funcp->isStatic(false);
-            // If can be referred to by base pointer, need virtual delete
-            funcp->isVirtual(classp->isExtended());
+            // A later consumer may derive from a reusable library class. Keep its destructor
+            // virtual before any such consumer is present so the declaration and ABI stay fixed.
+            const bool reusableLibrary
+                = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(classp);
+            funcp->isVirtual(classp->isExtended() || reusableLibrary);
             funcp->slow(false);
             insertSc(funcp, classp, VSystemCSectionType::DTOR);
             classp->addStmtsp(funcp);

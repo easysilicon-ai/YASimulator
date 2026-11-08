@@ -112,6 +112,38 @@ public:
     const std::set<const AstNodeModule*>& dependencies() const { return m_dependencies; }
 };
 
+class LibrarySymsDependencyVisitor final : public VNVisitorConst {
+    bool m_required = false;
+
+    void check(const VSelfPointerText& selfPointer) {
+        if (selfPointer.isVlSym() && !selfPointer.isProtectedAccessor()) m_required = true;
+    }
+    void visit(AstNodeVarRef* nodep) override { check(nodep->selfPointer()); }
+    void visit(AstNodeCCall* nodep) override {
+        // Descope also passes referenced scopes through the hidden C++ argument list.
+        // A caller that supplies a direct scope address needs the project layout even
+        // when its receiver uses an opaque library accessor.
+        if (nodep->argTypes().find("vlSymsp->") != string::npos) m_required = true;
+        if (!m_required) iterateChildrenConst(nodep);
+    }
+    void visit(AstCCall* nodep) override {
+        check(nodep->selfPointer());
+        visit(static_cast<AstNodeCCall*>(nodep));
+    }
+    void visit(AstNode* nodep) override {
+        if (!m_required) iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit LibrarySymsDependencyVisitor(const AstNodeModule* modp) {
+        iterateConst(const_cast<AstNodeModule*>(modp));
+        if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+            iterateConst(packagep->classp());
+        }
+    }
+    bool required() const { return m_required; }
+};
+
 class LibraryAbiVarVisitor final : public VNVisitorConst {
     std::set<const AstVar*> m_varps;
 
@@ -133,6 +165,29 @@ public:
         }
     }
     const std::set<const AstVar*>& varps() const { return m_varps; }
+};
+
+class LibraryCoverageVisitor final : public VNVisitorConst {
+    std::set<const AstNodeModule*> m_modules;
+
+    void record(AstNodeCoverDecl* declp) {
+        m_modules.emplace(EmitCParentModule::get(declp->dataDeclThisp()));
+    }
+    void visit(AstNodeCoverDecl* nodep) override { record(nodep); }
+    void visit(AstCoverInc* nodep) override {
+        record(nodep->declp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    explicit LibraryCoverageVisitor(const AstNodeModule* modp) {
+        iterateConst(const_cast<AstNodeModule*>(modp));
+        if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+            iterateConst(packagep->classp());
+        }
+    }
+    const std::set<const AstNodeModule*>& modules() const { return m_modules; }
 };
 
 bool hasDepthSplitTemporary(const AstNodeModule* const modp) {
@@ -160,16 +215,47 @@ EmitCUtil::libraryAbiVarps(const std::set<const AstNodeModule*>& libraryModules)
     return visitor.varps();
 }
 
+bool EmitCUtil::modNeedsProjectSyms(const AstNodeModule* modp) {
+    // Emission does not mutate self pointers. Scan each implementation once, including class
+    // bodies emitted with a ClassPackage, rather than rescanning every split output file.
+    static const std::set<const AstNodeModule*> s_required = [] {
+        std::set<const AstNodeModule*> required;
+        for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (VN_IS(modp, Class)) continue;
+            if (LibrarySymsDependencyVisitor{modp}.required()) required.emplace(modp);
+        }
+        return required;
+    }();
+    return s_required.count(emittedModulep(modp));
+}
+
+std::vector<const AstNodeModule*> EmitCUtil::libraryCoverageModules(const AstNodeModule* modp) {
+    const LibraryCoverageVisitor visitor{modp};
+    std::vector<const AstNodeModule*> modules{visitor.modules().begin(), visitor.modules().end()};
+    std::sort(modules.begin(), modules.end(),
+              [](const AstNodeModule* lhs, const AstNodeModule* rhs) {
+                  return moduleCoverageAccessorName(lhs) < moduleCoverageAccessorName(rhs);
+              });
+    return modules;
+}
+
 std::set<const AstNodeModule*> EmitCUtil::reusableLibraryModules() {
     // Header and implementation emission both need this classification after all lowering is
     // complete.  It is immutable at that point, and computing it twice is especially expensive
     // for class-heavy libraries, so retain the process-local result.
     static const std::set<const AstNodeModule*> s_reusable = [] {
         std::map<std::string, const AstNodeModule*> modulesByName;
+        std::map<const AstCFunc*, const AstNodeModule*> functionModules;
         std::set<const AstNodeModule*> libraryCandidates;
         for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
              modp = VN_AS(modp->nextp(), NodeModule)) {
             modulesByName.emplace(modp->name(), modp);
+            for (const AstNode* itemp = modp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                if (const AstCFunc* const funcp = VN_CAST(itemp, CFunc)) {
+                    functionModules.emplace(funcp, emittedModulep(modp));
+                }
+            }
             const AstPackage* const packagep = VN_CAST(modp, Package);
             // $unit combines declarations from library and project source files, so its generated
             // C++ can change whenever the user adds a top-level declaration even when the
@@ -191,7 +277,12 @@ std::set<const AstNodeModule*> EmitCUtil::reusableLibraryModules() {
         std::set<const AstNodeModule*> headerUnsafe;
         std::set<const AstNodeModule*> implementationUnsafe;
         std::set<const AstNodeModule*> depthUnsafe;
+        std::set<const AstNodeModule*> hierarchyUnsafe;
         for (const AstNodeModule* const modp : libraryCandidates) {
+            if (modNeedsProjectSyms(modp)) {
+                implementationUnsafe.emplace(modp);
+                hierarchyUnsafe.emplace(modp);
+            }
             if (hasDepthSplitTemporary(modp)) {
                 implementationUnsafe.emplace(modp);
                 depthUnsafe.emplace(modp);
@@ -211,25 +302,34 @@ std::set<const AstNodeModule*> EmitCUtil::reusableLibraryModules() {
                     if (!libraryCandidates.count(depp)) implementationUnsafe.emplace(modp);
                 }
             }
-            const auto findProjectCall
-                = [&implementationUnsafe, &libraryCandidates, modp](const AstNode* const treep) {
-                      treep->foreach([&implementationUnsafe, &libraryCandidates,
-                                      modp](const AstCCall* const callp) {
-                          const AstNodeModule* const depp
-                              = emittedModulep(callp->funcp()->scopep()->modp());
-                          if (!depp->internal() && !libraryCandidates.count(depp)) {
-                              implementationUnsafe.emplace(modp);
-                          }
-                      });
-                  };
+            const auto findProjectCall = [&implementationUnsafe, &libraryCandidates,
+                                          &functionModules, modp](const AstNode* const treep) {
+                treep->foreach([&implementationUnsafe, &libraryCandidates, &functionModules,
+                                modp](const AstCCall* const callp) {
+                    // A symbol-table bridge exposes no project class or layout to the
+                    // caller. Its implementation is resolved by the consuming model.
+                    if (callp->funcp()->isSymsBridge()) return;
+                    // Late constructor/coverage splitting creates functions without an
+                    // SV scope. Their actual declaration still identifies the owner.
+                    const auto ownerIt = functionModules.find(callp->funcp());
+                    if (ownerIt == functionModules.end()) {
+                        implementationUnsafe.emplace(modp);
+                        return;
+                    }
+                    const AstNodeModule* const depp = ownerIt->second;
+                    if (!depp->internal() && !libraryCandidates.count(depp)) {
+                        implementationUnsafe.emplace(modp);
+                    }
+                });
+            };
             findProjectCall(modp);
             if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
                 findProjectCall(packagep->classp());
             }
             const LibraryProjectDependencyVisitor dependencyVisitor{modp};
             std::set<const AstNodeModule*>& moduleTypes = typeDependencies[modp];
-            moduleTypes.insert(dependencyVisitor.dependencies().begin(),
-                               dependencyVisitor.dependencies().end());
+            const std::set<const AstNodeModule*>& dependencies = dependencyVisitor.dependencies();
+            moduleTypes.insert(dependencies.begin(), dependencies.end());
             moduleTypes.erase(modp);
             const auto directUnsafeIt
                 = std::find_if(moduleTypes.begin(), moduleTypes.end(),
@@ -283,6 +383,8 @@ std::set<const AstNodeModule*> EmitCUtil::reusableLibraryModules() {
                               : (*unsafeTypeIt)->name();
             } else if (depthUnsafe.count(modp)) {
                 reason = " has a whole-design-sensitive wide implementation";
+            } else if (hierarchyUnsafe.count(modp)) {
+                reason = " directly accesses the project symbol table";
             } else if (implementationUnsafe.count(modp)) {
                 reason = " directly uses project-owned code";
             } else {
@@ -369,7 +471,8 @@ string EmitCBaseVisitorConst::funcNameProtect(const AstCFunc* nodep, const AstNo
         name += EmitCUtil::prefixNameProtect(modp);
     } else {
         if (nodep->isLoose()) {
-            name += EmitCUtil::prefixNameProtect(modp);
+            name += nodep->isSymsBridge() ? EmitCUtil::libraryPrefix()
+                                          : EmitCUtil::prefixNameProtect(modp);
             name += "__";
         }
         name += nodep->nameProtect();
@@ -380,7 +483,11 @@ string EmitCBaseVisitorConst::funcNameProtect(const AstCFunc* nodep, const AstNo
 string EmitCBaseVisitorConst::cFuncArgs(const AstCFunc* nodep) {
     // Return argument list for given C function
     string args;
-    if (nodep->isLoose() && !nodep->isStatic()) {
+    if (nodep->isSymsBridge()) {
+        UASSERT_OBJ(nodep->isLoose() && !nodep->isStatic(), nodep,
+                    "Symbol-table bridge must be a non-static loose function");
+        args += EmitCUtil::symClassVar();
+    } else if (nodep->isLoose() && !nodep->isStatic()) {
         if (nodep->isConst().trueKnown()) args += "const ";
         args += EmitCUtil::prefixNameProtect(EmitCParentModule::get(nodep));
         args += "* vlSelf";

@@ -23,7 +23,9 @@
 //      * define a virtual randomize() method that randomizes its random variables
 // Each call to randomize():
 //      * define __Vrandwith### functions for randomize() calls with inline constraints and
-//        put then into randomized classes
+//        put them into randomized classes
+//      * in reusable library mode, put consumer-owned helpers on their caller with an
+//        explicit receiver, keeping the randomized class declaration independent
 //      * replace calls to randomize() that use inline constraints with calls to __Vrandwith###
 //        functions
 //
@@ -37,6 +39,7 @@
 
 #include "V3Ast.h"
 #include "V3Begin.h"
+#include "V3EmitCBase.h"
 #include "V3Error.h"
 #include "V3FileLine.h"
 #include "V3Global.h"
@@ -491,6 +494,20 @@ class RandomizeMarkVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         m_modp = m_classp = nodep;
         iterateChildrenConst(nodep);
+        if (v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(nodep)) {
+            // Future consumers can control any declared rand variable or constraint. Keep the
+            // mode layout and guarded implementation independent of which consumers exist now.
+            for (AstNode* memberp = nodep->stmtsp(); memberp; memberp = memberp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(memberp, Var)) {
+                    if (!varp->rand().isRandomizable()) continue;
+                } else if (!VN_IS(memberp, Constraint)) {
+                    continue;
+                }
+                RandomizeMode mode = {.asInt = memberp->user1()};
+                mode.usesMode = true;
+                memberp->user1(mode.asInt);
+            }
+        }
         if (nodep->extendsp()) {
             // Record derived class for inheritance hierarchy tracking
             const AstClass* const basep = nodep->extendsp()->classp();
@@ -4017,6 +4034,68 @@ public:
 };
 
 //######################################################################
+// Bind a consumer-owned inline randomizer to an explicit receiver. Checkpoint generation
+// runs first so its implicit accesses are rebound along with solver setup and callbacks.
+
+class RandomizeReceiverVisitor final : public VNVisitor {
+    const AstClass* const m_classp;
+    AstVar* const m_receiverp;
+    std::set<const AstVar*> m_members;
+    std::set<const AstNodeFTask*> m_methods;
+    std::set<AstNodeFTaskRef*>& m_nestedCalls;
+
+    AstVarRef* receiverRefp(FileLine* const fl) const {
+        return new AstVarRef{fl, m_receiverp, VAccess::READ};
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        if (!m_members.count(nodep->varp())) return;
+        AstMemberSel* const selp
+            = new AstMemberSel{nodep->fileline(), receiverRefp(nodep->fileline()), nodep->varp()};
+        selp->access(nodep->access());
+        selp->dtypeFrom(nodep);
+        nodep->replaceWith(selp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstThisRef* nodep) override {
+        const AstClassRefDType* const dtypep = VN_AS(nodep->dtypep()->skipRefp(), ClassRefDType);
+        if (!AstClass::isClassExtendedFrom(m_classp, dtypep->classp())) return;
+        nodep->replaceWith(receiverRefp(nodep->fileline()));
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        iterateChildren(nodep);
+        if (VN_IS(nodep, MethodCall) || VN_IS(nodep, New) || !m_methods.count(nodep->taskp())) {
+            return;
+        }
+        AstArg* const argsp = nodep->argsp() ? nodep->argsp()->unlinkFrBackWithNext() : nullptr;
+        AstMethodCall* const callp = new AstMethodCall{
+            nodep->fileline(), receiverRefp(nodep->fileline()), nodep->taskp()->name(), argsp};
+        callp->taskp(nodep->taskp());
+        callp->dtypeFrom(nodep);
+        if (m_nestedCalls.erase(nodep)) m_nestedCalls.emplace(callp);
+        nodep->replaceWith(callp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    RandomizeReceiverVisitor(AstClass* const classp, AstFunc* const funcp, AstVar* const receiverp,
+                             std::set<AstNodeFTaskRef*>& nestedCalls)
+        : m_classp{classp}
+        , m_receiverp{receiverp}
+        , m_nestedCalls{nestedCalls} {
+        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (!varp->isFuncLocal() && !varp->isParam() && !varp->lifetime().isStatic()) {
+                m_members.emplace(varp);
+            }
+        });
+        classp->foreachMember(
+            [&](AstClass* const, AstNodeFTask* const taskp) { m_methods.emplace(taskp); });
+        iterate(funcp);
+    }
+};
+
+//######################################################################
 // Visitor that defines a randomize method where needed
 
 class RandomizeVisitor final : public VNVisitor {
@@ -4043,13 +4122,16 @@ class RandomizeVisitor final : public VNVisitor {
 
     // STATE
     V3UniqueNames m_inlineUniqueNames;  // For generating unique function names
+    V3UniqueNames m_libraryInlineUniqueNames{"__Vrandwith"};  // Module-local inline helpers
     V3UniqueNames m_receiverUniqueNames{"__VrandTarget"};  // Module-local receiver captures
     V3UniqueNames m_modeUniqueNames{"__Vmode"};  // For generating unique rand/constraint
                                                  // mode state var names
+    V3UniqueNames m_libraryModeUniqueNames{"__Vmode"};  // Module-local mode names in libraries
     V3UniqueNames m_inlineUniqueStdName{"__VStdrand"};
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     AstNodeModule* m_modp = nullptr;  // Current module
     std::set<const AstClass*> m_processedClasses;  // Classes prepared in inheritance order
+    std::set<const AstClass*> m_stablePrePostClasses;  // Canonical library callback slots
     std::unordered_map<AstNodeModule*, AstVar*> m_stdMap;  // Map from module/class to AST Var
     const AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     AstNodeStmt* m_stmtp = nullptr;  // Current statement
@@ -4081,6 +4163,12 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* resultp;
     };
     std::vector<CheckpointFunction> m_checkpointFunctions;
+    struct ConsumerFunction final {
+        AstClass* classp;
+        AstFunc* funcp;
+        AstVar* receiverp;
+    };
+    std::vector<ConsumerFunction> m_consumerFunctions;
     std::map<AstClass*, AstTask*> m_checkpointTasks;
     std::set<AstVar*> m_randcStateVars;
     AstCDType* m_checkpointDtypep = nullptr;
@@ -5048,6 +5136,14 @@ class RandomizeVisitor final : public VNVisitor {
         return taskp;
     }
     void implementCheckpoints(AstNetlist* const netlistp) {
+        if (v3Global.opt.outputGroupsLibrary() > 0) {
+            // A future inline randomizer may need rollback through any library handle,
+            // including a base with no rand fields. Reserve the virtual snapshot slot before
+            // examining current call sites, after all randc state and size fields exist.
+            netlistp->foreach([&](AstClass* const classp) {
+                if (EmitCUtil::modInLibrary(classp)) getCreateCheckpointTask(classp);
+            });
+        }
         for (const CheckpointFunction& function : m_checkpointFunctions) {
             FileLine* const fl = function.funcp->fileline();
             AstVar* const txnp
@@ -5128,7 +5224,7 @@ class RandomizeVisitor final : public VNVisitor {
         }
         AstTask* const taskp = new AstTask{classp->fileline(), name, nullptr};
         taskp->classMethod(true);
-        taskp->isVirtual(classp->isExtended());
+        taskp->isVirtual(classp->isExtended() || m_stablePrePostClasses.count(classp));
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
         addPrePostCall(classp, taskp, which);
@@ -5139,6 +5235,7 @@ class RandomizeVisitor final : public VNVisitor {
     // override. Returns whether a pre/post wrapper exists anywhere in the
     // hierarchy (cached per static handle type).
     std::pair<bool, bool> buildPrePostVirtualWrappers(AstClass* const classp) {
+        if (m_stablePrePostClasses.count(classp)) return {true, true};
         const auto cachedIt = m_prePostWrap.find(classp);
         if (cachedIt != m_prePostWrap.end()) return cachedIt->second;
         std::vector<AstClass*> hierp{classp};
@@ -5444,8 +5541,13 @@ class RandomizeVisitor final : public VNVisitor {
     AstVar* makeTmpRandModeVar(AstNodeExpr* siblingExprp, AstVar* randModeVarp,
                                AstNode*& storeStmtspr, AstNodeStmt*& restoreStmtspr) {
         FileLine* const fl = randModeVarp->fileline();
-        AstVar* const randModeTmpVarp = new AstVar{
-            fl, VVarType::BLOCKTEMP, m_modeUniqueNames.get(randModeVarp), randModeVarp->dtypep()};
+        // Shared base-class mode arrays occur in unrelated consumers. Name their saved state
+        // from the call site and module-local multiplicity, not a design-wide use count.
+        const string name = v3Global.opt.outputGroupsLibrary() > 0
+                                ? m_libraryModeUniqueNames.getStable(siblingExprp)
+                                : m_modeUniqueNames.get(randModeVarp);
+        AstVar* const randModeTmpVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, name, randModeVarp->dtypep()};
         randModeTmpVarp->funcLocal(m_ftaskp);
         randModeTmpVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         storeStmtspr = AstNode::addNext(
@@ -6458,9 +6560,13 @@ class RandomizeVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_randCaseNum);
+        VL_RESTORER_COPY(m_libraryModeUniqueNames);
+        VL_RESTORER_COPY(m_libraryInlineUniqueNames);
         VL_RESTORER_COPY(m_receiverUniqueNames);
         m_modp = nodep;
         m_randCaseNum = 0;
+        m_libraryModeUniqueNames.reset();
+        m_libraryInlineUniqueNames.reset();
         m_receiverUniqueNames.reset();
         iterateChildren(nodep);
     }
@@ -6477,12 +6583,44 @@ class RandomizeVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_randCaseNum);
         VL_RESTORER(m_distNum);
+        VL_RESTORER_COPY(m_libraryModeUniqueNames);
+        VL_RESTORER_COPY(m_libraryInlineUniqueNames);
         VL_RESTORER_COPY(m_receiverUniqueNames);
         m_modp = nodep;
         m_randCaseNum = 0;
         m_distNum = 0;
+        m_libraryModeUniqueNames.reset();
+        m_libraryInlineUniqueNames.reset();
         m_receiverUniqueNames.reset();
         m_writtenVars.clear();  // Each class has its own set of written variables
+
+        // Future consumers may add callbacks on derived classes. Keep the library's slots and
+        // inline-randomize dispatch fixed before those consumers exist. Bases are processed
+        // first, so descendants inherit the requirement without scanning the whole hierarchy.
+        const bool libraryCallbacks = v3Global.opt.outputGroupsLibrary() > 0
+                                      && !nodep->isInterfaceClass()
+                                      && EmitCUtil::modInLibrary(nodep);
+        if (libraryCallbacks) {
+            // Width may already have declared randomize() for an explicit consumer call.
+            // Create the same placeholder for implicitly randomized library classes before
+            // adding callback wrappers, keeping function and coverage order independent.
+            if (nodep->user1()) V3Randomize::newRandomizeFunc(m_memberMap, nodep);
+            // External size constraints must not add fields to a precompiled class. Reserve
+            // array size state without making an unconstrained array resize or enter a solve.
+            nodep->foreachMember([&](AstClass* const ownerp, AstVar* const varp) {
+                if (ownerp != nodep || !varp->rand().isRandomizable()) return;
+                const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+                if (!VN_IS(dtypep, DynArrayDType) && !VN_IS(dtypep, QueueDType)) return;
+                bool created = false;
+                createOrGetSizeVar(nodep, varp, varp->fileline(), nodep->findIntDType(), created);
+            });
+        }
+        if (libraryCallbacks
+            || (nodep->extendsp() && m_stablePrePostClasses.count(nodep->extendsp()->classp()))) {
+            m_stablePrePostClasses.emplace(nodep);
+            getCreatePrePostCallback(nodep, "pre_randomize");
+            getCreatePrePostCallback(nodep, "post_randomize");
+        }
 
         iterateChildren(nodep);
         if (!nodep->user1()) return;  // Doesn't need randomize, or already processed
@@ -7250,15 +7388,34 @@ class RandomizeVisitor final : public VNVisitor {
                          classp->findBasicDType(VBasicDTypeKwd::RANDOM_GENERATOR)};
         localGenp->funcLocal(true);
 
-        AstFunc* const randomizeFuncp = V3Randomize::newRandomizeFunc(
-            m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
+        const bool consumerFunction = v3Global.opt.outputGroupsLibrary() > 0
+                                      && EmitCUtil::modInLibrary(classp) && m_modp != classp;
+        const string randomizeName = v3Global.opt.outputGroupsLibrary() > 0
+                                         ? m_libraryInlineUniqueNames.getStable(nodep)
+                                         : m_inlineUniqueNames.get(nodep);
+        AstFunc* const randomizeFuncp
+            = consumerFunction
+                  ? V3Randomize::newRandomizeStdFunc(m_modp, randomizeName)
+                  : V3Randomize::newRandomizeFunc(m_memberMap, classp, randomizeName, false);
+        AstVar* receiverp = nullptr;
+        if (consumerFunction) {
+            randomizeFuncp->isStatic(true);
+            receiverp = new AstVar{nodep->fileline(), VVarType::VAR, "__Vtarget",
+                                   VN_AS(nodep, MethodCall)->fromp()->dtypep()};
+            receiverp->direction(VDirection::INPUT);
+            receiverp->funcLocal(true);
+            receiverp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            randomizeFuncp->addStmtsp(receiverp);
+            m_consumerFunctions.push_back({classp, randomizeFuncp, receiverp});
+        }
 
         // A base-handle `randomize() with` must still reach a derived
         // pre/post_randomize. Route them through per-class virtual wrappers
         // when the static handle type participates in inheritance.
-        const std::pair<bool, bool> prePostWrap = classp->isExtended()
-                                                      ? buildPrePostVirtualWrappers(classp)
-                                                      : std::pair<bool, bool>{false, false};
+        const std::pair<bool, bool> prePostWrap
+            = m_stablePrePostClasses.count(classp) ? std::pair<bool, bool>{true, true}
+              : classp->isExtended()               ? buildPrePostVirtualWrappers(classp)
+                                                   : std::pair<bool, bool>{false, false};
         if (prePostWrap.first) {
             addVirtualPrePostCall(randomizeFuncp, classp, "pre_randomize");
         } else {
@@ -7483,7 +7640,15 @@ class RandomizeVisitor final : public VNVisitor {
             AstCExpr* const callp = new AstCExpr{nodep->fileline()};
             callp->dtypeSetBit();
             callp->add(new AstVarRef{nodep->fileline(), localGenp, VAccess::READWRITE});
-            callp->add(".next(__Vm_rng)");
+            callp->add(".next(");
+            if (receiverp) {
+                // The RNG is an intrinsic C++ member emitted on the randomized class.
+                callp->add(new AstVarRef{nodep->fileline(), receiverp, VAccess::READ});
+                callp->add("->__Vm_rng");
+            } else {
+                callp->add("__Vm_rng");
+            }
+            callp->add(")");
             return callp;
         };
 
@@ -7673,6 +7838,19 @@ class RandomizeVisitor final : public VNVisitor {
         nodep->classOrPackagep(classp);
         UINFO(9, "Added `%s` randomization procedure");
         wrapRandomizeCallWithNullGuard(nodep);
+        if (consumerFunction) {
+            AstMethodCall* const methodp = VN_AS(nodep, MethodCall);
+            AstNodeExpr* const fromp = methodp->fromp()->unlinkFrBack();
+            AstArg* const argsp
+                = methodp->argsp() ? methodp->argsp()->unlinkFrBackWithNext() : nullptr;
+            AstFuncRef* const callp = new AstFuncRef{nodep->fileline(), randomizeFuncp,
+                                                     new AstArg{nodep->fileline(), "", fromp}};
+            callp->addArgsp(argsp);
+            callp->classOrPackagep(m_modp);
+            callp->dtypeFrom(nodep);
+            methodp->replaceWith(callp);
+            VL_DO_DANGLING(pushDeletep(methodp), methodp);
+        }
         VL_DO_DANGLING(withp->deleteTree(), withp);
     }
     void visit(AstConstraint* nodep) override {
@@ -7768,6 +7946,10 @@ public:
 
         iterate(nodep);
         implementCheckpoints(nodep);
+        for (const ConsumerFunction& function : m_consumerFunctions) {
+            RandomizeReceiverVisitor{function.classp, function.funcp, function.receiverp,
+                                     m_nestedRandomizeCalls};
+        }
         // Only compiler-generated child calls share the parent's callback phase.
         // A user's randomize() inside pre_randomize() remains an independent call.
         nodep->foreach([&](AstNodeFTaskRef* const callp) {
@@ -7825,7 +8007,10 @@ AstFunc* V3Randomize::newRandomizeFunc(VMemberMap& memberMap, AstClass* nodep,
         funcp = new AstFunc{fl, name, nullptr, fvarp};
         if (!childDType) funcp->dtypep(dtypep);
         funcp->classMethod(true);
-        funcp->isVirtual(allowVirtual && nodep->isExtended());
+        // A reusable class can acquire derived consumers after its library is compiled.
+        const bool reusableLibrary
+            = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(nodep);
+        funcp->isVirtual(allowVirtual && (nodep->isExtended() || reusableLibrary));
         nodep->addMembersp(funcp);
         memberMap.insert(nodep, funcp);
     }

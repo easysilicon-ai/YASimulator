@@ -4026,6 +4026,7 @@ void AstCFunc::dump(std::ostream& str) const {
     if (isDestructor()) str << " [DTOR]";
     if (isMethod()) str << " [METHOD]";
     if (isLoose()) str << " [LOOSE]";
+    if (isSymsBridge()) str << " [SYMSBRIDGE]";
     if (beforeTrigger()) str << " [BEFORETRIGGER]";
     if (internalFTask()) str << " [INTERNALFTASK]";
     if (isVirtual()) str << " [VIRT]";
@@ -4036,6 +4037,7 @@ void AstCFunc::dump(std::ostream& str) const {
 }
 void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, slow);
+    dumpJsonBoolFuncIf(str, isSymsBridge);
     dumpJsonBoolFuncIf(str, beforeTrigger);
     dumpJsonBoolFuncIf(str, internalFTask);
     dumpJsonBoolFuncIf(str, isStatic);
