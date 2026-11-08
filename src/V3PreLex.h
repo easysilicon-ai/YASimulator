@@ -215,6 +215,7 @@ public:  // Used only by V3PreLex.cpp and V3PreProc.cpp
     void verilatorCmtLintRestore();
     void verilatorCmtLintSave();
     // Called by V3PreProc.cpp to inform lexer
+    void popStateDefArg();
     void pushStateDefArg(int level);
     void pushStateDefForm();
     void pushStateDefValue();

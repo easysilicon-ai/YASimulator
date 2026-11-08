@@ -8,6 +8,10 @@ class Class1;
   int value0 = 7;
 endclass
 
+function automatic bit queue_literal_arg(string values[$]);
+  return values.size() == 1 && values[0] == "Class1";
+endfunction
+
 module t;
   initial begin
     int i;
@@ -20,6 +24,7 @@ module t;
       if ((q[i].value0 > 8) || (q[i].value0 < 5)) $stop;
       i += 1;
     end
+    if (!queue_literal_arg('{"Class1"})) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -50,6 +50,16 @@ module t;
     constraint arr_c {
       solve arr[0] before y;
     }
+
+    // A solve-before declaration nested under a conditional foreach branch must remain a
+    // procedural solver-ordering operation; it is not an SMT boolean expression.
+    constraint arr_conditional_order_c {
+      foreach (arr[i]) {
+        if (i > 0) {
+          solve arr[i - 1] before arr[i];
+        }
+      }
+    }
   endclass
 
   class Packet;

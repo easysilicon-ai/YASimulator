@@ -181,6 +181,7 @@ void VlTriggerScheduler::resume(const char* eventDescription) {
         m_toResume.clear();
         m_fired.clear();
         m_awaiting.clear();
+        updateEmptyFlags();
         return;
     }
     for (VlCoroutineHandle& coro : m_toResume) coro.resume();
@@ -202,9 +203,11 @@ void VlTriggerScheduler::moveToResumeQueue(const char* eventDescription) {
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_toResume.clear();
         m_fired.clear();
+        updateEmptyFlags();
         return;
     }
     std::swap(m_fired, m_toResume);
+    updateEmptyFlags();
 }
 
 void VlTriggerScheduler::ready(const char* eventDescription) {
@@ -222,6 +225,7 @@ void VlTriggerScheduler::ready(const char* eventDescription) {
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_fired.clear();
         m_awaiting.clear();
+        updateEmptyFlags();
         return;
     }
     const size_t expectedSize = m_fired.size() + m_awaiting.size();

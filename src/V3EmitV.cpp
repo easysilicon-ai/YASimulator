@@ -1230,6 +1230,24 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
     void visit(AstConst* nodep) override { putfs(nodep, nodep->num().ascii(m_prefixed, true)); }
+    void visit(AstConsDynArray* nodep) override {
+        putfs(nodep, "'{");
+        iterateConstNull(nodep->lhsp());
+        if (nodep->rhsp()) {
+            puts(", ");
+            iterateConst(nodep->rhsp());
+        }
+        puts("}");
+    }
+    void visit(AstConsQueue* nodep) override {
+        putfs(nodep, "'{");
+        iterateConstNull(nodep->lhsp());
+        if (nodep->rhsp()) {
+            puts(", ");
+            iterateConst(nodep->rhsp());
+        }
+        puts("}");
+    }
 
     // Just iterate
     void visit(AstTopScope* nodep) override { iterateChildrenConst(nodep); }

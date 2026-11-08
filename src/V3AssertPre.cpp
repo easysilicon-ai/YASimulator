@@ -128,6 +128,7 @@ private:
 
     // NODE STATE
     // AstClockingItem::user1p()         // AstVar*.      varp() of ClockingItem after unlink
+    // AstNodeAssign::user2()            // bool.         Synchronous drive to instrument
     // AstPExpr::user1()                 // bool.         Created from AstUntil
     // AstPExpr::user2()                 // bool.         Has explicit disable-epoch handling
     // AstPExpr::user3()                 // bool.         Has raw event-wait loops to cancel
@@ -162,6 +163,7 @@ private:
     int32_t m_assertStepState = 0;  // Next Assertion VPI step-state identifier
     // Other:
     V3UniqueNames m_cycleDlyNames{"__VcycleDly"};  // Cycle delay counter name generator
+    V3UniqueNames m_clockingDriveNames{"__VclockingDrive"};  // Captured synchronous drive values
     V3UniqueNames m_consRepNames{"__VconsRep"};  // Consecutive repetition counter name generator
     V3UniqueNames m_gotoRepNames{"__VgotoRep"};  // Goto repetition counter name generator
     V3UniqueNames m_nonConsRepNames{"__VnonConsRep"};  // Nonconsecutive rep name generator
@@ -177,9 +179,104 @@ private:
     bool m_inSynchDrive = false;  // True if in synchronous drive
     bool m_hasCycleDelay = false;  // True if node has cycle delay beneath
     std::vector<AstVarXRef*> m_xrefsp;  // list of xrefs that need name fixup
+    std::map<const AstVar*, AstVar*> m_clockingPendingVarps;  // Output clockvar to pending flag
     std::vector<AstSequence*> m_seqsToCleanup;  // Sequences to clean up after traversal
 
     // METHODS
+
+    AstNodeExpr* newClockingPendingRef(AstNodeExpr* const nodep, AstBegin* const beginp) {
+        AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+        AstMemberSel* const memberp = VN_CAST(nodep, MemberSel);
+        AstVar* const varp = refp ? refp->varp() : memberp ? memberp->varp() : nullptr;
+        if (!varp || !(refp ? refp->access() : memberp->access()).isWriteOrRW()) return nullptr;
+        const auto it = m_clockingPendingVarps.find(varp);
+        if (it == m_clockingPendingVarps.end()) return nullptr;
+        if (refp) {
+            AstNodeVarRef* const pendingp = refp->cloneTree(false);
+            pendingp->varp(it->second);
+            pendingp->name(it->second->name());
+            pendingp->dtypeFrom(it->second);
+            return pendingp;
+        }
+        // The value and pending flag must address the same interface instance, even if the
+        // receiver is an impure function or its handle changes before a cycle delay matures.
+        FileLine* const flp = memberp->fileline();
+        AstNodeExpr* const receiverp = memberp->fromp()->unlinkFrBack();
+        AstVar* const receiverVarp = new AstVar{
+            flp, VVarType::BLOCKTEMP, m_clockingDriveNames.get(nodep), receiverp->dtypep()};
+        receiverVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        beginp->addStmtsp(receiverVarp);
+        beginp->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, receiverVarp, VAccess::WRITE}, receiverp});
+        memberp->fromp(new AstVarRef{flp, receiverVarp, VAccess::READ});
+        AstMemberSel* const pendingp
+            = new AstMemberSel{flp, new AstVarRef{flp, receiverVarp, VAccess::READ}, it->second};
+        pendingp->access(VAccess::WRITE);
+        return pendingp;
+    }
+
+    void instrumentClockingDrive(AstNodeAssign* const nodep) {
+        nodep->user2(false);
+        FileLine* const flp = nodep->fileline();
+        AstBegin* const beginp = new AstBegin{flp, "", nullptr, true};
+        nodep->replaceWith(beginp);
+        // Capture the RHS before evaluating lvalue receivers, as for the original assignment.
+        AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+        AstNodeDType* const valueDTypep
+            = rhsp->isNull() ? nodep->lhsp()->dtypep() : rhsp->dtypep();
+        AstVar* const valueVarp
+            = new AstVar{flp, VVarType::BLOCKTEMP, m_clockingDriveNames.get(nodep), valueDTypep};
+        valueVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        beginp->addStmtsp(valueVarp);
+        beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, valueVarp, VAccess::WRITE}, rhsp});
+        nodep->rhsp(new AstVarRef{flp, valueVarp, VAccess::READ});
+        AstNode* pendingWritesp = nullptr;
+        nodep->lhsp()->foreach([&](AstNodeExpr* const exprp) {
+            if (AstNodeExpr* const pendingp = newClockingPendingRef(exprp, beginp)) {
+                pendingWritesp = AstNode::addNextNull(
+                    pendingWritesp,
+                    new AstAssign{flp, pendingp, new AstConst{flp, AstConst::BitTrue{}}});
+            }
+        });
+        AstNode* const controlp
+            = nodep->timingControlp() ? nodep->timingControlp()->unlinkFrBack() : nullptr;
+        AstAssign* const valueWritep
+            = new AstAssign{flp, nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack()};
+        valueWritep->addNextHere(pendingWritesp);
+        if (AstBegin* const cyclep = VN_CAST(controlp, Begin)) {
+            // Synchronous drives are not NBAs. Mature the value and pending bit together after
+            // one cycle wait, keeping their captured RHS and receiver alive in the child.
+            cyclep->addStmtsp(valueWritep);
+            AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+            forkp->addForksp(cyclep);
+            beginp->addStmtsp(forkp);
+        } else {
+            valueWritep->timingControlp(controlp);
+            beginp->addStmtsp(valueWritep);
+        }
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+
+    class ClockingDriveVisitor final : public VNVisitor {
+        AssertPreVisitor& m_owner;
+        void visit(AstNodeModule* const nodep) override {
+            V3UniqueNames& names = m_owner.m_clockingDriveNames;
+            VL_RESTORER_CLEAR(names);
+            names = V3UniqueNames{"__VclockingDrive"};
+            iterateChildren(nodep);
+        }
+        void visit(AstNodeAssign* const nodep) override {
+            iterateChildren(nodep);
+            if (nodep->user2()) m_owner.instrumentClockingDrive(nodep);
+        }
+        void visit(AstNode* const nodep) override { iterateChildren(nodep); }
+
+    public:
+        ClockingDriveVisitor(AssertPreVisitor& owner, AstNetlist* const nodep)
+            : m_owner{owner} {
+            iterate(nodep);
+        }
+    };
 
     static void checkSamplingFuncDType(AstNodeExpr* nodep, const AstNode* exprp,
                                        bool allowAggregate = false) {
@@ -8761,33 +8858,30 @@ private:
             AstInitialStatic* const initClockvarp = new AstInitialStatic{
                 flp, new AstAssign{flp, skewedWriteRefp, exprp->cloneTreePure(false)}};
             m_modp->addStmtsp(initClockvarp);
-            // A var to keep the previous value of the clockvar
-            AstVar* const prevVarp = new AstVar{
-                flp, VVarType::MODULETEMP, "__Vclocking_prev__" + varp->name(), exprp->dtypep()};
-            prevVarp->lifetime(VLifetime::STATIC_EXPLICIT);
-            AstInitialStatic* const initPrevClockvarp = new AstInitialStatic{
-                flp, new AstAssign{flp, new AstVarRef{flp, prevVarp, VAccess::WRITE},
-                                   skewedReadRefp->cloneTreePure(false)}};
-            m_modp->addStmtsp(prevVarp);
-            m_modp->addStmtsp(initPrevClockvarp);
-            // Assign the clockvar to the actual var; only do it if the clockvar's exact
-            // four-state value has changed. Case inequality is required here so that changes
-            // from X/Z to a known value (or vice versa) are not themselves evaluated as X.
+            // A synchronous drive must update the signal even if its value matches the last
+            // drive. Conversely, a cycle without a write must leave procedural signal changes
+            // intact (IEEE 1800-2023 14.16.2).
+            AstVar* const pendingVarp
+                = new AstVar{flp, VVarType::MODULETEMP, "__Vclocking_pending__" + varp->name(),
+                             nodep->findBitDType()};
+            pendingVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(pendingVarp);
+            m_clockingPendingVarps.emplace(varp, pendingVarp);
             AstAssign* const assignp
                 = new AstAssign{flp, exprp->cloneTreePure(false), skewedReadRefp};
             AstIf* const ifp
-                = new AstIf{flp,
-                            new AstNeqCase{flp, new AstVarRef{flp, prevVarp, VAccess::READ},
-                                           skewedReadRefp->cloneTreePure(false)},
-                            assignp};
-            ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, prevVarp, VAccess::WRITE},
-                                         skewedReadRefp->cloneTree(false)});
+                = new AstIf{flp, new AstVarRef{flp, pendingVarp, VAccess::READ},
+                            new AstAssign{flp, new AstVarRef{flp, pendingVarp, VAccess::WRITE},
+                                          new AstConst{flp, AstConst::BitFalse{}}}};
+            // Consume the write before the output skew suspends this process. A later write
+            // must remain pending for the next clocking event.
+            ifp->addThensp(assignp);
             if (skewp->isZero()) {
                 // Drive the var in Re-NBA (IEEE 1800-2023 14.16)
                 AstSenTree* senTreep
                     = new AstSenTree{flp, m_clockingp->sensesp()->cloneTree(false)};
-                senTreep->addSensesp(
-                    new AstSenItem{flp, VEdgeType::ET_CHANGED, skewedReadRefp->cloneTree(false)});
+                senTreep->addSensesp(new AstSenItem{
+                    flp, VEdgeType::ET_CHANGED, new AstVarRef{flp, pendingVarp, VAccess::READ}});
                 AstCMethodHard* const trigp = new AstCMethodHard{
                     nodep->fileline(),
                     new AstVarRef{flp, m_clockingp->ensureEventp(), VAccess::READ},
@@ -8836,6 +8930,19 @@ private:
                 m_clockingp->addNextHere(new AstAlwaysObserved{
                     flp, new AstSenTree{flp, m_clockingp->sensesp()->cloneTree(false)}, assignp});
             } else {
+                // Store both timestamps and skew in global time-precision ticks.  A clocking skew
+                // can be fractional in the module's timeunit (for example #0.1 with timeunit
+                // 1ns), so passing the raw constant to the integer runtime API would truncate it.
+                UASSERT_OBJ(!m_netlistp->timeprecision().isNone(), nodep,
+                            "Clocking input skew has no time precision");
+                const double timeScale
+                    = m_modp->timeunit().multiplier() / m_netlistp->timeprecision().multiplier();
+                UASSERT_OBJ(timeScale >= 1.0, nodep, "Clocking input skew has invalid timescale");
+                const double skewValue = skewp->isDouble()
+                                             ? skewp->num().toDouble()
+                                             : static_cast<double>(skewp->num().toUQuad());
+                const uint64_t skewTicks
+                    = static_cast<uint64_t>(std::round(skewValue * timeScale));
                 // Create a queue where we'll store sampled values with timestamps
                 AstSampleQueueDType* const queueDtp
                     = new AstSampleQueueDType{flp, exprp->dtypep()};
@@ -8845,11 +8952,12 @@ private:
                 queueVarp->lifetime(VLifetime::STATIC_EXPLICIT);
                 m_clockingp->addNextHere(queueVarp);
                 // Create a process like this:
-                //     always queue.push(<sampled var>);
+                //     always queue.push(<time>, <sampled var>, <skew>);
                 AstCMethodHard* const pushp = new AstCMethodHard{
                     flp, new AstVarRef{flp, queueVarp, VAccess::WRITE}, VCMethod::DYN_PUSH,
-                    new AstTime{nodep->fileline(), m_modp->timeunit()}};
+                    new AstTime{nodep->fileline(), m_netlistp->timeprecision()}};
                 pushp->addPinsp(exprp->cloneTreePure(false));
+                pushp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, skewTicks});
                 pushp->dtypeSetVoid();
                 m_clockingp->addNextHere(
                     new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, pushp->makeStmt()});
@@ -8857,8 +8965,8 @@ private:
                 //     always @<clocking event> queue.pop(<skew>, /*out*/<skewed var>);
                 AstCMethodHard* const popp = new AstCMethodHard{
                     flp, new AstVarRef{flp, queueVarp, VAccess::READWRITE}, VCMethod::DYN_POP,
-                    new AstTime{nodep->fileline(), m_modp->timeunit()}};
-                popp->addPinsp(skewp->unlinkFrBack());
+                    new AstTime{nodep->fileline(), m_netlistp->timeprecision()}};
+                popp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, skewTicks});
                 popp->addPinsp(refp);
                 popp->dtypeSetVoid();
                 m_clockingp->addNextHere(
@@ -9158,9 +9266,12 @@ private:
             AstAssign* const assignp = new AstAssign{
                 nodep->fileline(), nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack()};
             assignp->user1(true);
+            assignp->user2(true);
             nodep->replaceWith(assignp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
         }
+        if (m_inSynchDrive) nodep->user2(true);
     }
     void visit(AstAlways* nodep) override {
         VL_RESTORER(m_underProcedure);
@@ -12503,6 +12614,9 @@ public:
         : m_netlistp{nodep} {
         // Process
         iterate(nodep);
+        // All clocking declarations must be lowered before instrumenting writes from other
+        // modules or classes, regardless of declaration order.
+        ClockingDriveVisitor{*this, nodep};
         // Fix up varref names
         for (AstVarXRef* xrefp : m_xrefsp) xrefp->name(xrefp->varp()->name());
         // Clean up sequence declarations after inlining. Every legal sequence reference is an

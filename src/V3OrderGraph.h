@@ -69,6 +69,9 @@
 
 #include "V3Ast.h"
 #include "V3Graph.h"
+#include "V3Order.h"
+
+#include <memory>
 
 #include <vector>
 
@@ -89,6 +92,8 @@ enum OrderWeights : uint8_t {
 // Graph type
 
 class OrderGraph final : public V3Graph {
+    uint64_t m_edgeCount = 0;
+
 public:
     // METHODS
 
@@ -102,6 +107,7 @@ public:
                             int weight) VL_MT_DISABLED;
     inline void addSoftEdge(OrderVarVertex* fromp, OrderLogicVertex* top,
                             int weight) VL_MT_DISABLED;
+    uint64_t edgeCount() const { return m_edgeCount; }
 };
 
 //======================================================================
@@ -156,6 +162,7 @@ private:
     // Every variable accessed by this logic, in order of first access, at most one record per
     // variable. Only populated for multi-threaded ordering.
     std::vector<VarAccess> m_varAccesses;
+    std::unique_ptr<V3Order::VirtIfaceMemberReads> m_ifaceMemberReads;
 
 public:
     // CONSTRUCTOR
@@ -180,6 +187,14 @@ public:
     const std::vector<VarAccess>& varAccesses() const { return m_varAccesses; }
     void addVarAccess(AstVarScope* vscp, VAccess access) {
         m_varAccesses.push_back({vscp, access});
+    }
+
+    void addIfaceMemberRead(const AstIface* ifacep, const std::string& member) {
+        if (!m_ifaceMemberReads) m_ifaceMemberReads.reset(new V3Order::VirtIfaceMemberReads);
+        m_ifaceMemberReads->emplace(ifacep, member);
+    }
+    const V3Order::VirtIfaceMemberReads* ifaceMemberReads() const {
+        return m_ifaceMemberReads.get();
     }
 
     // LCOV_EXCL_START // Debug code
@@ -303,18 +318,22 @@ class OrderEdge final : public V3GraphEdge {
 void OrderGraph::addHardEdge(OrderLogicVertex* fromp, OrderVarVertex* top,
                              int weight) VL_MT_DISABLED {
     new OrderEdge{this, fromp, top, weight, /* cutable: */ false};
+    ++m_edgeCount;
 }
 void OrderGraph::addHardEdge(OrderVarVertex* fromp, OrderLogicVertex* top,
                              int weight) VL_MT_DISABLED {
     new OrderEdge{this, fromp, top, weight, /* cutable: */ false};
+    ++m_edgeCount;
 }
 void OrderGraph::addSoftEdge(OrderLogicVertex* fromp, OrderVarVertex* top,
                              int weight) VL_MT_DISABLED {
     new OrderEdge{this, fromp, top, weight, /* cutable: */ true};
+    ++m_edgeCount;
 }
 void OrderGraph::addSoftEdge(OrderVarVertex* fromp, OrderLogicVertex* top,
                              int weight) VL_MT_DISABLED {
     new OrderEdge{this, fromp, top, weight, /* cutable: */ true};
+    ++m_edgeCount;
 }
 
 #endif  // Guard

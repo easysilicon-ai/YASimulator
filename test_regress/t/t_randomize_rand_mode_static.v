@@ -94,6 +94,7 @@ module t;
   StaticNoConstraint snc1;
   int saved_sx, saved_dy, rok;
   bit [3:0] saved_base_sx, saved_base_s, saved_der_s, saved_base2_b;
+  bit [3:0] saved_sb, saved_base2_a, saved_base2_dy;
 
   initial begin
     s1 = new;
@@ -216,15 +217,55 @@ module t;
     // the per-instance one (whose index space is different / smaller).
     s1.sx.rand_mode(1);
     s1.dy.rand_mode(1);
+    saved_dy = s1.dy;
     repeat (10) begin
       rok = s1.randomize(sx);  // only sx is randomized, dy frozen
       `checkd(rok, 1);
       `check_range(Simple::sx, 1, 11);
+      `checkd(s1.dy, saved_dy);
     end
+    saved_sx = Simple::sx;
+    repeat (10) begin
+      rok = s1.randomize(dy);
+      `checkd(rok, 1);
+      `check_range(s1.dy, 101, 199);
+      `checkd(Simple::sx, saved_sx);
+    end
+    rok = s1.randomize(sx, dy) with { sx == 7; dy == 137; };
+    `checkd(rok, 1);
+    `checkd(Simple::sx, 7);
+    `checkd(s1.dy, 137);
+    s1.sx.rand_mode(0);
+    s1.dy.rand_mode(0);
+    rok = s1.randomize(dy) with { dy == 151; };
+    `checkd(rok, 1);
+    `checkd(Simple::sx, 7);
+    `checkd(s1.dy, 151);
+    `checkd(s1.sx.rand_mode(), 0);
+    `checkd(s1.dy.rand_mode(), 0);
+    rok = s1.randomize(sx) with { sx == 0; };
+    `checkd(rok, 0);
+    `checkd(Simple::sx, 7);
+    `checkd(s1.dy, 151);
+    `checkd(s1.sx.rand_mode(), 0);
+    `checkd(s1.dy.rand_mode(), 0);
+    s1.rand_mode(1);
     // After the inline call, s1.sx.rand_mode() must be back to 1
     // (the save/restore restores the static array).
     `checkd(s1.sx.rand_mode(), 1);
     `checkd(s2.sx.rand_mode(), 1);  // shared - also 1
+
+    rok = so1.randomize();
+    `checkd(rok, 1);
+    saved_sb = StaticOnly::sb;
+    repeat (5) begin
+      rok = so1.randomize(sa) with { sa == 3; };
+      `checkd(rok, 1);
+      `checkd(StaticOnly::sa, 3);
+      `checkd(StaticOnly::sb, saved_sb);
+    end
+    `checkd(so1.sa.rand_mode(), 1);
+    `checkd(so1.sb.rand_mode(), 1);
 
     // ---- Test 9: Base AND Derived each declare own static rand var.
     // Derived's static array must be sized to fit BOTH base_s and der_s
@@ -277,6 +318,19 @@ module t;
       `checkd(BaseTwo::base2_b, saved_base2_b);  // disabled - unchanged
       if (BaseTwo::base2_a == 0) $stop;  // still randomizing
     end
+
+    saved_base2_a = BaseTwo::base2_a;
+    saved_base2_dy = dt1.base2_dy;
+    repeat (5) begin
+      rok = dt1.randomize(der2_dy) with { der2_dy == 7; };
+      `checkd(rok, 1);
+      `checkd(dt1.der2_dy, 7);
+      `checkd(BaseTwo::base2_a, saved_base2_a);
+      `checkd(BaseTwo::base2_b, saved_base2_b);
+      `checkd(dt1.base2_dy, saved_base2_dy);
+    end
+    `checkd(dt1.base2_a.rand_mode(), 1);
+    `checkd(dt1.base2_b.rand_mode(), 0);
 
     // ---- Test 11: inline randomize-with on class with static rand and no class-level constraints.
     snc1 = new;

@@ -141,6 +141,9 @@ protected:
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
     const AstCFunc* m_cfuncp = nullptr;  // Current function being emitted
     bool m_instantiatesOwnProcess = false;
+    bool m_deferCtorSubinit = false;  // super.new() arguments require body-local temporaries
+    bool m_emittingDeferredCtorReset = false;
+    AstCStmt* m_deferredCtorResetp = nullptr;
     const AstClassPackage* m_classOrPackage = nullptr;  // Pointer to current class or package
     string m_classOrPackageHash;  // Hash of class or package name
 
@@ -293,7 +296,8 @@ public:
     }
     void emitOpName(AstNode* nodep, const string& format, AstNode* lhsp, AstNode* rhsp,
                     AstNode* thsp);
-    void emitCCallArgs(const AstNodeCCall* nodep, const string& selfPointer, bool inProcess);
+    void emitCCallArgs(const AstNodeCCall* nodep, const string& selfPointer, bool inProcess,
+                       AstNodeExpr* selfExprp = nullptr);
     void emitDereference(AstNode* nodep, const string& pointer);
     std::string dereferenceString(const std::string& pointer) const;
     void emitCvtPackStr(AstNode* nodep);
@@ -327,6 +331,11 @@ public:
         }
         if (const AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
             if (const AstCNew* const cnewp = getSuperNewCallRecursep(blockp->stmtsp())) {
+                return cnewp;
+            }
+        }
+        if (const AstCLocalScope* const scopep = VN_CAST(nodep, CLocalScope)) {
+            if (const AstCNew* const cnewp = getSuperNewCallRecursep(scopep->stmtsp())) {
                 return cnewp;
             }
         }
@@ -424,7 +433,7 @@ public:
         }
     }
 
-    void putConstructorSubinit(const AstClass* classp, AstCFunc* cfuncp) {
+    void putConstructorSubinit(const AstClass* classp, const AstCFunc* cfuncp) {
         // Direct non-virtual bases in declaration order
         for (const AstClassExtends* extp = classp->extendsp(); extp;
              extp = VN_AS(extp->nextp(), ClassExtends)) {
@@ -457,9 +466,33 @@ public:
         VL_RESTORER(m_cfuncp);
         VL_RESTORER(m_instantiatesOwnProcess);
         VL_RESTORER(m_createdScopeHash);
+        VL_RESTORER(m_deferCtorSubinit);
+        VL_RESTORER(m_emittingDeferredCtorReset);
+        VL_RESTORER(m_deferredCtorResetp);
         m_cfuncp = nodep;
         m_instantiatesOwnProcess = false;
+        m_deferCtorSubinit = false;
+        m_emittingDeferredCtorReset = false;
+        m_deferredCtorResetp = nullptr;
         m_labelNumbers.clear();  // No need to save/restore, all Jumps must be within the function
+
+        if (nodep->isConstructor()) {
+            if (const AstCNew* const superNewp = getSuperNewCallRecursep(nodep->stmtsp())) {
+                m_deferCtorSubinit
+                    = superNewp->argsp()
+                      && superNewp->argsp()->existsAndNext([](const AstVarRef* const refp) {
+                             const AstVar* const varp = refp->varp();
+                             return varp->isFuncLocal() && !varp->isIO();
+                         });
+                if (m_deferCtorSubinit) {
+                    nodep->stmtsp()->foreachAndNext([&](AstCStmt* const stmtp) {
+                        if (stmtp->stmtType() == VCStmtType::CTOR_VAR_RESET_CALL) {
+                            m_deferredCtorResetp = stmtp;
+                        }
+                    });
+                }
+            }
+        }
 
         splitSizeInc(nodep);
 
@@ -469,7 +502,7 @@ public:
         emitCFuncHeader(nodep, m_modp, /* withScope: */ true);
 
         puts(" {\n");
-        if (nodep->isConstructor()) {
+        if (nodep->isConstructor() && !m_deferCtorSubinit) {
             const AstClass* const classp = VN_CAST(nodep->scopep()->modp(), Class);
             if (classp && classp->extendsp()) putConstructorSubinit(classp, nodep);
         }
@@ -512,8 +545,7 @@ public:
             vlprocp->add("VlProcess::currentp(vlProcess.get());");
             nodep->stmtsp()->addHereThisAsNext(vlprocp);
             // Mark the process finished when this function completes normally
-            nodep->addStmtsp(
-                new AstCStmt{nodep->fileline(), "vlProcess->state(VlProcess::FINISHED);\n"});
+            nodep->addStmtsp(new AstCStmt{nodep->fileline(), "vlProcess->finish();\n"});
         } else if (nodep->needProcess() && nodep->stmtsp()) {
             // Set current process so VlRNG() constructors in this function seed from it
             AstCStmt* const setProcessp = new AstCStmt{nodep->fileline()};
@@ -812,7 +844,9 @@ public:
         const AstCFunc* const funcp = nodep->funcp();
         const AstNodeModule* const funcModp = EmitCParentModule::get(funcp);
         putnbs(nodep, "");
-        if (funcp->dpiImportPrototype()) {
+        if (!nodep->overrideName().empty()) {
+            putns(nodep, nodep->overrideName());
+        } else if (funcp->dpiImportPrototype()) {
             // Calling DPI import
             putns(nodep, "::");
             putns(nodep, funcp->name());
@@ -838,11 +872,17 @@ public:
     }
     void visit(AstCMethodCall* nodep) override {
         const AstCFunc* const funcp = nodep->funcp();
-        UASSERT_OBJ(!funcp->isLoose(), nodep, "Loose method called via AstCMethodCall");
-        iterateConst(nodep->fromp());
-        putnbs(nodep, "->");
-        putns(funcp, funcp->nameProtect());
-        emitCCallArgs(nodep, "", m_cfuncp->needProcess());
+        if (funcp->isLoose()) {
+            // A virtual-interface method lowered to a loose function still receives the
+            // dynamically selected interface object as its self pointer.
+            putnbs(nodep, funcNameProtect(funcp));
+            emitCCallArgs(nodep, "", m_cfuncp->needProcess(), nodep->fromp());
+        } else {
+            iterateConst(nodep->fromp());
+            putnbs(nodep, "->");
+            putns(funcp, funcp->nameProtect());
+            emitCCallArgs(nodep, "", m_cfuncp->needProcess());
+        }
     }
     void visit(AstCAwait* nodep) override {
         putns(nodep, "co_await ");
@@ -851,7 +891,19 @@ public:
     }
     void visit(AstCNew* nodep) override {
         if (VN_IS(nodep->dtypep(), VoidDType)) {  // super.new case
-            putsDecoration(nodep, "/*super.new*/");
+            if (m_deferCtorSubinit) {
+                const AstClass* const classp = VN_CAST(m_cfuncp->scopep()->modp(), Class);
+                UASSERT_OBJ(classp && classp->extendsp(), nodep,
+                            "Deferred super.new() without a base class");
+                putConstructorSubinit(classp, m_cfuncp);
+                if (m_deferredCtorResetp) {
+                    m_emittingDeferredCtorReset = true;
+                    iterateConst(m_deferredCtorResetp);
+                    m_emittingDeferredCtorReset = false;
+                }
+            } else {
+                putsDecoration(nodep, "/*super.new*/");
+            }
             return;
         }
         // assignment case;
@@ -1586,6 +1638,7 @@ public:
         puts(nodep->suffix());
     }
     void visit(AstCStmt* nodep) override {
+        if (nodep == m_deferredCtorResetp && !m_emittingDeferredCtorReset) return;
         putnbs(nodep, "");
         emitNodesWithText(nodep->nodesp(), false, true, "");
         ensureNewLine();
@@ -2021,7 +2074,7 @@ public:
     void visit(AstConsPackMember* nodep) override {
         auto* const vdtypep = VN_AS(nodep->dtypep(), MemberDType);
         putnbs(nodep, ".");
-        puts(vdtypep->name());
+        puts(vdtypep->nameProtect());
         puts(" = ");
         iterateConst(nodep->rhsp());
     }

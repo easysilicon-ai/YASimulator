@@ -1032,7 +1032,11 @@ class CaseVisitor final : public VNVisitor {
                 break;
             }
         }
-        if (hasImpureCondition) {
+        // The balanced grouping below clones every item condition into a group predicate.  In
+        // four-state mode those conditions carry both value and X/Z logic, so large class-based
+        // testbenches can gain many gigabytes of duplicate AST and evaluate most comparisons
+        // twice at runtime.  A direct chain keeps one copy and one evaluation per condition.
+        if (hasImpureCondition || v3Global.opt.fourstate()) {
             AstIf* rootp = nullptr;
             AstIf* nextp = nullptr;
             for (AstCaseItem* itemp = nodep->itemsp(); itemp;

@@ -1835,10 +1835,20 @@ class ParamProcessor final {
                 }
                 // Pin's op1p is a VarRef (e.g. SelBit/ArraySel into an iface array).
                 if (!pinIrefp && exprp) {
-                    if (const AstVarRef* const vrp = VN_CAST(exprp->op1p(), VarRef)) {
+                    if (const AstNodeVarRef* const vrp
+                        = VN_CAST(exprp->op1p(), NodeVarRef)) {
                         if (vrp->varp()) {
                             pinIrefp = VN_CAST(arraySubDTypeDeepp(vrp->varp()->subDTypep()),
                                                IfaceRefDType);
+                        }
+                    } else if (const AstMemberSel* const memberp
+                               = VN_CAST(exprp->op1p(), MemberSel)) {
+                        // An interface array may itself be a member of another interface, as in
+                        // container.bus[0].  The select's immediate base is then a MemberSel,
+                        // whose resolved member variable carries the interface element type.
+                        if (memberp->varp()) {
+                            pinIrefp = VN_CAST(
+                                arraySubDTypeDeepp(memberp->varp()->subDTypep()), IfaceRefDType);
                         }
                     }
                 }
@@ -2056,6 +2066,15 @@ class ParamProcessor final {
     AstNodeModule* nodeDeparamCommon(AstNode* nodep, AstNodeModule* srcModp, AstPin* paramsp,
                                      AstPin* pinsp, bool any_overrides) {
         // Returns new or reused module
+        // A local defparam takes precedence over an instance parameter assignment.
+        for (AstPin* pinp = paramsp; pinp;) {
+            AstPin* const nextp = VN_AS(pinp->nextp(), Pin);
+            if (pinp->modVarp() && pinp->modVarp()->hasLocalDefParam()) {
+                if (pinp == paramsp) paramsp = nextp;
+                VL_DO_DANGLING(pinp->unlinkFrBack()->deleteTree(), pinp);
+            }
+            pinp = nextp;
+        }
         // Make sure constification worked
         // Must be a separate loop, as constant conversion may have changed some pointers.
         string longname = srcModp->name() + "_";
@@ -3326,16 +3345,19 @@ class ParamVisitor final : public VNVisitor {
     }
 
     void visit(AstNodeFTaskRef* nodep) override {
-        if (nodep->containsGenBlock()) {
-            // Needs relink, as may remove pointed-to task/func
+        if (nodep->containsGenBlock() || nodep->upward()) {
+            // Needs relink, as parameter expansion may remove the pointed-to task/func.
+            // An upward reference can target a task in the instance parent's module, so
+            // both links must be rediscovered after that parent has been specialized.
             nodep->taskp(nullptr);
+            if (nodep->upward()) nodep->classOrPackagep(nullptr);
             return;
         }
         iterateChildren(nodep);
     }
     void visit(AstVarXRef* nodep) override {
-        if (nodep->containsGenBlock()) {
-            // Needs relink, as may remove pointed-to var
+        if (nodep->containsGenBlock() || !nodep->ftaskScope().empty()) {
+            // Needs relink, as parameter expansion may remove the pointed-to variable.
             nodep->varp(nullptr);
             return;
         }

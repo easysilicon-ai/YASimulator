@@ -22,12 +22,27 @@ if not test.have_solver:
 test.compile(v_flags2=[
     "--binary",
     test.build_jobs_groups,
+    "--comp-limit-blocks 8",
+    "--output-split-cfuncs 256",
     "--CFLAGS -O0",
+    "-fno-inline-cfuncs",
     "-Wno-fatal",
     "-Wno-TIMESCALEMOD",
     "+incdir+t/uvm",
     "t/uvm/uvm_pkg_all_v1_2_nodpi.svh",
 ])
+
+if test.vlt:
+    helper_pattern = re.compile(
+        r'^void\s+\S+__VnoInFunc____05Fm_uvm_field_automation__wide\d+\(',
+        re.MULTILINE)
+    helper_defs = 0
+    class_glob = (test.obj_dir + '/' + test.vm_prefix
+                  + '___024unit__03a__03aaxi_lite_item__Vclpkg*.cpp')
+    for filename in test.glob_some(class_glob):
+        helper_defs += len(helper_pattern.findall(test.file_contents(filename)))
+    if helper_defs != 6:
+        test.error(f'Expected one wide field helper per field (6), found {helper_defs}')
 
 solver_log = test.obj_dir + "/solver.log"
 test.execute(all_run_flags=[

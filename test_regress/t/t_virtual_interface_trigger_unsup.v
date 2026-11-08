@@ -4,16 +4,18 @@
 // SPDX-FileCopyrightText: 2026 PlanV GmbH
 // SPDX-License-Identifier: CC0-1.0
 
-interface str_if;
-  string s;
+interface chandle_if;
+  chandle value;
 endinterface
 
-module t;
-  str_if sif ();
-  virtual str_if vif = sif;
+module t(output bit is_null);
+  chandle_if intf ();
+  virtual chandle_if vif = intf;
+
+  always_comb is_null = intf.value == null;
 
   initial begin
-    vif.s = "hello";
+    vif.value = null;
     $finish;
   end
 endmodule

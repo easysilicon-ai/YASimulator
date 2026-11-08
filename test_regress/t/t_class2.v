@@ -8,12 +8,37 @@ package Pkg;
   typedef enum {ENUMP_VAL = 33} enump_t;
 endpackage
 
+package ForwardPkg;
+  typedef class ForwardDerivedCls;
+
+  function automatic int get_inherited_enum();
+    return ForwardDerivedCls::FORWARD_ENUM_VAL;
+  endfunction
+
+  class ForwardBaseCls;
+    typedef enum {FORWARD_ENUM_VAL = 55} forward_enum_t;
+  endclass
+
+  class ForwardDerivedCls extends ForwardBaseCls;
+  endclass
+endpackage
+
 module t;
   class Cls;
     int imembera;
     int imemberb;
     typedef enum {ENUM_VAL = 22} enum_t;
   endclass : Cls
+
+  class BaseCls;
+    typedef enum {INHERITED_ENUM_VAL = 44} inherited_enum_t;
+  endclass
+
+  class MiddleCls extends BaseCls;
+  endclass
+
+  class DerivedCls extends MiddleCls;
+  endclass
 
   Cls c;
   Cls d;
@@ -39,6 +64,8 @@ module t;
     if (c.ENUM_VAL != 22) $stop;
     if (e != Cls::ENUM_VAL) $stop;
     if (e != 22) $stop;
+    if (DerivedCls::INHERITED_ENUM_VAL != 44) $stop;
+    if (ForwardPkg::get_inherited_enum() != 55) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

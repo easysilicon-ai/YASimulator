@@ -190,6 +190,7 @@ class AstNodeCCall VL_NOT_FINAL : public AstNodeExpr {
     //
     // @astgen ptr := m_funcp : AstCFunc  // Function being called
     string m_argTypes;
+    string m_overrideName;  // Optional function-pointer expression used instead of m_funcp name
     bool m_superReference = false;  // Called with super reference
 
 protected:
@@ -206,7 +207,10 @@ public:
     int instrCount() const override { return INSTR_COUNT_CALL; }
     bool sameNode(const AstNode* samep) const override {
         const AstNodeCCall* const asamep = VN_DBG_AS(samep, NodeCCall);
-        return (funcp() == asamep->funcp() && argTypes() == asamep->argTypes());
+        const bool sameTarget = overrideName().empty() && asamep->overrideName().empty()
+                                    ? funcp() == asamep->funcp()
+                                    : overrideName() == asamep->overrideName();
+        return sameTarget && argTypes() == asamep->argTypes();
     }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
@@ -216,6 +220,8 @@ public:
     void funcp(AstCFunc* funcp) { m_funcp = funcp; }
     string argTypes() const { return m_argTypes; }
     void argTypes(const string& str) { m_argTypes = str; }
+    const string& overrideName() const { return m_overrideName; }
+    void overrideName(const string& str) { m_overrideName = str; }
 
     string emitVerilog() final override { V3ERROR_NA_RETURN(""); }
     string emitC() final override { V3ERROR_NA_RETURN(""); }
@@ -239,6 +245,7 @@ private:
     string m_inlinedDots;  // Dotted hierarchy flattened out
     bool m_pli = false;  // Pli system call ($name)
     bool m_containsGenBlock = false;  // Contains gen block reference
+    bool m_upward = false;  // Unqualified call resolved through an instance parent
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -267,6 +274,8 @@ public:
     void pli(bool flag) { m_pli = flag; }
     bool containsGenBlock() const { return m_containsGenBlock; }
     void containsGenBlock(const bool flag) { m_containsGenBlock = flag; }
+    bool upward() const { return m_upward; }
+    void upward(const bool flag) { m_upward = flag; }
     bool isPure() override;
     bool sameNode(const AstNode* samep) const override {
         const AstNodeFTaskRef* const asamep = VN_DBG_AS(samep, NodeFTaskRef);
@@ -276,7 +285,8 @@ public:
                && dotted() == asamep->dotted()  //
                && inlinedDots() == asamep->inlinedDots()  //
                && pli() == asamep->pli()  //
-               && containsGenBlock() == asamep->containsGenBlock();
+               && containsGenBlock() == asamep->containsGenBlock()  //
+               && upward() == asamep->upward();
     }
     string emitVerilog() final override { V3ERROR_NA_RETURN(""); }
     string emitC() final override { V3ERROR_NA_RETURN(""); }
@@ -1211,6 +1221,12 @@ public:
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override {
         const AstConst* const sp = VN_DBG_AS(samep, Const);
+        // Numeric equality merges positive and negative zero, but $realtobits
+        // distinguishes their representations. Keep structural matching conservative.
+        if (num().isDouble() && sp->num().isDouble()
+            && num().edataWord(1) != sp->num().edataWord(1)) {
+            return false;
+        }
         return num().isCaseEq(sp->num());
     }
     void cloneRelink() override;
@@ -2255,7 +2271,8 @@ public:
     bool cleanOut() const override { return false; }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
-    bool isPure() override { return !seedp(); }
+    // Random draws advance process RNG state and must retain their statement order.
+    bool isPure() override { return false; }
     bool isSystemFunc() const override { return true; }
     int instrCount() const override { return INSTR_COUNT_PLI; }
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
@@ -6595,6 +6612,7 @@ class AstVarXRef final : public AstNodeVarRef {
     string m_name;
     string m_dotted;  // Dotted part of scope the name()'ed reference is under or ""
     string m_inlinedDots;  // Dotted hierarchy flattened out
+    string m_ftaskScope;  // Static task/function scope removed from m_dotted during linking
     bool m_containsGenBlock = false;  // Contains gen block reference
 public:
     AstVarXRef(FileLine* fl, const string& name, const string& dotted, const VAccess& access)
@@ -6611,6 +6629,8 @@ public:
     void dotted(const string& dotted) { m_dotted = dotted; }
     string inlinedDots() const { return m_inlinedDots; }
     void inlinedDots(const string& flag) { m_inlinedDots = flag; }
+    const string& ftaskScope() const { return m_ftaskScope; }
+    void ftaskScope(const string& name) { m_ftaskScope = name; }
     bool containsGenBlock() const { return m_containsGenBlock; }
     void containsGenBlock(const bool flag) { m_containsGenBlock = flag; }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
@@ -6620,7 +6640,8 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstVarXRef* asamep = VN_DBG_AS(samep, VarXRef);
         return (selfPointer() == asamep->selfPointer() && varp() == asamep->varp()
-                && name() == asamep->name() && dotted() == asamep->dotted());
+                && name() == asamep->name() && dotted() == asamep->dotted()
+                && ftaskScope() == asamep->ftaskScope());
     }
 };
 

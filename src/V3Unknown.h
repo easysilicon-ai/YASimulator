@@ -21,13 +21,20 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstNodeDType;
 class AstNodeExpr;
+class FileLine;
 class V3Number;
 
 //============================================================================
 
 class V3Unknown final {
 public:
+    enum class DefaultKind : uint8_t { ONES, STANDARD, ZERO };
+
+    // Typed default for an invalid unpacked select; ZERO/ONES describe lowered A/B planes.
+    static AstNodeExpr* newArrayDefault(FileLine* flp, AstNodeDType* dtypep,
+                                        DefaultKind kind = DefaultKind::STANDARD) VL_MT_DISABLED;
     static void fourStatePrepAll(AstNetlist* nodep) VL_MT_DISABLED;
     static AstNodeExpr* newFourStateUnknownMask(const AstNodeExpr* nodep) VL_MT_DISABLED;
     static AstNodeExpr* newFourStateZMask(const AstNodeExpr* nodep) VL_MT_DISABLED;

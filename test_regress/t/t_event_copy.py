@@ -11,9 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(fails=test.vlt_all, expect_filename=test.golden_filename, threads=1)
-
-if not test.vlt_all:
-    test.execute()
+test.compile(threads=1)
+test.execute()
 
 test.passes()

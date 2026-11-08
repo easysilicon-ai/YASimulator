@@ -48,7 +48,7 @@ private:
         string topName = v3Global.opt.mainTopName();
         if (topName == "-") topName = "";
 
-        openNewOutputSourceFile(EmitCUtil::topClassName() + "__main", false, false,
+        openNewOutputSourceFile(EmitCUtil::topClassName() + "__main", false, true,
                                 "main() simulation loop, created with --main");
         puts("\n");
 

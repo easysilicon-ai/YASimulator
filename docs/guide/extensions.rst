@@ -10,6 +10,13 @@ The following additional constructs are the extensions Verilator supports
 on top of standard Verilog code. Using these features outside of comments
 or "`ifdef`"'s may break other tools.
 
+Associative arrays in ``inside`` expressions
+---------------------------------------------
+
+For compatibility with VCS, an associative array may be used as an item in
+an ``inside`` expression.  The values of the existing array entries form the
+membership set; the array indices and default value are not members.
+
 .. option:: """ [string] """
 
    A triple-quoted block specifies a string that may include newlines and
@@ -225,6 +232,10 @@ or "`ifdef`"'s may break other tools.
    functions/tasks involved may be renamed and/or inlined before becoming
    the C++ functions that may be visible in the stack trace. This extension
    was standardized in IEEE 1800-2023.
+
+.. option:: $stack
+
+   VCS-compatible alias for :option:`$stacktrace`.
 
 .. option:: $timeprecision
 

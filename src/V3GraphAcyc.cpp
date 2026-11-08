@@ -21,9 +21,9 @@
 
 #include "V3Global.h"
 #include "V3Graph.h"
+#include "V3Os.h"
 
 #include <algorithm>
-#include <list>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -68,22 +68,67 @@ public:
 
 //--------------------------------------------------------------------
 
+// Most acyclic-graph edges represent exactly one edge in the original graph. Keep that pointer
+// inline and allocate secondary storage only when simplification merges edges. The previous
+// std::list representation allocated a container and a list node for every edge, which dominated
+// memory use on large scheduling graphs.
+class GraphAcycOrigEdges final {
+    V3GraphEdge* m_firstp = nullptr;
+    std::vector<V3GraphEdge*>* m_restps = nullptr;
+
+public:
+    explicit GraphAcycOrigEdges(V3GraphEdge* edgep = nullptr)
+        : m_firstp{edgep} {}
+    ~GraphAcycOrigEdges() { delete m_restps; }
+    GraphAcycOrigEdges(const GraphAcycOrigEdges&) = delete;
+    GraphAcycOrigEdges& operator=(const GraphAcycOrigEdges&) = delete;
+
+    V3GraphEdge* frontp() const { return m_firstp; }
+    void pushBack(V3GraphEdge* edgep) {
+        UASSERT(edgep, "Adding nullptr original edge");
+        if (!m_firstp) {
+            m_firstp = edgep;
+        } else {
+            if (!m_restps) m_restps = new std::vector<V3GraphEdge*>;
+            m_restps->push_back(edgep);
+        }
+    }
+    void appendMove(GraphAcycOrigEdges& other) {
+        if (other.m_firstp) pushBack(other.m_firstp);
+        if (other.m_restps) {
+            for (V3GraphEdge* const edgep : *other.m_restps) pushBack(edgep);
+            delete other.m_restps;
+            other.m_restps = nullptr;
+        }
+        other.m_firstp = nullptr;
+    }
+    template <typename Func> void foreach (Func&& func) const {
+        if (m_firstp) func(m_firstp);
+        if (m_restps) {
+            for (V3GraphEdge* const edgep : *m_restps) func(edgep);
+        }
+    }
+};
+
+//--------------------------------------------------------------------
+
 class GraphAcycEdge final : public V3GraphEdge {
     VL_RTTI_IMPL(GraphAcycEdge, V3GraphEdge)
-    // userp() is always used to point to the head original graph edge
-private:
-    using OrigEdgeList = std::list<V3GraphEdge*>;  // List of orig edges, see also GraphAcyc's decl
+    GraphAcycOrigEdges m_origEdges;  // Original graph edges represented by this edge
+
     V3GraphEdge* origEdgep() const {
-        const OrigEdgeList* const oEListp = static_cast<OrigEdgeList*>(userp());
-        UASSERT(oEListp, "No original edge associated with acyc edge " << this);
-        return (oEListp->front());
+        UASSERT(m_origEdges.frontp(), "No original edge associated with acyc edge " << this);
+        return m_origEdges.frontp();
     }
 
 public:
     GraphAcycEdge(V3Graph* graphp, V3GraphVertex* fromp, V3GraphVertex* top, int weight,
-                  bool cutable = false)
-        : V3GraphEdge{graphp, fromp, top, weight, cutable} {}
+                  bool cutable = false, V3GraphEdge* origEdgep = nullptr)
+        : V3GraphEdge{graphp, fromp, top, weight, cutable}
+        , m_origEdges{origEdgep} {}
     ~GraphAcycEdge() override = default;
+    GraphAcycOrigEdges& origEdges() { return m_origEdges; }
+    const GraphAcycOrigEdges& origEdges() const { return m_origEdges; }
     // yellow=we might still cut it, else oldEdge: yellowGreen=made uncutable, red=uncutable
     string dotColor() const override { return (cutable() ? "yellow" : origEdgep()->dotColor()); }
 };
@@ -102,19 +147,14 @@ struct GraphAcycEdgeCmp final {
 
 // CLASSES
 class GraphAcyc final {
-    using OrigEdgeList
-        = std::list<V3GraphEdge*>;  // List of orig edges, see also GraphAcycEdge's decl
     // GRAPH USERS
     //  origGraph
     //    GraphVertex::user()   GraphAycVerted* New graph node
-    //  m_breakGraph
-    //    GraphEdge::user()     OrigEdgeList*   Old graph edges
-    //    GraphVertex::user     bool            Detection of loops in simplifyDupIterate
+    //  m_breakGraph GraphVertex::user bool  Detection of loops in simplifyDupIterate
     // MEMBERS
     V3Graph* const m_origGraphp;  // Original graph
     V3Graph m_breakGraph;  // Graph with only breakable edges represented
     GraphAcycVertex::List m_work;  // List of vertices with optimization work left
-    std::vector<OrigEdgeList*> m_origEdgeDelp;  // List of deletions to do when done
     const V3EdgeFuncP
         m_origEdgeFuncp;  // Function that says we follow this edge (in original graph)
     uint32_t m_placeStep = 0;  // Number that user() must be equal to to indicate processing
@@ -139,40 +179,24 @@ class GraphAcyc final {
     }
     void edgeFromEdge(V3GraphEdge* oldedgep, V3GraphVertex* fromp, V3GraphVertex* top) {
         // Make new breakGraph edge, with old edge as a template
-        GraphAcycEdge* const newEdgep = new GraphAcycEdge{&m_breakGraph, fromp, top,
-                                                          oldedgep->weight(), oldedgep->cutable()};
-        newEdgep->userp(oldedgep->userp());  // Keep pointer to OrigEdgeList
-    }
-    void addOrigEdgep(V3GraphEdge* toEdgep, V3GraphEdge* addEdgep) {
-        // Add addEdge (or it's list) to list of edges that break edge represents
-        // Note addEdge may already have a bunch of similar linked edge representations.  Yuk.
-        UASSERT(addEdgep, "Adding nullptr");
-        if (!toEdgep->userp()) {
-            OrigEdgeList* const oep = new OrigEdgeList;
-            m_origEdgeDelp.push_back(oep);
-            toEdgep->userp(oep);
-        }
-        OrigEdgeList* const oEListp = static_cast<OrigEdgeList*>(toEdgep->userp());
-        if (OrigEdgeList* const addListp = static_cast<OrigEdgeList*>(addEdgep->userp())) {
-            for (const auto& itr : *addListp) oEListp->push_back(itr);
-            addListp->clear();  // Done with it
-        } else {
-            oEListp->push_back(addEdgep);
-        }
+        GraphAcycEdge* const oldAEdgep = static_cast<GraphAcycEdge*>(oldedgep);
+        GraphAcycEdge* const newEdgep
+            = new GraphAcycEdge{&m_breakGraph, fromp, top, oldedgep->weight(),
+                                oldedgep->cutable()};
+        newEdgep->origEdges().appendMove(oldAEdgep->origEdges());
     }
     void cutOrigEdge(V3GraphEdge* breakEdgep, const char* why) {
         // From the break edge, cut edges in original graph it represents
         UINFO(8, why << " CUT " << breakEdgep->fromp());
         breakEdgep->cut();
-        const OrigEdgeList* const oEListp = static_cast<OrigEdgeList*>(breakEdgep->userp());
-        if (!oEListp) {
-            v3fatalSrc("No original edge associated with cutting edge " << breakEdgep);
-        }
+        const GraphAcycOrigEdges& origEdges
+            = static_cast<GraphAcycEdge*>(breakEdgep)->origEdges();
+        UASSERT(origEdges.frontp(), "No original edge associated with cutting edge " << breakEdgep);
         // The breakGraph edge may represent multiple real edges; cut them all
-        for (const auto& origEdgep : *oEListp) {
+        origEdges.foreach([&](V3GraphEdge* const origEdgep) {
             origEdgep->cut();
             UINFO(8, "  " << why << "   " << origEdgep->fromp() << " ->" << origEdgep->top());
-        }
+        });
     }
     // Work Queue
     void workPush(V3GraphVertex* vertexp) {
@@ -195,10 +219,7 @@ public:
     GraphAcyc(V3Graph* origGraphp, V3EdgeFuncP edgeFuncp)
         : m_origGraphp{origGraphp}
         , m_origEdgeFuncp{edgeFuncp} {}
-    ~GraphAcyc() {
-        for (OrigEdgeList* ip : m_origEdgeDelp) delete ip;
-        m_origEdgeDelp.clear();
-    }
+    ~GraphAcyc() = default;
     void main();
 };
 
@@ -237,9 +258,8 @@ void GraphAcyc::buildGraphIterate(V3GraphVertex* overtexp, GraphAcycVertex* aver
                     = static_cast<GraphAcycVertex*>(toVertexp->userp());
                 // Replicate the old edge into the new graph
                 // There may be multiple edges between same pairs of vertices
-                V3GraphEdge* breakEdgep = new GraphAcycEdge{&m_breakGraph, avertexp, toAVertexp,
-                                                            edge.weight(), edge.cutable()};
-                addOrigEdgep(breakEdgep, &edge);  // So can find original edge
+                new GraphAcycEdge{&m_breakGraph, avertexp, toAVertexp, edge.weight(),
+                                  edge.cutable(), &edge};
             }
         }
     }
@@ -390,7 +410,8 @@ void GraphAcyc::simplifyDup(GraphAcycVertex* avertexp) {
                 //  cutable duplicates prev  cutable: combine weights
                 UINFO(8, "    DelDupComb " << avertexp << " -> " << edgep->top());
                 prevEdgep->weight(prevEdgep->weight() + edgep->weight());
-                addOrigEdgep(prevEdgep, edgep);
+                static_cast<GraphAcycEdge*>(prevEdgep)->origEdges().appendMove(
+                    static_cast<GraphAcycEdge*>(edgep)->origEdges());
                 VL_DO_DANGLING(edgep->unlinkDelete(), edgep);
             }
             workPush(outVertexp);

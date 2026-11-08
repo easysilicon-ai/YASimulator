@@ -2674,6 +2674,35 @@ std::string VL_TO_STRING_W(int words, const WDataInP obj) {
     return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_UNSIGNED, words * VL_EDATASIZE, obj);
 }
 
+static std::string vlToStringFourstate(WDataInP value, WDataInP xz, int bits) VL_MT_SAFE {
+    const int packedBits = bits * 2;
+    std::vector<EData> packed(VL_WORDS_I(packedBits), 0);
+    WDataOutP const packedp = WDataOutP::external(packed.data());
+    VL_ASSIGNSEL_WW(packedBits, bits, 0, packedp, value);
+    VL_ASSIGNSEL_WW(packedBits, bits, bits, packedp, xz);
+    if (packedBits <= VL_QUADSIZE) {
+        const QData packedValue
+            = packed.size() == 1 ? packed[0] : VL_SET_QW(WDataInP{packedp});
+        return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_FOURSTATE_UNSIGNED,
+                                packedBits, packedValue);
+    }
+    return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_FOURSTATE_UNSIGNED, packedBits,
+                            WDataInP{packedp});
+}
+
+std::string VL_TO_STRING_FOURSTATE(QData value, QData xz, int bits) VL_MT_SAFE {
+    std::array<EData, 2> valueWords{};
+    std::array<EData, 2> xzWords{};
+    VL_SET_WQ(WDataOutP::external(valueWords.data()), value);
+    VL_SET_WQ(WDataOutP::external(xzWords.data()), xz);
+    return vlToStringFourstate(WDataInP::external(valueWords.data()),
+                               WDataInP::external(xzWords.data()), bits);
+}
+
+std::string VL_TO_STRING_FOURSTATE(WDataInP value, WDataInP xz, int bits) VL_MT_SAFE {
+    return vlToStringFourstate(value, xz, bits);
+}
+
 std::string VL_TOLOWER_NN(const std::string& ld) VL_PURE {
     std::string result = ld;
     for (auto& cr : result) cr = std::tolower(cr);

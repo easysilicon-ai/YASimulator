@@ -10,6 +10,25 @@
 `define check_within_30_percent(gotv,val) `check_range((gotv), (val) * 70 / 100, (val) * 130 / 100)
 // verilog_format: on
 
+class RandcaseNested;
+
+  function int pick(int mode);
+    case (mode)
+      0:
+      randcase
+        0: return 10;
+        1: return 11;
+      endcase
+      default:
+      randcase
+        1: return 20;
+        0: return 21;
+      endcase
+    endcase
+  endfunction
+
+endclass
+
 module t;
 
   localparam int COUNT = 1000;
@@ -27,6 +46,11 @@ module t;
   endfunction
 
   initial begin
+    RandcaseNested nested;
+    nested = new;
+    `check_range(nested.pick(0), 11, 11);
+    `check_range(nested.pick(1), 20, 20);
+
     if (randfunc() != 100) $stop;
 
     //

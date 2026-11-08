@@ -63,9 +63,29 @@ package q_pkg;
   endclass
 endpackage
 
+// Scenario C: sibling derived classes constrain the size of the same inherited
+// dynamic array.  The synthetic size member belongs to the declaring base class,
+// rather than whichever sibling happens to be lowered first.
+package sibling_pkg;
+  class sibling_base;
+    rand int items[];
+  endclass
+
+  class sibling_left extends sibling_base;
+    constraint c_size {items.size() == 2;}
+    constraint c_values {foreach (items[i]) items[i] == i + 10;}
+  endclass
+
+  class sibling_right extends sibling_base;
+    constraint c_size {items.size() == 3;}
+    constraint c_values {foreach (items[i]) items[i] == i + 20;}
+  endclass
+endpackage
+
 module t;
   import s_t_pkg::*;
   import q_pkg::*;
+  import sibling_pkg::*;
 
   initial begin
     // Scenario A: solomatnikov reproducer
@@ -87,6 +107,20 @@ module t;
         `checkd(qd.q.size(), 3);
         foreach (qd.q[i]) `checkd(qd.q[i], i * 10);
       end
+    end
+
+    // Scenario C: both sibling types must compile and retain independent sizes.
+    begin
+      automatic sibling_left left = new();
+      automatic sibling_right right = new();
+      randomize_result = left.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(left.items.size(), 2);
+      foreach (left.items[i]) `checkd(left.items[i], i + 10);
+      randomize_result = right.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(right.items.size(), 3);
+      foreach (right.items[i]) `checkd(right.items[i], i + 20);
     end
 
     $write("*-* All Finished *-*\n");

@@ -77,6 +77,7 @@
 #include "V3MemberMap.h"
 #include "V3Number.h"
 #include "V3Randomize.h"
+#include "V3Stats.h"
 #include "V3String.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
@@ -267,6 +268,7 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
     V3UniqueNames m_foreachHelperNames{"__VforeachWidth"};
+    V3UniqueNames m_castTempNames{"__VCast"};  // Capture dynamic enum cast sources once
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     V3TaskConnectState m_taskConnectState;  // State to cache V3Task::taskConnects
     WidthVP* m_vup = nullptr;  // Current node state
@@ -1186,8 +1188,7 @@ class WidthVisitor final : public VNVisitor {
             }
             UASSERT_OBJ(nodep->dtypep(), nodep, "dtype wasn't set");  // by V3WidthSel
 
-            AstNodeVarRef* lrefp = AstNodeVarRef::varRefLValueRecurse(nodep);
-            const bool isWriteSelect = lrefp && lrefp->access().isWriteOrRW();
+            const bool isWriteSelect = nodep->isLValue();
             // Suppress SELRANGE in parameterized template modules where
             // parameter-dependent widths haven't been resolved yet.
             const bool inParameterizedTemplate
@@ -1282,7 +1283,7 @@ class WidthVisitor final : public VNVisitor {
                     }
                     UINFO(1, "    Related node: " << nodep);
                 }
-                if (lrefp) UINFO(9, "    Select extend lrefp " << lrefp);
+                UINFO(9, "    Select extend source " << nodep);
                 // Extend unless it's a lvalue,
                 // because extending lvalue would lose write access.
                 if (!v3Global.opt.fourstate() && !isWriteSelect) {
@@ -1299,7 +1300,9 @@ class WidthVisitor final : public VNVisitor {
             // If we have a width problem with GENERATE etc, this will reduce
             // it down and mask it, so we have no chance of finding a real
             // error in the future. So don't do this for them.
-            if (!v3Global.opt.fourstate() && !m_doGenerate) {
+            if (!v3Global.opt.fourstate() && !m_doGenerate && !isWriteSelect) {
+                // Write bounds checks need the full index so an invalid high index cannot
+                // alias a valid low index. Reads retain the existing two-state narrowing.
                 // lsbp() must be self-determined, however for performance
                 // we want the select to be truncated to fit within the
                 // maximum select range, e.g. turn Xs outside of the select
@@ -1367,11 +1370,20 @@ class WidthVisitor final : public VNVisitor {
                                           << " outside " << frommsb << ":" << fromlsb);
                     }
                 }
-                // Four-state lowering needs the complete index to distinguish an out-of-range
-                // access from an in-range index with the same low bits. V3Fourstate adds the
-                // bounds guard before V3Unknown performs the normal index narrowing.
-                if (!v3Global.opt.fourstate()) {
-                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                // Keep high bits for the bounds guard, but still extend short indices so
+                // the upper bound fits. Signed indices need a separate sign bit above the
+                // valid range, otherwise a negative value can alias a positive element.
+                // Use the normal integer width when a signed index lacks room for its
+                // sign. Expression evaluation already uses at least an IData word.
+                const int minIndexWidth
+                    = nodep->bitp()->isSigned() && nodep->bitp()->width() <= selwidth
+                          ? std::max(VL_IDATASIZE, selwidth + 1)
+                          : selwidth;
+                if (nodep->bitp()->width() < minIndexWidth) {
+                    AstNodeDType* const indexDTypep = nodep->findBitOrLogicDType(
+                        minIndexWidth, minIndexWidth, nodep->bitp()->dtypep()->numeric(),
+                        nodep->bitp()->dtypep()->isFourstate());
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), indexDTypep,
                                     EXTEND_EXP, false /*NOWARN*/);
                 }
             }
@@ -1528,6 +1540,15 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->leftp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->rightp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->attrp(), WidthVP{SELF, BOTH}.p());
+        if (VN_IS(nodep->fromp()->dtypep()->skipRefp(), QueueDType)) {
+            // Queue slice helpers take integer indices, like the other queue operations.
+            // Finalize the expressions and perform the conversion here; CMethodHard is
+            // already considered sized and will not revisit its pins after widthSel.
+            iterateCheck(nodep, "Queue left index", nodep->leftp(), SELF, FINAL,
+                         nodep->findIntDType(), EXTEND_EXP, false);
+            iterateCheck(nodep, "Queue right index", nodep->rightp(), SELF, FINAL,
+                         nodep->findIntDType(), EXTEND_EXP, false);
+        }
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -1597,7 +1618,20 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstEmptyQueue* nodep) override {
         nodep->dtypeSetEmptyQueue();
-        if (!VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)) {
+        const AstNodeDType* const expectedp = m_vup ? m_vup->dtypeNullSkipRefp() : nullptr;
+        const bool arrayContext = VN_IS(expectedp, QueueDType) || VN_IS(expectedp, DynArrayDType);
+        if (arrayContext) {
+            AstNodeExpr* const newp
+                = VN_IS(expectedp, QueueDType)
+                      ? static_cast<AstNodeExpr*>(new AstConsQueue{nodep->fileline()})
+                      : static_cast<AstNodeExpr*>(new AstConsDynArray{nodep->fileline()});
+            newp->dtypeFrom(expectedp);
+            newp->didWidth(true);
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
+        if (!arrayContext && !VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported/Illegal: empty queue ('{}') in this context");
         }
@@ -2568,15 +2602,49 @@ class WidthVisitor final : public VNVisitor {
         }
         userIterateAndNext(nodep->transp(), nullptr);
     }
+    void visit(AstCoverTransItem* nodep) override {
+        // Transition values are self-determined covergroup expressions (IEEE 1800-2023
+        // 19.5.1.1).  Do not visit them with a null width context: compound expressions such
+        // as the legal single-element concatenation "{VALUE}" require an expression context.
+        for (AstNode *nextp, *valuep = nodep->valuesp(); valuep; valuep = nextp) {
+            nextp = valuep->nextp();
+            if (VN_IS(valuep, InsideRange)) {
+                userIterate(valuep, nullptr);
+                V3Const::constifyEdit(valuep);
+            } else {
+                AstNode* const widthedp
+                    = userIterateSubtreeReturnEdits(valuep, WidthVP{SELF, BOTH}.p());
+                V3Const::constifyEdit(widthedp);
+            }
+        }
+        if (nodep->repMinp()) {
+            AstNode* const widthedp
+                = userIterateSubtreeReturnEdits(nodep->repMinp(), WidthVP{SELF, BOTH}.p());
+            V3Const::constifyEdit(widthedp);
+        }
+        if (nodep->repMaxp()) {
+            AstNode* const widthedp
+                = userIterateSubtreeReturnEdits(nodep->repMaxp(), WidthVP{SELF, BOTH}.p());
+            V3Const::constifyEdit(widthedp);
+        }
+    }
     void visit(AstCoverSelect* nodep) override {
         userIterateAndNext(nodep->lhsp(), nullptr);
         userIterateAndNext(nodep->rhsp(), nullptr);
         for (AstNode *nextp, *itemp = nodep->rangesp(); itemp; itemp = nextp) {
             nextp = itemp->nextp();
-            // A cross selection range has no expression dtype to inherit.
-            // Width its bounds independently, like a coverpoint bin range.
-            AstNode* const widthedp = userIterateSubtreeReturnEdits(itemp, nullptr);
-            V3Const::constifyEdit(widthedp);
+            // A cross selection range has no expression dtype to inherit.  It is nevertheless
+            // a self-determined expression, so provide an explicit context for operators such
+            // as a conditional expression before folding it to the required constant.
+            if (VN_IS(itemp, InsideRange)) {
+                // InsideRange widths each bound independently when it has no surrounding dtype.
+                userIterate(itemp, nullptr);
+                V3Const::constifyEdit(itemp);
+            } else {
+                AstNode* const widthedp
+                    = userIterateSubtreeReturnEdits(itemp, WidthVP{SELF, BOTH}.p());
+                V3Const::constifyEdit(widthedp);
+            }
         }
     }
     void visit(AstPow* nodep) override {
@@ -2658,7 +2726,28 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstCountOnes* nodep) override {
         if (m_vup->prelim()) {
-            iterateCheckSizedSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
+            userIterate(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+            if (const AstUnpackArrayDType* const arrayp
+                = VN_CAST(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType)) {
+                // Some verification libraries apply $countones to a fixed unpacked array as if
+                // its packed elements were concatenated.  Expand by element here; this matches
+                // the existing fixed-array reduction lowering and leaves no runtime container or
+                // four-state dispatch overhead.
+                FileLine* const flp = nodep->fileline();
+                AstNodeExpr* sump = nullptr;
+                for (int i = 0; i < arrayp->elementsConst(); ++i) {
+                    AstArraySel* const selp
+                        = new AstArraySel{flp, nodep->lhsp()->cloneTreePure(false), i};
+                    AstNodeExpr* const countp = new AstCountOnes{flp, selp};
+                    sump = sump ? static_cast<AstNodeExpr*>(new AstAdd{flp, sump, countp}) : countp;
+                }
+                UASSERT_OBJ(sump, nodep, "Unpacked array has no elements");
+                nodep->replaceWith(sump);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                userIterate(sump, m_vup);
+                return;
+            }
+            iterateCheckSizedSelf(nodep, "LHS", nodep->lhsp(), SELF, FINAL);
             // For widthMin, if a 32 bit number, we need a 6 bit number as we need to return '32'.
             const int widthMin = V3Number::log2b(nodep->lhsp()->width()) + 1;
             nodep->dtypeSetLogicUnsized(32, widthMin, VSigning::SIGNED);
@@ -3251,6 +3340,22 @@ class WidthVisitor final : public VNVisitor {
             //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)"
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
+            AstAssign* capturep = nullptr;
+            if (!nodep->fromp()->isPure()) {
+                AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
+                AstVar* const varp
+                    = new AstVar{fl, VVarType::XTEMP, m_castTempNames.get(nodep), fromp->dtypep()};
+                if (m_ftaskp) {
+                    varp->funcLocal(true);
+                    varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                    m_ftaskp->stmtsp()->addHereThisAsNext(varp);
+                } else {
+                    m_modep->stmtsp()->addHereThisAsNext(varp);
+                }
+                userIterate(varp, nullptr);
+                capturep = new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, fromp};
+                nodep->fromp(new AstVarRef{fl, varp, VAccess::READ});
+            }
             AstNodeExpr* const testp = enumTestValid(nodep->fromp(), enumDtp);
             FileLine* const fl_novalue = new FileLine{fl};
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
@@ -3261,6 +3366,9 @@ class WidthVisitor final : public VNVisitor {
                                               nodep->fromp()->unlinkFrBack()},
                                 new AstConst{fl, AstConst::Signed32{}, 1}},
                 new AstConst{fl, AstConst::Signed32{}, 0}};
+            // Keep capture inside the expression so short-circuiting and loops evaluate it
+            // at the same point as the original source, including when the cast fails.
+            if (capturep) newp = new AstExprStmt{fl, capturep, VN_AS(newp, NodeExpr)};
         } else if (castable == VCastable::SAMEISH || castable == VCastable::COMPATIBLE) {
             nodep->v3warn(CASTCONST, "$cast will always return one as "
                                          << toDtp->prettyDTypeNameQ()
@@ -4247,7 +4355,7 @@ class WidthVisitor final : public VNVisitor {
             return irangep->newAndFromInside(exprp, irangep->lhsp()->unlinkFrBack(),
                                              irangep->rhsp()->unlinkFrBack());
         } else if (VN_IS(itemDtp, UnpackArrayDType) || VN_IS(itemDtp, DynArrayDType)
-                   || VN_IS(itemDtp, QueueDType)) {
+                   || VN_IS(itemDtp, QueueDType) || VN_IS(itemDtp, AssocArrayDType)) {
             // Unsupported in parameters
             AstNodeExpr* const inewp = new AstCMethodHard{nodep->fileline(), itemp->unlinkFrBack(),
                                                           VCMethod::ARRAY_INSIDE, exprp};
@@ -4255,11 +4363,6 @@ class WidthVisitor final : public VNVisitor {
             inewp->dtypeSetBit();
             inewp->didWidth(true);
             return inewp;
-        } else if (VN_IS(itemDtp, AssocArrayDType)) {
-            nodep->v3error("Inside operator not specified on associative arrays "
-                           "(IEEE 1800-2023 11.4.13)");
-            VL_DO_DANGLING(exprp->deleteTree(), exprp);
-            return nullptr;
         }
         return AstEqWild::newTyped(itemp->fileline(), exprp, itemp->unlinkFrBack());
     }
@@ -4470,8 +4573,16 @@ class WidthVisitor final : public VNVisitor {
         } else if (AstNodeUOrStructDType* const adtypep = VN_CAST(fromDtp, NodeUOrStructDType)) {
             if (memberSelStruct(nodep, adtypep)) return;
         } else if (AstClassRefDType* const adtypep = VN_CAST(fromDtp, ClassRefDType)) {
+            // Repeat access linking after the object type is resolved. Keep both
+            // receiver binding reads and observable object-mutation effects.
+            if (nodep->access().isWriteOrRW()) V3LinkLValue::linkLValueSet(nodep);
             if (memberSelClass(nodep, adtypep)) return;
         } else if (AstIfaceRefDType* const adtypep = VN_CAST(fromDtp, IfaceRefDType)) {
+            // Early lvalue linking may precede resolution of the virtual-interface type.
+            // A member write reads its receiver handle; only the selected member is written.
+            if (adtypep->isVirtual() && nodep->access().isWriteOrRW()) {
+                V3LinkLValue::linkLValueSet(nodep->fromp(), false);
+            }
             if (AstNode* foundp = memberSelIface(nodep, adtypep)) {
                 if (AstClocking* const clockingp = VN_CAST(foundp, Clocking))
                     foundp = clockingp->ensureEventp();
@@ -5292,7 +5403,7 @@ class WidthVisitor final : public VNVisitor {
             }
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
-                   || nodep->name() == "find_last" || nodep->name() == "find_index") {
+                   || nodep->name() == "find_last") {
             AstWith* const withp
                 = methodWithClause(nodep, true, false, nodep->findBitDType(),
                                    nodep->findUInt32DType(), adtypep->subDTypep());
@@ -5740,9 +5851,9 @@ class WidthVisitor final : public VNVisitor {
             methodOkArguments(nodep, 0, 1);
             if (nodep->argsp()) {
                 iterateCheckBool(nodep, "argument", methodArg(nodep, 0), BOTH);
-                nodep->dtypep(nodep->findBasicDType(VBasicDTypeKwd::INT));
-            } else {
                 nodep->dtypeSetVoid();
+            } else {
+                nodep->dtypep(nodep->findBasicDType(VBasicDTypeKwd::INT));
             }
             v3Global.useRandomizeMethods(true);
         } else {
@@ -6656,42 +6767,6 @@ class WidthVisitor final : public VNVisitor {
         return valuep;
     }
 
-    static void checkEventAssignment(const AstNodeAssign* const asgnp) {
-        string unsupEvtAsgn;
-        if (!usesDynamicScheduler(asgnp->lhsp())) unsupEvtAsgn = "to";
-        if (VN_IS(asgnp->rhsp(), CReset)) return;
-        if (asgnp->rhsp()->dtypep()->isEvent() && !usesDynamicScheduler(asgnp->rhsp())) {
-            unsupEvtAsgn += (unsupEvtAsgn.empty() ? "from" : " and from");
-        }
-        if (!unsupEvtAsgn.empty()) {
-            asgnp->v3warn(E_UNSUPPORTED, "Assignment "
-                                             << unsupEvtAsgn
-                                             << " event in statically scheduled context.\n"
-                                             << asgnp->warnMore()
-                                             << "Static event "
-                                                "scheduling won't be able to handle this.\n"
-                                             << asgnp->warnMore()
-                                             << "... Suggest move the event into a "
-                                                "completely dynamic context, eg. a class,  and "
-                                                "reference it only from such context.");
-        }
-    }
-
-    static bool usesDynamicScheduler(AstNode* nodep) {
-        UASSERT_OBJ(nodep->dtypep()->isEvent(), nodep, "Node does not have an event dtype");
-        while (true) {
-            AstVarRef* const vrefp = VN_CAST(nodep, VarRef);
-            if (vrefp) return usesDynamicScheduler(vrefp);
-            if (VN_IS(nodep, MemberSel)) {
-                return true;
-            } else if (AstNodeSel* selp = VN_CAST(nodep, NodeSel)) {
-                nodep = selp->fromp();
-            } else {
-                return false;
-            }
-        }
-    }
-
     static bool usesDynamicScheduler(AstVarRef* vrefp) {
         return VN_IS(vrefp->classOrPackagep(), Class) || vrefp->varp()->isFuncLocal();
     }
@@ -6760,18 +6835,10 @@ class WidthVisitor final : public VNVisitor {
         if (AstAssign* const aitemp = VN_CAST(nodep, Assign)) {
             if (VN_IS(aitemp->rhsp(), Const) || VN_IS(aitemp->rhsp(), CReset)) return true;
         }
-        if (AstInitialStaticStmt* const aitemp = VN_CAST(nodep, InitialStaticStmt)) {
-            for (AstNode* stmtp = aitemp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-                if (!firstNewStatementOkRecurse(stmtp)) return false;
-            }
-            return true;
-        }
-        if (AstInitialAutomaticStmt* const aitemp = VN_CAST(nodep, InitialAutomaticStmt)) {
-            for (AstNode* stmtp = aitemp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-                if (!firstNewStatementOkRecurse(stmtp)) return false;
-            }
-            return true;
-        }
+        // LinkParse moves declaration initializers into these synthetic wrappers.  They remain
+        // declarations in the source language, not statements preceding super.new (IEEE
+        // 1800-2023 8.15), regardless of how complex their initializer expressions are.
+        if (VN_IS(nodep, InitialStaticStmt) || VN_IS(nodep, InitialAutomaticStmt)) return true;
         return false;
     }
 
@@ -7028,7 +7095,7 @@ class WidthVisitor final : public VNVisitor {
                 const bool lhsIsUnpackArray = lhsDtp->isNonPackedArray();
                 const bool rhsIsUnpackArray = rhsDtp->isNonPackedArray();
                 if (lhsIsUnpackArray && rhsIsUnpackArray) {
-                    if (lhsDtp->isFourstate() != rhsDtp->isFourstate()) {
+                    if (assignmentFourstate(lhsDtp) != assignmentFourstate(rhsDtp)) {
                         nodep->v3error("Assignment between 2-state and 4-state types requires "
                                        "equivalent element types (IEEE 1800-2023 6.22.2, 7.6)\n"
                                        << nodep->warnMore()
@@ -7042,7 +7109,18 @@ class WidthVisitor final : public VNVisitor {
                     nodep, VN_CAST(nodep->lhsp(), NodeVarRef), VN_CAST(nodep->rhsp(), NodeVarRef));
             }
 
-            iterateCheckAssign(nodep, "Assign RHS", nodep->rhsp(), FINAL, lhsDTypep);
+            const AstNodeDType* const lhsFinalDtp = lhsDTypep->skipRefp();
+            const AstNodeDType* const rhsFinalDtp
+                = nodep->rhsp()->dtypep() ? nodep->rhsp()->dtypep()->skipRefp() : nullptr;
+            if (VN_IS(lhsFinalDtp, WildcardArrayDType) && VN_IS(rhsFinalDtp, WildcardArrayDType)) {
+                // Wildcard associative arrays are assignment-compatible containers, but have
+                // no scalar width.  The preliminary pass above has already resolved the RHS
+                // expression and its element type.  There is no scalar extension or truncation
+                // to perform in the final pass, which would otherwise compare the container's
+                // impossible zero-bit width in widthBad().
+            } else {
+                iterateCheckAssign(nodep, "Assign RHS", nodep->rhsp(), FINAL, lhsDTypep);
+            }
             // UINFOTREE(1, nodep, "", "AssignOut");
         }
         if (VN_IS(nodep, AssignForce)) checkForceReleaseLhs(nodep, nodep->lhsp());
@@ -7141,7 +7219,6 @@ class WidthVisitor final : public VNVisitor {
         }
 
         if (nodep->hasDType() && nodep->dtypep()->isEvent()) {
-            checkEventAssignment(nodep);
             v3Global.setAssignsEvents();
         }
     }
@@ -8131,7 +8208,9 @@ class WidthVisitor final : public VNVisitor {
                 // argument (IEEE 1800-2023 16.8.1 and 16.12.1).  In particular, do not size a
                 // generated default-argument pin against the width-zero UNTYPED placeholder;
                 // doing so turns even 1'b1 into an unknown zero-width value before inlining.
-                if (portp->basicp() && portp->basicp()->untyped()) {
+                const AstNodeDType* const portDTypep = portp->dtypep()->skipRefp();
+                if ((portp->basicp() && portp->basicp()->untyped())
+                    || VN_IS(portDTypep, WildcardArrayDType)) {
                     VL_DO_DANGLING(userIterate(pinp, WidthVP{SELF, PRELIM}.p()), pinp);
                 } else {
                     VL_DO_DANGLING(userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p()), pinp);
@@ -8161,7 +8240,9 @@ class WidthVisitor final : public VNVisitor {
                 if (!pinp) continue;  // Argument error we'll find later
                 // Do PRELIM again, because above accept may have exited early due to node
                 // replacement. Preserve self-determined typing for assertion-template formals.
-                if (portp->basicp() && portp->basicp()->untyped()) {
+                const AstNodeDType* const portDTypep = portp->dtypep()->skipRefp();
+                if ((portp->basicp() && portp->basicp()->untyped())
+                    || VN_IS(portDTypep, WildcardArrayDType)) {
                     userIterate(pinp, WidthVP{SELF, PRELIM}.p());
                 } else {
                     userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p());
@@ -8211,6 +8292,11 @@ class WidthVisitor final : public VNVisitor {
                 // An untyped formal preserves the actual argument's self-determined type.
                 if (portp->basicp() && portp->basicp()->untyped()) {
                     iterateCheckSelf(nodep, "Function Argument", pinp, SELF, FINAL);
+                } else if (VN_IS(portDTypep, WildcardArrayDType)) {
+                    // Wildcard associative arrays have no scalar width.  Their argument
+                    // compatibility is structural; applying scalar assignment sizing would
+                    // ask widthBad() to compare against an impossible zero-bit expectation.
+                    userIterate(pinp, WidthVP{SELF, FINAL}.p());
                 } else if (!portp->basicp() || portp->basicp()->isOpaque()) {
                     // Output args: at return caller = callee, reverse direction.
                     checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
@@ -8347,6 +8433,15 @@ class WidthVisitor final : public VNVisitor {
                     const AstClass* calleeClassp = VN_CAST(nodep->classOrPackagep(), Class);
                     if (!calleeClassp) calleeClassp = containingClass(nodep->taskp());
                     allow = AstClass::isClassExtendedFrom(callerClassp, calleeClassp);
+                    // An embedded covergroup retains lexical access to members of its enclosing
+                    // class (IEEE 1800-2023 19.4).  V3Covergroup installs an explicit enclosing
+                    // object back-pointer after widthing and routes this call through it.
+                    if (!allow && callerClassp && callerClassp->isCovergroup()) {
+                        const AstClass* const enclosingp
+                            = callerClassp->covergroupEnclosingClassp();
+                        allow = enclosingp && calleeClassp
+                                && AstClass::isClassExtendedFrom(enclosingp, calleeClassp);
+                    }
                 }
             }
             if (!allow) {
@@ -8567,10 +8662,12 @@ class WidthVisitor final : public VNVisitor {
         assertAtStatement(nodep);
         VL_RESTORER_COPY(m_insideTempNames);
         VL_RESTORER_COPY(m_foreachHelperNames);
+        VL_RESTORER_COPY(m_castTempNames);
         // Generated identifiers only need to be unique within their C++ module.  Keeping the
         // counter local also prevents unrelated modules earlier in the design from perturbing
         // reusable-library output.
         m_foreachHelperNames.reset();
+        m_castTempNames.reset();
         if (AstClass* const classp = VN_CAST(nodep, Class)) {
             visitClass(classp);
         } else {
@@ -8612,7 +8709,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {  // First stage evaluation
             nodep->dtypeSetDouble();
             // Self-determined operand (TODO check if numeric type)
-            userIterateAndNext(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+            userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH}.p());
             if (nodep->lhsp()->isSigned()) {
                 nodep->replaceWith(
                     new AstISToRD{nodep->fileline(), nodep->lhsp()->unlinkFrBack()});
@@ -8627,7 +8724,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {  // First stage evaluation
             nodep->dtypeSetDouble();
             // Self-determined operand (TODO check if numeric type)
-            userIterateAndNext(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+            userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH}.p());
         }
     }
     void visit_Os32_Lr(AstNodeUniop* nodep) {
@@ -8748,6 +8845,26 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    static bool assignmentFourstate(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+            // Native integer storage and compiler-generated integer indices are modeled
+            // as two-state internally. Type equivalence still follows the SV declaration
+            // (IEEE 1800-2023 6.11.2, 6.22.2).
+            switch (basicp->keyword()) {
+            case VBasicDTypeKwd::BYTE:
+            case VBasicDTypeKwd::INT:
+            case VBasicDTypeKwd::LONGINT:
+            case VBasicDTypeKwd::SHORTINT:
+            case VBasicDTypeKwd::UINT32:
+            case VBasicDTypeKwd::UINT64: return true;
+            default: break;
+            }
+        }
+        return dtypep->isFourstate();
+    }
+
     // LRM 6.22.2 Equivalent types
     bool isEquivalentDType(const AstNodeDType* lhs, const AstNodeDType* rhs) {
         // a) If two types match, they are equivalent.
@@ -8818,7 +8935,7 @@ class WidthVisitor final : public VNVisitor {
         // 2-state or all 4-state, and are either all signed or all unsigned.
         if (lhs->isIntegralOrPacked() && rhs->isIntegralOrPacked()) {
             if (lhs->width() != rhs->width()) return false;
-            if (lhs->isFourstate() != rhs->isFourstate()) return false;
+            if (assignmentFourstate(lhs) != assignmentFourstate(rhs)) return false;
             if (lhs->isSigned() != rhs->isSigned()) return false;
             return true;
         }
@@ -9399,8 +9516,6 @@ class WidthVisitor final : public VNVisitor {
                 enumDtp = VN_CAST(varrefp->varp()->dtypep()->skipRefToEnump(), EnumDType);
             }
         }
-        // Enums > 64 bits have no name table (see enumMaxValue); format as plain numbers
-        if (enumDtp && enumDtp->width() > VL_QUADSIZE) return nullptr;
         return enumDtp;
     }
 
@@ -10545,6 +10660,9 @@ class WidthVisitor final : public VNVisitor {
         // Ideally we would have a fast algorithm when a number is
         // of small width and complete and so can use an array, and
         // a map for when the value is many bits and sparse.
+        // Wide enum values cannot be represented by the uint64_t index used for a dense table.
+        // Force the associative-table path; its key retains the full enum width.
+        if (adtypep->width() > 64) return ENUM_LOOKUP_BITS + 1;
         uint64_t maxval = 0;
         for (const AstEnumItem* itemp = adtypep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), EnumItem)) {
@@ -10553,41 +10671,14 @@ class WidthVisitor final : public VNVisitor {
             if (!vconstp->num().isAnyXZ() && vconstp->toUQuad() >= maxval)
                 maxval = vconstp->toUQuad();
         }
-        if (adtypep->itemsp()->width() > 64) {
-            errNodep->v3warn(E_UNSUPPORTED,
-                             "Unsupported: enum next/prev/name method on enum with > 64 bits");
-            return 64;
-        }
         return maxval;
     }
-    static AstVar* enumVarp(AstEnumDType* const nodep, VAttrType attrType, bool assoc,
-                            uint32_t msbdim) {
+    AstVar* enumVarp(AstEnumDType* const nodep, VAttrType attrType, bool assoc, uint32_t msbdim) {
         // Return a variable table which has specified dimension properties for this variable
         const auto pair = nodep->tableMap().emplace(attrType, nullptr);
         if (pair.second) {
             UINFO(9, "Construct Venumtab attr=" << attrType.ascii() << " assoc=" << assoc
                                                 << " max=" << msbdim << " for " << nodep);
-            AstNodeDType* basep;
-            if (attrType == VAttrType::ENUM_NAME) {
-                basep = nodep->findStringDType();
-            } else if (attrType == VAttrType::ENUM_VALID) {
-                // TODO in theory we could bit-pack the bits in the table, but
-                // would require additional operations to extract, so only
-                // would be worth it for larger tables which perhaps could be
-                // better handled with equation generation?
-                basep = nodep->findBitDType();
-            } else {
-                basep = nodep->dtypep();
-            }
-            AstNodeDType* vardtypep;
-            if (assoc) {
-                vardtypep = new AstAssocArrayDType{nodep->fileline(), basep, nodep};
-            } else {
-                vardtypep = new AstUnpackArrayDType{nodep->fileline(), basep,
-                                                    new AstRange(nodep->fileline(), msbdim, 0)};
-            }
-            AstInitArray* const initp = new AstInitArray{nodep->fileline(), vardtypep, nullptr};
-            v3Global.rootp()->typeTablep()->addTypesp(vardtypep);
             string tableId = cvtToStr(nodep->uniqueNum());
             if (v3Global.opt.outputGroupsLibrary() > 0) {
                 // Global AST allocation order changes when an unrelated consumer design is
@@ -10604,32 +10695,107 @@ class WidthVisitor final : public VNVisitor {
                 }
                 tableId = "z" + VHashSha256{hashInput}.digestHex().substr(0, 16);
             }
-            AstVar* const varp = new AstVar{
-                nodep->fileline(), VVarType::MODULETEMP,
-                "__Venumtab_" + VString::downcase(attrType.ascii()) + tableId, vardtypep};
+            const string tableName = "__Venumtab_" + VString::downcase(attrType.ascii()) + tableId;
+            AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgAddp();
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                // Specializations of one enum definition can have identical stable table names.
+                // Reuse their storage before linking can merge declarations and leave stale refs.
+                if (AstVar* const varp = VN_CAST(m_memberMap.findMember(unitp, tableName), Var)) {
+                    pair.first->second = varp;
+                    V3Stats::addStatSum("Optimizations, Shared enum lookup tables", 1);
+                    return varp;
+                }
+            }
+            AstNodeDType* basep;
+            if (attrType == VAttrType::ENUM_NAME) {
+                basep = nodep->findStringDType();
+            } else if (attrType == VAttrType::ENUM_VALID) {
+                // TODO in theory we could bit-pack the bits in the table, but
+                // would require additional operations to extract, so only
+                // would be worth it for larger tables which perhaps could be
+                // better handled with equation generation?
+                basep = nodep->findBitDType();
+            } else {
+                // Shared tables contain values, not the nominal type of one specialization.
+                basep = v3Global.opt.outputGroupsLibrary() > 0 ? nodep->subDTypep()
+                                                               : nodep->dtypep();
+            }
+            AstNodeDType* vardtypep;
+            if (assoc) {
+                AstNodeDType* const keyp
+                    = v3Global.opt.outputGroupsLibrary() > 0 ? nodep->subDTypep() : nodep;
+                vardtypep = new AstAssocArrayDType{nodep->fileline(), basep, keyp};
+            } else {
+                vardtypep = new AstUnpackArrayDType{nodep->fileline(), basep,
+                                                    new AstRange(nodep->fileline(), msbdim, 0)};
+            }
+            v3Global.rootp()->typeTablep()->addTypesp(vardtypep);
+            AstVar* const varp
+                = new AstVar{nodep->fileline(), VVarType::MODULETEMP, tableName, vardtypep};
             varp->lifetime(VLifetime::STATIC_EXPLICIT);
             varp->isConst(true);
             varp->isStatic(true);
-            varp->valuep(initp);
             // Add to root, as don't know module we are in, and aids later structure sharing
-            v3Global.rootp()->dollarUnitPkgAddp()->addStmtsp(varp);
+            unitp->addStmtsp(varp);
+            if (v3Global.opt.outputGroupsLibrary() > 0) m_memberMap.insert(unitp, varp);
 
             // Default for all unspecified values
+            AstNodeExpr* defaultp = nullptr;
             if (attrType == VAttrType::ENUM_NAME) {
-                initp->defaultp(new AstConst{nodep->fileline(), AstConst::String{}, ""});
+                defaultp = new AstConst{nodep->fileline(), AstConst::String{}, ""};
             } else if (attrType == VAttrType::ENUM_NEXT || attrType == VAttrType::ENUM_PREV) {
-                initp->defaultp(
-                    new AstConst{nodep->fileline(), V3Number{nodep, nodep->width(), 0}});
+                defaultp = new AstConst{nodep->fileline(), V3Number{nodep, nodep->width(), 0}};
+                defaultp->dtypeFrom(nodep);
             } else if (attrType == VAttrType::ENUM_VALID) {
-                initp->defaultp(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+                defaultp = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
             } else {
                 nodep->v3fatalSrc("Bad case");
             }
 
             // Find valid values and populate
             UASSERT_OBJ(nodep->itemsp(), nodep, "enum without items");
-            std::map<uint64_t, AstNodeExpr*> values;
-            {
+            if (assoc && nodep->width() > 64) {
+                // AstInitArray uses uint64_t indices.  Build a VlAssocArray constructor chain
+                // instead so sparse enum keys wider than 64 bits remain intact.
+                AstNodeExpr* initExprp = new AstConsAssoc{nodep->fileline(), defaultp};
+                initExprp->dtypep(vardtypep);
+                AstEnumItem* const firstp = nodep->itemsp();
+                const AstEnumItem* prevp = firstp;  // Prev must start with last item
+                while (prevp->nextp()) prevp = VN_AS(prevp->nextp(), EnumItem);
+                for (AstEnumItem* itemp = firstp; itemp;) {
+                    AstEnumItem* const nextp = VN_AS(itemp->nextp(), EnumItem);
+                    const AstConst* const vconstp = VN_AS(itemp->valuep(), Const);
+                    UASSERT_OBJ(vconstp, nodep, "Enum item without constified value");
+                    if (!vconstp->num().isAnyXZ()) {  // Can 2-state runtime decode
+                        AstNodeExpr* valuep = nullptr;
+                        if (attrType == VAttrType::ENUM_NAME) {
+                            valuep = new AstConst{nodep->fileline(), AstConst::String{},
+                                                  itemp->name()};
+                        } else if (attrType == VAttrType::ENUM_NEXT) {
+                            valuep
+                                = (nextp ? nextp : firstp)->valuep()->cloneTree(false);  // A const
+                        } else if (attrType == VAttrType::ENUM_PREV) {
+                            valuep = prevp->valuep()->cloneTree(false);  // A const
+                        } else if (attrType == VAttrType::ENUM_VALID) {
+                            valuep = new AstConst{nodep->fileline(), AstConst::BitTrue{}};
+                        } else {
+                            nodep->v3fatalSrc("Bad case");
+                        }
+                        AstSetAssoc* const setp = new AstSetAssoc{
+                            nodep->fileline(), initExprp,
+                            VN_AS(itemp->valuep(), Const)->cloneTree(false), valuep};
+                        setp->dtypep(vardtypep);
+                        initExprp = setp;
+                    }
+                    prevp = itemp;
+                    itemp = nextp;
+                }
+                varp->valuep(initExprp);
+            } else {
+                AstInitArray* const initp
+                    = new AstInitArray{nodep->fileline(), vardtypep, defaultp};
+                varp->valuep(initp);
+                std::map<uint64_t, AstNodeExpr*> values;
                 AstEnumItem* const firstp = nodep->itemsp();
                 const AstEnumItem* prevp = firstp;  // Prev must start with last item
                 while (prevp->nextp()) prevp = VN_AS(prevp->nextp(), EnumItem);
@@ -10656,13 +10822,13 @@ class WidthVisitor final : public VNVisitor {
                     prevp = itemp;
                     itemp = nextp;
                 }
-            }
-            // Add all specified values to table
-            if (assoc) {
-                for (const auto& itr : values) initp->addIndexValuep(itr.first, itr.second);
-            } else {
-                for (uint64_t i = 0; i < (msbdim + 1); ++i) {
-                    if (values[i]) initp->addIndexValuep(i, values[i]);
+                // Add all specified values to table
+                if (assoc) {
+                    for (const auto& itr : values) initp->addIndexValuep(itr.first, itr.second);
+                } else {
+                    for (uint64_t i = 0; i < (msbdim + 1); ++i) {
+                        if (values[i]) initp->addIndexValuep(i, values[i]);
+                    }
                 }
             }
             varp->didWidth(true);  // May have already done $unit so must do this var
@@ -10671,7 +10837,7 @@ class WidthVisitor final : public VNVisitor {
         return pair.first->second;
     }
 
-    static AstNodeExpr* enumSelect(AstNodeExpr* nodep, AstEnumDType* adtypep, VAttrType attrType) {
+    AstNodeExpr* enumSelect(AstNodeExpr* nodep, AstEnumDType* adtypep, VAttrType attrType) {
         // Return expression to get given attrType information from a enum's value (nodep)
         // Need a runtime lookup table.  Yuk.
         const uint64_t msbdim = enumMaxValue(nodep, adtypep);
@@ -10695,11 +10861,15 @@ class WidthVisitor final : public VNVisitor {
         } else if (attrType == VAttrType::ENUM_VALID) {
             newp->dtypeSetBit();
         } else {
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                // Restore this enum's nominal type after reading shared integral storage.
+                newp = new AstCast{nodep->fileline(), newp, adtypep};
+            }
             newp->dtypeFrom(adtypep);  // To prevent a later ENUMVALUE
         }
         return newp;
     }
-    static AstNodeExpr* enumTestValid(AstNodeExpr* valp, AstEnumDType* enumDtp) {
+    AstNodeExpr* enumTestValid(AstNodeExpr* valp, AstEnumDType* enumDtp) {
         const uint64_t maxval = enumMaxValue(valp, enumDtp);
         const bool assoc = maxval > ENUM_LOOKUP_BITS;
         AstNodeExpr* testp = nullptr;

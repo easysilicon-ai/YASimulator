@@ -19,7 +19,7 @@
 //         or a $stop
 //              Insert a COVERDECL node in the module.
 //              (V3Emit reencodes into per-module numbers for emitting.)
-//              Insert a COVERINC node at the end of the statement list
+//              Insert a COVERINC node at the start of the statement list
 //              for that if/else/case.
 //
 //*************************************************************************
@@ -141,11 +141,15 @@ class CoverageVisitor final : public VNVisitor {
     // Entire netlist:
     //  AstIf::user1()                  -> bool.  True indicates ifelse processed
     //  AstIf/AstLoopTest::user2()      -> bool.  True indicates coverage-generated
+    //  AstNodeExpr::user3()            -> bool.  Expression coverage already attempted
+    //  AstBegin::user4()               -> bool.  Coverage region after an early-exit branch
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
+    const VNUser3InUse m_inuser3;
+    const VNUser4InUse m_inuser4;
     V3UniqueNames m_exprTempNames;  // For generating unique temporary variable names used by
                                     // expression coverage
-    std::unordered_map<AstNodeExpr*, AstVar*> m_funcTemps;
+    std::unordered_map<AstNodeExpr*, AstVar*> m_exprTemps;
 
     // STATE - across all visitors
     int m_nextHandle = 0;
@@ -154,6 +158,7 @@ class CoverageVisitor final : public VNVisitor {
     CheckState m_state;  // State save-restored on each new coverage scope/block
     AstNodeModule* m_modp = nullptr;  // Current module to add statement to
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    const AstBegin* m_forkBranchp = nullptr;  // Current direct parallel fork branch
     AstNode* m_exprStmtsp = nullptr;  // Node to add expr coverage to
     bool m_then = false;  // Whether we're iterating the then or else branch
                           // when m_exprStmtps is an AstIf
@@ -284,7 +289,7 @@ class CoverageVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_state);
         VL_RESTORER_COPY(m_exprTempNames);
-        VL_RESTORER_COPY(m_funcTemps);
+        VL_RESTORER_COPY(m_exprTemps);
         createHandle(nodep);
         m_modp = nodep;
         m_state.m_inModOff = false;  // Haven't made top shell, so tops are real tops
@@ -299,7 +304,7 @@ class CoverageVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_state);
         VL_RESTORER_COPY(m_exprTempNames);
-        VL_RESTORER_COPY(m_funcTemps);
+        VL_RESTORER_COPY(m_exprTemps);
         createHandle(nodep);
         m_modp = nodep;
         // Covergroup declarations are not executable statements; suppress line/expr/toggle
@@ -323,6 +328,18 @@ class CoverageVisitor final : public VNVisitor {
         iterateProcedure(nodep);
     }
     void visit(AstNodeProcedure* nodep) override { iterateProcedure(nodep); }
+    void visit(AstFork* nodep) override {
+        VL_RESTORER(m_forkBranchp);
+        m_forkBranchp = nullptr;
+        iterateAndNextNull(nodep->declsp());
+        iterateAndNextNull(nodep->stmtsp());
+        for (AstBegin* branchp = nodep->forksp(); branchp;
+             branchp = VN_AS(branchp->nextp(), Begin)) {
+            m_forkBranchp = branchp;
+            iterate(branchp);
+        }
+        lineTrack(nodep);
+    }
     void visit(AstLoop* nodep) override {
         UASSERT_OBJ(!nodep->contsp(), nodep, "'contsp' only used before LinkJump");
         VL_RESTORER(m_state);
@@ -341,6 +358,7 @@ class CoverageVisitor final : public VNVisitor {
                 = newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "block"));
             insertProcStatement(nodep, newp);
         }
+        splitAfterJump(nodep);
     }
     void visit(AstLoopTest* nodep) override {
         if (nodep->user2SetOnce()) return;
@@ -361,26 +379,61 @@ class CoverageVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
         VL_RESTORER_COPY(m_exprTempNames);
-        VL_RESTORER_COPY(m_funcTemps);
+        VL_RESTORER_COPY(m_exprTemps);
         m_ftaskp = nodep;
         if (!nodep->dpiImport()) iterateProcedure(nodep);
     }
 
+    static AstNode* coverageAtEntry(AstNode* const bodyp, AstNode* const stmtp,
+                                    bool onlyForJump = true) {
+        // A return, break, or continue can leave the body before its final statement.
+        // Expression coverage checks still follow their sampled expressions.
+        if (!bodyp || !VN_IS(stmtp, CoverInc)) return stmtp;
+        if (onlyForJump) {
+            bool hasJump = false;
+            for (const AstNode* itemp = bodyp; itemp; itemp = itemp->nextp()) {
+                if (itemp->exists([](const AstJumpGo*) { return true; })) hasJump = true;
+            }
+            // Keep completion counting for uninterrupted procedures, including delayed ones.
+            if (!hasJump) return stmtp;
+        }
+        stmtp->addNext(bodyp->unlinkFrBackWithNext());
+        return stmtp;
+    }
+    void splitAfterJump(AstNode* const nodep) {
+        // Sibling fork branches run concurrently. Only their sequential bodies may be grouped
+        // into coverage regions; wrapping a suffix of branches would serialize those processes.
+        if (nodep == m_forkBranchp || !m_state.lineCoverageOn(nodep) || !nodep->nextp()
+            || !nodep->exists([](const AstJumpGo*) { return true; })) {
+            return;
+        }
+        // Later statements are reached only by paths that did not leave this region.
+        // Give them a separate counter instead of attributing the entry count to them.
+        AstNode* const tailp = nodep->nextp()->unlinkFrBackWithNext();
+        AstBegin* const regionp = new AstBegin{tailp->fileline(), "", tailp, true};
+        regionp->user4(true);
+        nodep->addNextHere(regionp);
+    }
     void insertProcStatement(AstNode* nodep, AstNode* stmtp) {
         if (AstNodeProcedure* const itemp = VN_CAST(nodep, NodeProcedure)) {
-            itemp->addStmtsp(stmtp);
+            itemp->addStmtsp(coverageAtEntry(itemp->stmtsp(), stmtp, true));
         } else if (AstNodeFTask* const itemp = VN_CAST(nodep, NodeFTask)) {
-            itemp->addStmtsp(stmtp);
+            itemp->addStmtsp(coverageAtEntry(itemp->stmtsp(), stmtp, true));
         } else if (AstLoop* const itemp = VN_CAST(nodep, Loop)) {
-            itemp->addStmtsp(stmtp);
+            if (VN_IS(stmtp, CoverInc) && VN_IS(itemp->stmtsp(), LoopTest)) {
+                // The failed final condition does not enter another loop iteration.
+                itemp->stmtsp()->addNextHere(stmtp);
+            } else {
+                itemp->addStmtsp(coverageAtEntry(itemp->stmtsp(), stmtp, false));
+            }
         } else if (AstIf* const itemp = VN_CAST(nodep, If)) {
             if (m_then) {
-                itemp->addThensp(stmtp);
+                itemp->addThensp(coverageAtEntry(itemp->thensp(), stmtp));
             } else {
-                itemp->addElsesp(stmtp);
+                itemp->addElsesp(coverageAtEntry(itemp->elsesp(), stmtp));
             }
         } else if (AstBegin* const itemp = VN_CAST(nodep, Begin)) {
-            itemp->addStmtsp(stmtp);
+            itemp->addStmtsp(coverageAtEntry(itemp->stmtsp(), stmtp));
         } else {
             nodep->v3fatalSrc("Bad node type");
         }
@@ -657,7 +710,8 @@ class CoverageVisitor final : public VNVisitor {
                                             "if", linesCov(ifState, nodep), 0};
                 m_modp->addStmtsp(ifDeclp);
                 nodep->addThensp(
-                    newCoverInc(nodep->fileline(), ifDeclp, traceNameForLine(nodep, "if")));
+                    coverageAtEntry(nodep->thensp(), newCoverInc(nodep->fileline(), ifDeclp,
+                                                                 traceNameForLine(nodep, "if"))));
                 // The else has a column offset of 1 to uniquify it relative to the if
                 // As "if" and "else" are more than one character wide, this won't overlap
                 // another token
@@ -665,8 +719,9 @@ class CoverageVisitor final : public VNVisitor {
                     = new AstCoverOtherDecl{nodep->fileline(), "v_branch/" + m_modp->prettyName(),
                                             "else", linesCov(elseState, nodep), 1};
                 m_modp->addStmtsp(elseDeclp);
-                nodep->addElsesp(
-                    newCoverInc(nodep->fileline(), elseDeclp, traceNameForLine(nodep, "else")));
+                nodep->addElsesp(coverageAtEntry(
+                    nodep->elsesp(),
+                    newCoverInc(nodep->fileline(), elseDeclp, traceNameForLine(nodep, "else"))));
             }
             // If/else attributes to each block as non-branch coverage
             else if (first_elsif || cont_elsif) {
@@ -677,8 +732,9 @@ class CoverageVisitor final : public VNVisitor {
                         linesCov(ifState, nodep), 0};
                     m_modp->addStmtsp(elsifDeclp);
 
-                    nodep->addThensp(newCoverInc(nodep->fileline(), elsifDeclp,
-                                                 traceNameForLine(nodep, "elsif")));
+                    nodep->addThensp(coverageAtEntry(
+                        nodep->thensp(), newCoverInc(nodep->fileline(), elsifDeclp,
+                                                     traceNameForLine(nodep, "elsif"))));
                 }
                 // and we don't insert the else as the child if-else will do so
             } else {
@@ -689,8 +745,9 @@ class CoverageVisitor final : public VNVisitor {
                         nodep->fileline(), "v_line/" + m_modp->prettyName(), "if",
                         linesCov(ifState, nodep), 0};
                     m_modp->addStmtsp(ifDeclp);
-                    nodep->addThensp(
-                        newCoverInc(nodep->fileline(), ifDeclp, traceNameForLine(nodep, "if")));
+                    nodep->addThensp(coverageAtEntry(
+                        nodep->thensp(),
+                        newCoverInc(nodep->fileline(), ifDeclp, traceNameForLine(nodep, "if"))));
                 }
                 if (elseState.lineCoverageOn(nodep)) {
                     UINFO(4, "   COVER-half-el: " << nodep);
@@ -699,8 +756,9 @@ class CoverageVisitor final : public VNVisitor {
                         linesCov(elseState, nodep), 1};
                     m_modp->addStmtsp(elseDeclp);
 
-                    nodep->addElsesp(newCoverInc(nodep->fileline(), elseDeclp,
-                                                 traceNameForLine(nodep, "else")));
+                    nodep->addElsesp(coverageAtEntry(
+                        nodep->elsesp(), newCoverInc(nodep->fileline(), elseDeclp,
+                                                     traceNameForLine(nodep, "else"))));
                 }
             }
             m_state = lastState;
@@ -709,6 +767,12 @@ class CoverageVisitor final : public VNVisitor {
         m_ifCond = true;
         iterateAndNextNull(nodep->condp());
         UINFO(9, " done HANDLE " << m_state.m_handle << " for " << nodep);
+        splitAfterJump(nodep);
+    }
+    void visit(AstCase* nodep) override {
+        iterateChildren(nodep);
+        lineTrack(nodep);
+        splitAfterJump(nodep);
     }
     void visit(AstCaseItem* nodep) override {
         // We don't add an explicit "default" coverage if not provided,
@@ -725,8 +789,9 @@ class CoverageVisitor final : public VNVisitor {
                     = new AstCoverOtherDecl{nodep->fileline(), "v_line/" + m_modp->prettyName(),
                                             "case", linesCov(m_state, nodep), 0};
                 m_modp->addStmtsp(declp);
-                nodep->addStmtsp(
-                    newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "case")));
+                nodep->addStmtsp(coverageAtEntry(
+                    nodep->stmtsp(),
+                    newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "case"))));
             }
         }
     }
@@ -779,6 +844,10 @@ class CoverageVisitor final : public VNVisitor {
     }
 
     void visit(AstBegin* nodep) override {
+        if (nodep->user4()) {
+            iterateProcedure(nodep);
+            return;
+        }
         // Record the hierarchy of any named begins, so we can apply to user
         // coverage points.  This is because there may be cov points inside
         // generate blocks; each point should get separate consideration.
@@ -794,6 +863,7 @@ class CoverageVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
         lineTrack(nodep);
+        splitAfterJump(nodep);
     }
 
     void abortExprCoverage() {
@@ -812,6 +882,39 @@ class CoverageVisitor final : public VNVisitor {
         return true;
     }
 
+    static bool needsExprSample(AstNodeExpr* const nodep) {
+        return !nodep->isPure() || nodep->exists([](const AstNodeExpr* const exprp) {
+            return VN_IS(exprp, NodeFTaskRef) || exprp->isSystemFunc();
+        });
+    }
+
+    AstVar* getExprSampleVar(AstNodeExpr* const exprp, AstNodeExpr* const keyp) {
+        const auto pair = m_exprTemps.emplace(keyp, nullptr);
+        if (pair.second) {
+            FileLine* const fl = exprp->fileline();
+            // AST hashes include design-specific type identities. Keep library coverage
+            // temporaries stable when unrelated consumer types are elaborated.
+            const string name = v3Global.opt.outputGroupsLibrary() > 0
+                                    ? m_exprTempNames.getStable(exprp)
+                                    : m_exprTempNames.get(exprp);
+            AstVar* const varp = new AstVar{fl, VVarType::MODULETEMP, name, exprp->dtypep()};
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            pair.first->second = varp;
+            if (m_ftaskp) {
+                varp->funcLocal(true);
+                m_ftaskp->stmtsp()->addHereThisAsNext(varp);
+            } else {
+                m_modp->stmtsp()->addHereThisAsNext(varp);
+            }
+            VNRelinker relinkHandle;
+            exprp->unlinkFrBack(&relinkHandle);
+            relinkHandle.relink(new AstExprStmt{
+                fl, new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp},
+                new AstVarRef{fl, varp, VAccess::READ}});
+        }
+        return pair.first->second;
+    }
+
     void addExprCoverInc(AstNodeExpr* nodep, int start = 0) {
         FileLine* const fl = nodep->fileline();
         int count = start;
@@ -824,28 +927,8 @@ class CoverageVisitor final : public VNVisitor {
                 comment += (first ? "" : " && ") + term.m_emitV
                            + "==" + (term.m_objective ? "1" : "0");
                 AstNodeExpr* covExprp = nullptr;
-                if (VN_IS(term.m_exprp, FuncRef) || term.m_exprp->isSystemFunc()) {
-                    AstNodeExpr* const frefp = term.m_exprp;
-                    AstNodeDType* const dtypep = frefp->dtypep();
-                    const auto pair = m_funcTemps.emplace(frefp, nullptr);
-                    AstVar* varp = pair.first->second;
-                    if (pair.second) {
-                        varp = new AstVar{fl, VVarType::MODULETEMP, m_exprTempNames.get(frefp),
-                                          dtypep};
-                        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-                        pair.first->second = varp;
-                        if (m_ftaskp) {
-                            varp->funcLocal(true);
-                            m_ftaskp->stmtsp()->addHereThisAsNext(varp);
-                        } else {
-                            m_modp->stmtsp()->addHereThisAsNext(varp);
-                        }
-                        VNRelinker relinkHandle;
-                        frefp->unlinkFrBack(&relinkHandle);
-                        relinkHandle.relink(new AstExprStmt{
-                            fl, new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, frefp},
-                            new AstVarRef{fl, varp, VAccess::READ}});
-                    }
+                if (needsExprSample(term.m_exprp)) {
+                    AstVar* const varp = getExprSampleVar(term.m_exprp, term.m_exprp);
                     covExprp = new AstVarRef{fl, varp, VAccess::READ};
                 } else {
                     covExprp = term.m_exprp->cloneTree(false);
@@ -877,6 +960,10 @@ class CoverageVisitor final : public VNVisitor {
         if (!m_state.exprCoverageOn(nodep) || nodep->dtypep()->width() != 1 || !m_exprStmtsp) {
             return;
         }
+        // Adding function-sampling temporaries before the current statement can make the
+        // iterator revisit its enclosing block. Do not instrument the expression again:
+        // its cached-call wrappers would otherwise be cloned into coverage conditions.
+        if (nodep->user3SetOnce()) return;
 
         UASSERT_OBJ(m_seeking == NONE, nodep, "recursively covering expressions is not expected");
         UASSERT_OBJ(m_exprs.empty(), nodep, "unexpected expression coverage garbage");
@@ -952,7 +1039,10 @@ class CoverageVisitor final : public VNVisitor {
                 // not be flagged as redundant or impossible, however the results will
                 // still be valid, albeit messier
                 for (const CoverTerm& term : l) {
-                    if (const AstVarRef* const refp = VN_CAST(term.m_exprp, VarRef)) {
+                    // Separate calls can return different values, even with identical text.
+                    if (needsExprSample(term.m_exprp)) {
+                        // Do not use this occurrence to deduplicate a different call.
+                    } else if (const AstVarRef* const refp = VN_CAST(term.m_exprp, VarRef)) {
                         varps[term.m_objective].insert(refp->varp());
                     } else {
                         strs[term.m_objective].insert(term.m_emitV);
@@ -962,7 +1052,10 @@ class CoverageVisitor final : public VNVisitor {
                 bool impossible = false;
                 for (const CoverTerm& term : r) {
                     bool redundant = false;
-                    if (const AstNodeVarRef* const refp = VN_CAST(term.m_exprp, NodeVarRef)) {
+                    if (needsExprSample(term.m_exprp)) {
+                        // Sample each occurrence independently.
+                    } else if (const AstNodeVarRef* const refp
+                               = VN_CAST(term.m_exprp, NodeVarRef)) {
                         if (varps[term.m_objective].find(refp->varp())
                             != varps[term.m_objective].end())
                             redundant = true;
@@ -1043,6 +1136,9 @@ class CoverageVisitor final : public VNVisitor {
 
     template <typename T_Oper>
     void exprReduce(AstNodeUniop* nodep) {
+        if (m_seeking == NONE && m_state.exprCoverageOn(nodep) && m_exprStmtsp
+            && nodep->user3SetOnce())
+            return;
         if (m_seeking != ABORTED) {
             FileLine* const fl = nodep->fileline();
             AstNodeExpr* const lhsp = nodep->lhsp();
@@ -1054,10 +1150,21 @@ class CoverageVisitor final : public VNVisitor {
                       ? (width < 64 ? size_t{0x1} << width : std::numeric_limits<size_t>::max())
                       : width + 1;
             if (checkMaxExprs(expected)) return;
+            // Unrolling a reduction must not clone calls from its operand. Sample the
+            // actual operand at its original evaluation point and inspect that value.
+            AstVar* const samplep
+                = m_state.exprCoverageOn(nodep) && m_exprStmtsp && needsExprSample(lhsp)
+                      ? getExprSampleVar(lhsp, nodep)
+                      : nullptr;
+            const auto newOperand = [&]() -> AstNodeExpr* {
+                return samplep
+                           ? static_cast<AstNodeExpr*>(new AstVarRef{fl, samplep, VAccess::READ})
+                           : lhsp->cloneTree(false);
+            };
             AstNodeExpr* unrolledp = new AstSel{
-                fl, lhsp->cloneTree(false), new AstConst{fl, static_cast<uint32_t>(width - 1)}, 1};
+                fl, newOperand(), new AstConst{fl, static_cast<uint32_t>(width - 1)}, 1};
             for (int bit = width - 2; bit >= 0; bit--) {
-                AstSel* const selp = new AstSel{fl, lhsp->cloneTree(false),
+                AstSel* const selp = new AstSel{fl, newOperand(),
                                                 new AstConst{fl, static_cast<uint32_t>(bit)}, 1};
                 unrolledp = new T_Oper{fl, selp, unrolledp};
             }

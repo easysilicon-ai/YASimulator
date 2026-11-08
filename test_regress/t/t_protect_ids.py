@@ -7,6 +7,8 @@
 # SPDX-FileCopyrightText: 2024 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import xml.etree.ElementTree as ET
+
 import vltest_bootstrap
 
 test.scenarios('vlt_all')
@@ -24,6 +26,12 @@ test.compile(verilator_flags2=[
 ])
 
 test.execute()
+
+mapping = ET.parse(test.obj_dir + "/" + test.vm_prefix + "__idmap.xml")
+original_names = [entry.attrib['to'] for entry in mapping.getroot().findall('map')]
+for expected_name in ['secret_<', "\"'{", '}>']:
+    if expected_name not in original_names:
+        test.error('Identifier map did not round-trip escaped identifier characters')
 
 # 'to="PS"' indicates means we probably mis-protected something already protected
 # Use --debug-protect to assist debugging these

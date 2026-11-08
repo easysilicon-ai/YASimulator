@@ -303,6 +303,20 @@ class GateBuildVisitor final : public VNVisitorConst {
         if (nodep->access().isWriteOrRW()) m_graphp->addEdge(m_logicVertexp, vVtxp, 1);
         if (nodep->access().isReadOrRW()) m_graphp->addEdge(vVtxp, m_logicVertexp, 1);
     }
+    void visit(AstMemberSel* nodep) override {
+        if (m_logicVertexp) {
+            // Class and virtual-interface handles can alias without sharing a VarScope.
+            // A member write is observable even when this handle has no consumers.
+            const AstNodeDType* const dtypep = nodep->fromp()->dtypep()->skipRefp();
+            const AstIfaceRefDType* const ifacep = VN_CAST(dtypep, IfaceRefDType);
+            if (nodep->access().isWriteOrRW()
+                && (VN_IS(dtypep, ClassRefDType) || (ifacep && ifacep->isVirtual()))) {
+                m_logicVertexp->setConsumed("Aliased member write");
+            }
+            checkNode(nodep);
+        }
+        iterateChildrenConst(nodep);
+    }
     void visit(AstConcat* nodep) override {
         UASSERT_OBJ(!(VN_IS(nodep->backp(), NodeAssign)
                       && VN_AS(nodep->backp(), NodeAssign)->lhsp() == nodep),

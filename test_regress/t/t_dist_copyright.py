@@ -25,6 +25,7 @@ EXEMPT_FILES_LIST = """
     LICENSE
     LICENSES/
     REUSE.toml
+    cache/library/
     ci/ci-win-compile.ps1
     ci/ci-win-test.ps1
     ci/docker/buildenv/wavetools.conf

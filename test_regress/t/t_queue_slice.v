@@ -19,6 +19,7 @@ module t;
     int i;
     int qi[$:5];
     int ri[$];
+    bit [94:0] wide_count;
 
     q.push_front("non-empty");
     i = q.size();
@@ -57,6 +58,11 @@ module t;
     `checkp(q, "'{\"ins0\", \"q\", \"ins2\", \"c\", \"d\", \"e\", \"f\"}");
 
     // Slicing
+    wide_count = 4;
+    ri = '{10, 20, 30, 40, 50};
+    ri = ri[0 : wide_count-1];
+    `checkh(ri.size(), 4);
+    `checkh(ri[3], 40);
     q = '{"q", "b", "c", "d", "e", "f"};
     q = q[-1:0];
     `checkp(q, "'{\"q\"}");

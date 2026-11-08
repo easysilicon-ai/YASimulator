@@ -31,9 +31,253 @@
 #include "V3Stats.h"
 #include "V3UniqueNames.h"
 
+#include <algorithm>
+#include <limits>
+#include <unordered_map>
+#include <vector>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 constexpr int STATIC_CONST_MIN_WIDTH = 256;  // Minimum size to extract to static constant
+
+//######################################################################
+// Narrow the lifetime of compiler-generated temporaries.  They are initially declared at
+// function entry because subsequent passes can expand one AST statement into several C++
+// statements.  Run this visitor only after those transformations are complete, then move each
+// temporary into a C++ scope spanning its first through last top-level use.  Overlapping lifetimes
+// share a scope so references never escape their declaration.
+
+class LiftedTempScopeVisitor final : public VNVisitor {
+    struct VarInfo final {
+        AstVar* m_varp;
+        size_t m_first = std::numeric_limits<size_t>::max();
+        size_t m_last = 0;
+        size_t m_refs = 0;
+        bool m_escapesCoroutine = false;
+    };
+    struct Group final {
+        size_t m_first;
+        size_t m_last;
+    };
+
+    VDouble0 m_scopedVars;  // Statistic tracking
+
+    static AstNode* nestedStmtsp(AstNode* const stmtp) {
+        if (AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
+            return beginp->stmtsp();
+        } else if (AstCLocalScope* const scopep = VN_CAST(stmtp, CLocalScope)) {
+            return scopep->stmtsp();
+        } else if (AstJumpBlock* const blockp = VN_CAST(stmtp, JumpBlock)) {
+            return blockp->stmtsp();
+        }
+        return nullptr;
+    }
+
+    void scopeStmtList(AstNode* const headp, const std::vector<AstVar*>& candidates) {
+        if (!headp || candidates.empty()) return;
+
+        std::vector<VarInfo> vars;
+        std::unordered_map<const AstVar*, size_t> varToIndex;
+        for (AstVar* const varp : candidates) {
+            const size_t index = vars.size();
+            vars.push_back({varp});
+            varToIndex.emplace(varp, index);
+        }
+
+        std::vector<AstNode*> stmtps;
+        for (AstNode* stmtp = headp; stmtp; stmtp = stmtp->nextp()) {
+            if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (varToIndex.find(varp) != varToIndex.end()) continue;
+            }
+            stmtps.push_back(stmtp);
+        }
+        if (stmtps.empty()) return;
+
+        // Non-candidate declarations must retain their existing scope. A temporary whose
+        // lifetime crosses one cannot introduce a block around that declaration.
+        std::vector<size_t> declarations(stmtps.size() + 1, 0);
+        for (size_t i = 0; i < stmtps.size(); ++i) {
+            declarations[i + 1] = declarations[i] + VN_IS(stmtps[i], Var);
+        }
+
+        for (size_t stmtIndex = 0; stmtIndex < stmtps.size(); ++stmtIndex) {
+            stmtps[stmtIndex]->foreach([&](const AstNodeVarRef* const refp) {
+                const auto it = varToIndex.find(refp->varp());
+                if (it == varToIndex.end()) return;
+                VarInfo& info = vars[it->second];
+                info.m_first = std::min(info.m_first, stmtIndex);
+                info.m_last = std::max(info.m_last, stmtIndex);
+                ++info.m_refs;
+                // A spawned coroutine can retain references to its arguments after the C++
+                // call expression returns.  Keep such temporaries in the caller's coroutine
+                // frame instead of narrowing them to a block around the spawn.  Awaited calls
+                // complete before their surrounding scope exits and do not need this guard.
+                for (const AstNode* backp = refp->backp(); backp && backp != stmtps[stmtIndex];
+                     backp = backp->backp()) {
+                    const AstNodeCCall* const callp = VN_CAST(backp, NodeCCall);
+                    if (callp && callp->funcp()->isCoroutine()
+                        && !VN_IS(callp->backp(), CAwait)) {
+                        info.m_escapesCoroutine = true;
+                        break;
+                    }
+                }
+            });
+        }
+
+        // AstBegin declarations are emitted before its statement list. Do not move a temporary
+        // into that list when a declaration initializer references it.
+        std::vector<bool> referencedInDecl(vars.size(), false);
+        for (AstNode* const stmtp : stmtps) {
+            AstBegin* const beginp = VN_CAST(stmtp, Begin);
+            if (!beginp || !beginp->declsp()) continue;
+            beginp->declsp()->foreachAndNext([&](const AstNodeVarRef* const refp) {
+                const auto it = varToIndex.find(refp->varp());
+                if (it != varToIndex.end()) referencedInDecl[it->second] = true;
+            });
+        }
+
+        // A begin, compiler-created local scope, or jump block does not alter when statements
+        // inside it execute. If all references to a temporary are in one such statement, descend
+        // into its statement list so a single outer block cannot make thousands of unrelated
+        // temporaries share one C++ lifetime.
+        std::vector<bool> descended(vars.size(), false);
+        std::vector<std::vector<AstVar*>> nestedVars(stmtps.size());
+        for (size_t varIndex = 0; varIndex < vars.size(); ++varIndex) {
+            const VarInfo& info = vars[varIndex];
+            if (info.m_escapesCoroutine
+                || info.m_first == std::numeric_limits<size_t>::max()
+                || info.m_first != info.m_last || referencedInDecl[varIndex]) {
+                continue;
+            }
+            if (!nestedStmtsp(stmtps[info.m_first])) continue;
+            nestedVars[info.m_first].push_back(info.m_varp);
+            descended[varIndex] = true;
+        }
+        for (size_t stmtIndex = 0; stmtIndex < stmtps.size(); ++stmtIndex) {
+            if (nestedVars[stmtIndex].empty()) continue;
+            scopeStmtList(nestedStmtsp(stmtps[stmtIndex]), nestedVars[stmtIndex]);
+        }
+
+        // A temporary used exclusively in one arm of an if can be declared in that arm. This is
+        // particularly important for large case statements, which are lowered to if/else chains
+        // before this pass. Keep condition temporaries outside, and do not descend when a
+        // temporary is referenced by both arms.
+        for (size_t stmtIndex = 0; stmtIndex < stmtps.size(); ++stmtIndex) {
+            AstIf* const ifp = VN_CAST(stmtps[stmtIndex], If);
+            if (!ifp) continue;
+            std::vector<size_t> condRefs(vars.size(), 0);
+            std::vector<size_t> thenRefs(vars.size(), 0);
+            ifp->condp()->foreach([&](const AstNodeVarRef* const refp) {
+                const auto it = varToIndex.find(refp->varp());
+                if (it != varToIndex.end()) ++condRefs[it->second];
+            });
+            if (ifp->thensp()) {
+                ifp->thensp()->foreachAndNext([&](const AstNodeVarRef* const refp) {
+                    const auto it = varToIndex.find(refp->varp());
+                    if (it != varToIndex.end()) ++thenRefs[it->second];
+                });
+            }
+            std::vector<AstVar*> thenVars;
+            std::vector<AstVar*> elseVars;
+            for (size_t varIndex = 0; varIndex < vars.size(); ++varIndex) {
+                const VarInfo& info = vars[varIndex];
+                if (info.m_escapesCoroutine || descended[varIndex]
+                    || info.m_first != stmtIndex
+                    || info.m_first != info.m_last || condRefs[varIndex]) {
+                    continue;
+                }
+                UASSERT_OBJ(info.m_refs >= thenRefs[varIndex], info.m_varp,
+                            "More references in if arm than enclosing statement");
+                const bool inThen = thenRefs[varIndex] != 0;
+                const bool inElse = info.m_refs != thenRefs[varIndex];
+                if (inThen == inElse) continue;
+                (inThen ? thenVars : elseVars).push_back(info.m_varp);
+                descended[varIndex] = true;
+            }
+            scopeStmtList(ifp->thensp(), thenVars);
+            scopeStmtList(ifp->elsesp(), elseVars);
+        }
+
+        std::vector<size_t> referenced;
+        for (size_t i = 0; i < vars.size(); ++i) {
+            if (!vars[i].m_escapesCoroutine && !descended[i]
+                && vars[i].m_first != std::numeric_limits<size_t>::max()
+                && declarations[vars[i].m_first] == declarations[vars[i].m_last + 1]) {
+                referenced.push_back(i);
+            }
+        }
+        std::stable_sort(
+            referenced.begin(), referenced.end(), [&](const size_t lhs, const size_t rhs) {
+                if (vars[lhs].m_first != vars[rhs].m_first) {
+                    return vars[lhs].m_first < vars[rhs].m_first;
+                }
+                return vars[lhs].m_last < vars[rhs].m_last;
+            });
+
+        std::vector<Group> groups;
+        for (const size_t index : referenced) {
+            const VarInfo& info = vars[index];
+            if (groups.empty() || info.m_first > groups.back().m_last) {
+                groups.push_back({info.m_first, info.m_last});
+            } else {
+                groups.back().m_last = std::max(groups.back().m_last, info.m_last);
+            }
+        }
+        if (groups.empty()) return;
+
+        std::vector<size_t> varGroup(vars.size(), std::numeric_limits<size_t>::max());
+        for (const size_t varIndex : referenced) {
+            const VarInfo& info = vars[varIndex];
+            for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
+                const Group& group = groups[groupIndex];
+                if (group.m_first <= info.m_first && info.m_last <= group.m_last) {
+                    varGroup[varIndex] = groupIndex;
+                    break;
+                }
+            }
+        }
+
+        for (size_t groupIndex = groups.size(); groupIndex-- > 0;) {
+            const Group& group = groups[groupIndex];
+            AstNode* const firstp = stmtps[group.m_first];
+            AstCLocalScope* const scopep = new AstCLocalScope{firstp->fileline(), nullptr};
+            firstp->addHereThisAsNext(scopep);
+            for (size_t varIndex = 0; varIndex < vars.size(); ++varIndex) {
+                if (varGroup[varIndex] != groupIndex) continue;
+                scopep->addStmtsp(vars[varIndex].m_varp->unlinkFrBack());
+                ++m_scopedVars;
+            }
+            for (size_t stmtIndex = group.m_first; stmtIndex <= group.m_last; ++stmtIndex) {
+                scopep->addStmtsp(stmtps[stmtIndex]->unlinkFrBack());
+            }
+        }
+    }
+
+    void scopeTemps(AstCFunc* const funcp) {
+        std::vector<AstVar*> vars;
+        const auto addVar = [&](AstVar* const varp) {
+            if (varp->liftedTemp() || varp->isStatementTemp()) vars.push_back(varp);
+        };
+        for (AstNode* nodep = funcp->varsp(); nodep; nodep = nodep->nextp()) {
+            if (AstVar* const varp = VN_CAST(nodep, Var)) addVar(varp);
+        }
+        for (AstNode* stmtp = funcp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (varp->liftedTemp()) addVar(varp);
+            }
+        }
+        scopeStmtList(funcp->stmtsp(), vars);
+    }
+
+    void visit(AstCFunc* nodep) override { scopeTemps(nodep); }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit LiftedTempScopeVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~LiftedTempScopeVisitor() override {
+        V3Stats::addStat("Optimizations, Lifted temporaries scoped", m_scopedVars);
+    }
+};
 
 //######################################################################
 // Premit state, as a visitor of each AstNode
@@ -47,12 +291,23 @@ class PremitVisitor final : public VNVisitor {
     // STATE - across all visitors
     VDouble0 m_extractedToConstPool;  // Statistic tracking
     VDouble0 m_temporaryVarsCreated;  // Statistic tracking
+    VDouble0 m_temporaryVarsReused;  // Statistic tracking
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
     size_t m_tmpVarCnt = 0;  // Number of temporary variables created inside a function
     AstNode* m_stmtp = nullptr;  // Current statement
     bool m_assignLhs = false;  // Inside assignment lhs, don't breakup extracts
+    // String temporaries are default-constructed C++ objects.  Reuse slots between statements
+    // instead of asking the C++ compiler to color thousands of mutually exclusive stack slots.
+    // Each complete expression statement has independent use counts.  AstExprStmt nodes and
+    // statements created while lowering an expression retain their enclosing root, because an
+    // earlier formatting argument can remain live while a later argument is evaluated.
+    std::unordered_map<const AstNodeDType*, std::vector<AstVar*>> m_stringTempPool;
+    std::unordered_map<const AstNode*, std::unordered_map<const AstNodeDType*, size_t>>
+        m_stringTempPoolUses;
+    AstNode* m_tempRootp = nullptr;
+    bool m_tempRootLocked = false;
 
     // METHODS
     bool needsTemp(AstNodeExpr* nodep) {
@@ -61,7 +316,12 @@ class PremitVisitor final : public VNVisitor {
         if (nodep->user1SetOnce()) return false;  // Already processed
         if (!nodep->isWide()) return false;  // Not wide
         if (m_assignLhs) return false;  // This is an lvalue!
-        UASSERT_OBJ(!VN_IS(nodep->firstAbovep(), ArraySel), nodep, "Should have been ignored");
+        // AstArraySel emits as pointer arithmetic, so its array operand must stay in place.
+        // Its index operand is an ordinary expression and wide operations there still need a
+        // temporary before C++ emission.
+        if (const AstArraySel* const arrayselp = VN_CAST(nodep->firstAbovep(), ArraySel)) {
+            if (arrayselp->fromp() == nodep) return false;
+        }
         return true;
     }
 
@@ -90,11 +350,26 @@ class PremitVisitor final : public VNVisitor {
     // Create a new temporary that can hold the value of the given expression
     AstVar* newTmpFor(AstNodeExpr* nodep) {
         FileLine* const flp = nodep->fileline();
+
+        if (nodep->isString()) {
+            const AstNodeDType* const dtypep = nodep->dtypep();
+            const AstNode* const rootp = m_tempRootp ? m_tempRootp : m_stmtp;
+            UASSERT_OBJ(rootp, nodep, "String temporary created outside a statement");
+            size_t& used = m_stringTempPoolUses[rootp][dtypep];
+            std::vector<AstVar*>& pool = m_stringTempPool[dtypep];
+            if (used < pool.size()) {
+                ++m_temporaryVarsReused;
+                return pool[used++];
+            }
+            ++used;
+        }
+
         const std::string name = "__Vtemp_" + std::to_string(++m_tmpVarCnt);
         AstVar* const varp = new AstVar{flp, VVarType::STMTTEMP, name, nodep->dtypep()};
         varp->funcLocal(true);
         varp->noReset(true);
         m_cfuncp->addVarsp(varp);
+        if (nodep->isString()) m_stringTempPool[nodep->dtypep()].push_back(varp);
         ++m_temporaryVarsCreated;
         return varp;
     }
@@ -136,6 +411,41 @@ class PremitVisitor final : public VNVisitor {
 
         // Return the temporary variable
         return varp;
+    }
+
+    void iterateLazy(AstNodeExpr* const nodep) {
+        if (!m_stmtp) {
+            iterate(nodep);
+            return;
+        }
+        // Keep any extracted formatting arguments or wide operands inside the expression's
+        // conditional evaluation. Declarations stay outside the expression lambda, but reads
+        // cannot move outside the conditional branch.
+        FileLine* const flp = nodep->fileline();
+        AstBegin* const anchorp = new AstBegin{flp, "", nullptr, true};
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        AstExprStmt* const wrapperp = new AstExprStmt{flp, anchorp, nodep};
+        relinker.relink(wrapperp);
+        {
+            VL_RESTORER(m_stmtp);
+            m_stmtp = anchorp;
+            iterate(nodep);
+        }
+        anchorp->unlinkFrBack();
+        VL_DO_DANGLING(pushDeletep(anchorp), anchorp);
+        if (!wrapperp->stmtsp()) {
+            wrapperp->replaceWith(wrapperp->resultp()->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(wrapperp), wrapperp);
+        } else {
+            VIsCached::clearCacheTree();
+        }
+    }
+
+    void visitLazyLogical(AstNodeBiop* const nodep) {
+        iterateAndNextNull(nodep->lhsp());
+        iterateLazy(nodep->rhsp());
+        checkNode(nodep);
     }
 
     void visitShift(AstNodeBiop* nodep) {
@@ -205,8 +515,14 @@ class PremitVisitor final : public VNVisitor {
         UASSERT_OBJ(!m_cfuncp, nodep, "Should not nest");
         VL_RESTORER(m_cfuncp);
         VL_RESTORER(m_tmpVarCnt);
+        VL_RESTORER_CLEAR(m_stringTempPool);
+        VL_RESTORER_CLEAR(m_stringTempPoolUses);
+        VL_RESTORER(m_tempRootp);
+        VL_RESTORER(m_tempRootLocked);
         m_cfuncp = nodep;
         m_tmpVarCnt = 0;
+        m_tempRootp = nullptr;
+        m_tempRootLocked = false;
         iterateChildren(nodep);
     }
 
@@ -216,8 +532,10 @@ class PremitVisitor final : public VNVisitor {
     if ((stmtp)->user1SetOnce()) return; \
     VL_RESTORER(m_assignLhs); \
     VL_RESTORER(m_stmtp); \
+    VL_RESTORER(m_tempRootp); \
     m_assignLhs = false; \
-    m_stmtp = (stmtp);
+    m_stmtp = (stmtp); \
+    if (!m_tempRootLocked) m_tempRootp = (stmtp);
 
     void visit(AstNodeAssign* nodep) override {
         START_STATEMENT_OR_RETURN(nodep);
@@ -308,6 +626,9 @@ class PremitVisitor final : public VNVisitor {
         iterateChildren(nodep);
         checkNode(nodep);
     }
+    void visit(AstLogAnd* nodep) override { visitLazyLogical(nodep); }
+    void visit(AstLogIf* nodep) override { visitLazyLogical(nodep); }
+    void visit(AstLogOr* nodep) override { visitLazyLogical(nodep); }
     void visit(AstRand* nodep) override {
         iterateChildren(nodep);
         checkNode(nodep);
@@ -405,10 +726,16 @@ class PremitVisitor final : public VNVisitor {
             // Splitting to multiple statements can change purity
             VIsCached::clearCacheTree();
             // Iterate the resulting assignments
-            iterate(ifp);
+            {
+                VL_RESTORER(m_tempRootLocked);
+                m_tempRootLocked = true;
+                iterate(ifp);
+            }
             return;
         }
-        iterateChildren(nodep);
+        iterateAndNextNull(nodep->condp());
+        iterateLazy(nodep->thenp());
+        iterateLazy(nodep->elsep());
     }
     void visit(AstSFormatF* nodep) override {
         iterateChildren(nodep);
@@ -429,6 +756,33 @@ class PremitVisitor final : public VNVisitor {
             }
         }
     }
+    void visit(AstCExpr* nodep) override {
+        // Statement fragments in an expression lambda execute while its enclosing
+        // formatting arguments are still live. They must share the same temporary
+        // allocation root rather than reusing those arguments' string slots.
+        VL_RESTORER(m_tempRootp);
+        VL_RESTORER(m_tempRootLocked);
+        if (!m_tempRootp) m_tempRootp = nodep;
+        m_tempRootLocked = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstExprStmt* nodep) override {
+        VL_RESTORER(m_tempRootp);
+        VL_RESTORER(m_tempRootLocked);
+        if (!m_tempRootp) m_tempRootp = nodep;
+        m_tempRootLocked = true;
+        iterateAndNextNull(nodep->stmtsp());
+        AstBegin* const anchorp = new AstBegin{nodep->fileline(), "", nullptr, true};
+        nodep->addStmtsp(anchorp);
+        {
+            VL_RESTORER(m_stmtp);
+            m_stmtp = anchorp;
+            iterate(nodep->resultp());
+        }
+        anchorp->unlinkFrBack();
+        VL_DO_DANGLING(pushDeletep(anchorp), anchorp);
+        VIsCached::clearCacheTree();
+    }
 
     //--------------------
     // Default: Just iterate
@@ -443,6 +797,7 @@ public:
                          m_extractedToConstPool);
         V3Stats::addStat("Optimizations, Prelim temporary variables created",
                          m_temporaryVarsCreated);
+        V3Stats::addStat("Optimizations, Prelim temporary variables reused", m_temporaryVarsReused);
     }
 };
 
@@ -453,4 +808,10 @@ void V3Premit::premitAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { PremitVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("premit", 0, dumpTreeEitherLevel() >= 3);
+}
+
+void V3Premit::scopeTemps(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { LiftedTempScopeVisitor{nodep}; }
+    V3Global::dumpCheckGlobalTree("scopeTemps", 0, dumpTreeEitherLevel() >= 3);
 }

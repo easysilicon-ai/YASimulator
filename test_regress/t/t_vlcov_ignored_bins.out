@@ -1,0 +1,33 @@
+$ summary before merge
+Coverage Summary:
+  line       : 0.0% (0/0)
+  toggle     : 0.0% (0/0)
+  branch     : 0.0% (0/0)
+  expr       : 0.0% (0/0)
+  fsm_state  : 0.0% (0/0)
+  fsm_arc    : 0.0% (0/0)
+  covergroup : 33.3% (1/3)
+
+$ summary and hierarchy after merge
+Coverage Summary:
+  line       : 0.0% (0/0)
+  toggle     : 0.0% (0/0)
+  branch     : 0.0% (0/0)
+  expr       : 0.0% (0/0)
+  fsm_state  : 0.0% (0/0)
+  fsm_arc    : 0.0% (0/0)
+  covergroup : 66.7% (2/3)
+Hierarchy Coverage Summary:
+  tb
+    covergroup : 66.7% (2/3)
+  tb.cg
+    covergroup : 66.7% (2/3)
+Design Unit Coverage Summary:
+  demo
+    covergroup : 66.7% (2/3)
+
+$ rank ignores diagnostic bins
+Tests:
+  Covered,     Rank,  RankPts,  Filename
+        1,        1,        1,  "obj_dist/t_vlcov_ignored_bins/first.dat"
+        1,        2,        1,  "obj_dist/t_vlcov_ignored_bins/second.dat"

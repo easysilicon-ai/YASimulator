@@ -1042,6 +1042,7 @@ void EmitCSyms::emitSymHdr() {
              "  ///< Used by trace routines when tracing multiple models\n");
     }
     if (v3Global.hasEvents()) {
+        puts("uint64_t __Vm_eventGeneration = 0;\n");
         if (v3Global.assignsEvents()) {
             puts("std::vector<VlAssignableEvent> __Vm_triggeredEvents;\n");
         } else {
@@ -1115,6 +1116,7 @@ void EmitCSyms::emitSymHdr() {
     puts("const char* name() const { return TOP.vlNamep; }\n");
 
     if (v3Global.hasEvents()) {
+        puts("uint64_t eventGeneration() const { return __Vm_eventGeneration; }\n");
         if (v3Global.assignsEvents()) {
             puts("void fireEvent(VlAssignableEvent& event) {\n");
         } else {
@@ -1127,6 +1129,7 @@ void EmitCSyms::emitSymHdr() {
             puts("__Vm_triggeredEvents.push_back(&event);\n");
         }
         puts("}\n");
+        puts("++__Vm_eventGeneration;\n");
         puts("event.fire();\n");
         puts("}\n");
         puts("void clearTriggeredEvents() {\n");

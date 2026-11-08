@@ -63,7 +63,8 @@ module t;
 
   covergroup cg_enum;
     cp_enum: coverpoint enum_state {
-      bins idle_to_load_a = (IDLE => LOAD_A);
+      // A single-element concatenation is a legal transition value expression.
+      bins idle_to_load_a = ({IDLE} => {LOAD_A});
       bins load_a_to_load_b = (LOAD_A => LOAD_B);
     }
   endgroup

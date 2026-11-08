@@ -11,8 +11,11 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=['--binary', '--fourstate', '--timing', '-Wno-FUTURE'])
+test.compile(verilator_flags2=['--binary', '--coverage', '--fourstate', '--timing', '-Wno-FUTURE'])
 
-test.execute()
+test.execute(all_run_flags=['+verilator+coverage+file+' + test.obj_dir + '/coverage.dat'])
+
+test.file_grep(test.obj_dir + '/coverage.dat', 'cond_then')
+test.file_grep(test.obj_dir + '/coverage.dat', 'cond_else')
 
 test.passes()

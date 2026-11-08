@@ -174,8 +174,7 @@ class EmitCHeader final : public EmitCConstInit {
                 if (varp->isParam()) {
                     decorateFirst(first, "\n// PARAMETERS\n");
                     UASSERT_OBJ(varp->valuep(), nodep, "No init for a param?");
-                    // Only C++ LiteralTypes can be constexpr
-                    const bool canBeConstexpr = varp->dtypep()->isLiteralType();
+                    const bool canBeConstexpr = EmitCConstInit::paramCanBeConstexpr(varp);
                     putns(varp, "static ");
                     puts(canBeConstexpr ? "constexpr " : "const ");
                     puts(varp->dtypep()->cType(varp->nameProtect(), false, false));
@@ -202,10 +201,21 @@ class EmitCHeader final : public EmitCConstInit {
             putns(modp, name + "(" + ctorArgs + ");\n");
             putns(modp, "~" + name + "();\n");
         } else {
-            putns(modp, name + "();\n");
-            putns(modp, "~" + name + "();\n");
+            // Keep these tiny operations next to their callers.  On very large designs,
+            // out-of-line definitions scatter construction and destruction across the
+            // entire executable and can cause thousands of major page faults at startup
+            // and shutdown.
+            putns(modp, name + "() = default;\n");
+            putns(modp, "~" + name + "() = default;\n");
             putns(modp, "void ctor(" + ctorArgs + ");\n");
-            putns(modp, "void dtor();\n");
+            if (scSection(modp, VSystemCSectionType::DTOR).first.empty()) {
+                putns(modp, "void dtor() {\n");
+                putns(modp,
+                      "VL_DO_DANGLING(std::free(const_cast<char*>(vlNamep)), vlNamep);\n");
+                puts("}\n");
+            } else {
+                putns(modp, "void dtor();\n");
+            }
         }
         putns(modp, "VL_UNCOPYABLE(" + name + ");\n");
     }
@@ -700,6 +710,7 @@ class EmitCHeader final : public EmitCConstInit {
         const bool reusableLibraryHeader
             = v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp);
         if (v3Global.usesTiming()) puts("#include \"verilated_timing.h\"\n");
+        if (v3Global.usesTiming()) puts("#include \"verilated_trigger_registry.h\"\n");
         if (v3Global.useRandomizeMethods()) puts("#include \"verilated_random.h\"\n");
         // A consumer's use of force must not change otherwise reusable library headers.
         if (v3Global.usesForce() || reusableLibraryHeader)

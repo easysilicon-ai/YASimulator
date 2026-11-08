@@ -26,8 +26,24 @@ module t;
   BasedA bao;
   BasedB bb;
   BasedB bbo;
+  BasedB bb_queue[$];
+  BasedB bb_array[];
+  BasedB bb_assoc[int];
 
   // verilator lint_off CASTCONST
+
+  task automatic cast_assoc_in_fork;
+    BasedB local_derived = new;
+    Base local_b = local_derived;
+    BasedB local_assoc[int];
+    fork
+      begin
+        i = $cast(local_assoc[0], local_b);
+        if (i != 1 || local_assoc[0] == null) $stop;
+      end
+    join_none
+    #1;
+  endtask
 
   initial begin
     a = 1234;
@@ -78,6 +94,18 @@ module t;
     if (i != 0) $stop;
     if (bao != ba) $stop;  // Unchanged
     void'($cast(bao, b));  // Ok as is function
+
+    // A container element is a writable $cast destination.  In particular,
+    // the generated C++ accessor must return a non-const reference.
+    bb_queue.push_back(null);
+    i = $cast(bb_queue[0], b);
+    if (i != 1 || bb_queue[0] != bb) $stop;
+    bb_array = new[1];
+    i = $cast(bb_array[0], b);
+    if (i != 1 || bb_array[0] != bb) $stop;
+    i = $cast(bb_assoc[0], b);
+    if (i != 1 || bb_assoc[0] != bb) $stop;
+    cast_assoc_in_fork();
 
     $write("*-* All Finished *-*\n");
     $finish;

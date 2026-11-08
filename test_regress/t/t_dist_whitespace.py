@@ -28,6 +28,8 @@ def get_source_files():
     for filename in git_files.split():
         if filename == '':
             continue
+        if filename.startswith("cache/library/"):  # Generated binary seed cache
+            continue
         files[filename] = True
     return files
 

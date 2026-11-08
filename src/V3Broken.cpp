@@ -263,6 +263,10 @@ private:
         VL_RESTORER_CLEAR(m_cFuncNames);
         processAndIterate(nodep);
     }
+    void visit(AstMemberSel* nodep) override {
+        processAndIterate(nodep);
+        if (nodep->access().isWriteOrRW()) ++m_nWriteRefs;
+    }
     void visit(AstNodeVarRef* nodep) override {
         processAndIterate(nodep);
         // m_inScope because some Vars have initial variable references without scopes

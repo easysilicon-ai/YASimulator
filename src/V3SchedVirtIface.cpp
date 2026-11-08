@@ -29,6 +29,7 @@
 
 #include "V3AstNodeExpr.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -57,6 +58,9 @@ private:
 
     // Set of (iface, member) pairs written through VIF -- defines which members need triggers
     std::set<IfaceMember, IfaceMemberLess> m_vifWrittenMembers;
+    std::set<IfaceMember, IfaceMemberLess> m_vifReadMembers;
+    std::set<IfaceMember, IfaceMemberLess> m_concreteWrittenMembers;
+    bool m_inStaticInit = false;
     // All candidate VarScopes of interface members (keyed by interface type + member name)
     std::map<IfaceMember, std::vector<AstVarScope*>, IfaceMemberLess> m_candidateVscps;
     std::set<std::pair<IfaceMember, AstVarScope*>> m_seenCandidateVscps;
@@ -79,14 +83,26 @@ private:
 
     // VISITORS
     void visit(AstMemberSel* nodep) override {
-        // Detect writes through VIF: the MemberSel's fromp resolves to a virtual interface type.
-        // Handles both direct VIF access (vif.member) and class chain (obj.vif.member).
-        if (nodep->access().isWriteOrRW()) {
-            AstIfaceRefDType* const dtypep
-                = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
-            if (dtypep && dtypep->isVirtual()) {
-                m_vifWrittenMembers.emplace(dtypep->ifacep(), nodep->varp()->name());
+        if (const AstIfaceRefDType* const dtypep
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+            if (dtypep->isVirtual()) {
+                const IfaceMember member{dtypep->ifacep(), nodep->varp()->name()};
+                if (nodep->access().isWriteOrRW()) m_vifWrittenMembers.insert(member);
+                if (nodep->access().isReadOrRW()) m_vifReadMembers.insert(member);
             }
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstInitialStatic* nodep) override {
+        VL_RESTORER(m_inStaticInit);
+        m_inStaticInit = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        // A DUT/concrete interface writer can also change a virtual reader's payload.
+        if (!m_inStaticInit && nodep->access().isWriteOrRW()) {
+            if (const AstIface* const ifacep = nodep->varp()->sensIfacep())
+                m_concreteWrittenMembers.emplace(ifacep, nodep->varp()->name());
         }
         iterateChildren(nodep);
     }
@@ -107,7 +123,11 @@ private:
         AstVar* const varp = nodep->varp();
         if (varp->isTemp()) return;
         m_vscpsByVar[varp].push_back(nodep);
-        if (const AstIface* const ifacep = varp->sensIfacep()) addCandidateVscp(ifacep, nodep);
+        if (const AstIface* const ifacep = varp->sensIfacep()) {
+            addCandidateVscp(ifacep, nodep);
+            if (varp->isPrimaryInish() || varp->isSigUserRWPublic() || varp->isWrittenByDpi())
+                m_concreteWrittenMembers.emplace(ifacep, varp->name());
+        }
     }
     void visit(AstNodeProcedure* nodep) override {
         // Disable lifetime optimization for variables in AlwaysPost blocks
@@ -134,7 +154,15 @@ private:
 
     // Build final trigger list by intersecting VIF writes with candidate VarScopes
     void buildTriggers() {
-        for (const auto& written : m_vifWrittenMembers) {
+        std::set<IfaceMember, IfaceMemberLess> observedMembers = m_vifWrittenMembers;
+        size_t concreteReadMembers = 0;
+        for (const auto& read : m_vifReadMembers) {
+            if (m_concreteWrittenMembers.count(read) && observedMembers.insert(read).second)
+                ++concreteReadMembers;
+        }
+        V3Stats::addStat("Scheduling, virtual interface read members with concrete writers",
+                         concreteReadMembers);
+        for (const auto& written : observedMembers) {
             const auto it = m_candidateVscps.find(written);
             if (it == m_candidateVscps.end()) continue;
             for (AstVarScope* const vscp : it->second) {
@@ -180,6 +208,50 @@ public:
 };
 
 }  //namespace
+
+VirtIfaceTriggers
+VirtIfaceTriggers::referencedBy(const std::vector<const LogicByScope*>& lbsps,
+                                const std::string& tag) const {
+    std::set<const AstIface*> referencedIfaces;
+    std::set<const AstVarScope*> referencedVscps;
+    const util::LogicCallTree callTree{v3Global.rootp()};
+    for (const LogicByScope* const lbsp : lbsps) {
+        for (const auto& pair : *lbsp) {
+            callTree.foreach(pair.second, [&](AstNode* const nodep, bool) {
+                if (const AstMemberSel* const memberp = VN_CAST(nodep, MemberSel)) {
+                    if (!memberp->access().isReadOrRW()) return;
+                    if (const AstIfaceRefDType* const dtypep
+                        = VN_CAST(memberp->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+                        if (dtypep->isVirtual()) referencedIfaces.emplace(dtypep->ifacep());
+                    }
+                } else if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+                    if (!refp->access().isReadOrRW()) return;
+                    AstVarScope* const vscp = refp->varScopep();
+                    AstVar* const varp = vscp->varp();
+                    if (varp->isVirtIface()) {
+                        const AstIfaceRefDType* const dtypep
+                            = VN_AS(varp->dtypep()->skipRefp(), IfaceRefDType);
+                        referencedIfaces.emplace(dtypep->ifacep());
+                    } else if (varp->sensIfacep()) {
+                        referencedVscps.emplace(vscp);
+                    }
+                }
+            });
+        }
+    }
+
+    VirtIfaceTriggers result;
+    for (const TriggerEntry& entry : m_triggers) {
+        if (referencedIfaces.count(entry.m_ifacep) || referencedVscps.count(entry.m_vscp)) {
+            result.addTrigger(entry.m_ifacep, entry.m_memberp, entry.m_vscp);
+        }
+    }
+    V3Stats::addStat("Scheduling, '" + tag + "' virtual interface triggers",
+                     result.m_triggers.size());
+    V3Stats::addStat("Scheduling, '" + tag + "' virtual interface triggers pruned",
+                     m_triggers.size() - result.m_triggers.size());
+    return result;
+}
 
 VirtIfaceTriggers makeVirtIfaceTriggers(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

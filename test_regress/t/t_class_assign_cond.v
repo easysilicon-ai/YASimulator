@@ -29,6 +29,16 @@ class ExtendExtendCls extends ExtendCls;
   endfunction
 endclass
 
+class Selector;
+  Cls base_value;
+  ExtendCls values[$];
+  bit first;
+  bit second;
+  function Cls select();
+    return first ? base_value : (second ? values[0] : null);
+  endfunction
+endclass
+
 module t;
   typedef ExtendCls ExtendCls_t;
 
@@ -38,6 +48,8 @@ module t;
     automatic ExtendCls_t ext_cls = null;
     automatic AnotherExtendCls an_ext_cls = null;
     automatic ExtendExtendCls ext_ext_cls = null;
+    ExtendCls_t queued[$];
+    Selector selector;
     int r;
 
     cls1 = (cls1 == null) ? cls2 : cls1;
@@ -86,6 +98,22 @@ module t;
     ext_cls = new(3);
     cls1 = (ext_cls == null) ? null : null;
     if (cls1 != null) $stop;
+
+    // A nested null/derived conditional acquires its base type from the outer context.
+    // Its two operands must still be converted to that type before C++'s ?: is emitted.
+    queued.push_back(ext_cls);
+    selector = new;
+    selector.base_value = cls2;
+    selector.values.push_back(ext_cls);
+    for (int i = 0; i < 4; ++i) begin
+      selector.first = i[0];
+      selector.second = i[1];
+      cls1 = i[0] ? cls2 : (i[1] ? queued[0] : null);
+      if (selector.select() != cls1) $stop;
+      if (i[0] && cls1 != cls2) $stop;
+      if (!i[0] && i[1] && cls1 != ext_cls) $stop;
+      if (!i[0] && !i[1] && cls1 != null) $stop;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

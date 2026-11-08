@@ -1,0 +1,12 @@
+__vlAnonCG_indexed.cp.entries[0]: 1
+__vlAnonCG_indexed.cp.entries[1]: 1
+__vlAnonCG_indexed.cp.entries[2]: 1
+__vlAnonCG_mixed.cp.high: 1
+__vlAnonCG_mixed.cp.low: 1
+__vlAnonCG_signed_singleton.cp.minimum: 1
+__vlAnonCG_signed_wide.cp.negative: 1
+__vlAnonCG_signed_wide.cp.nonnegative: 1
+__vlAnonCG_singleton.cp.maximum: 1
+__vlAnonCG_singleton.cp.out_of_domain: 0
+__vlAnonCG_wide.cp.selected: 0
+constructor_singleton.cp.selected: 1

@@ -20,8 +20,14 @@ module t (  /*AUTOARG*/
   output action;
   car_s rsp;
   car_s action;
+  logic [7:0] unpacked_data[2];
+  logic [127:0] wide_index;
+  logic [7:0] indexed_data;
   always @(*) begin
     action = rsp;
+    /* verilator lint_off WIDTHTRUNC */
+    indexed_data = unpacked_data[wide_index % 2];
+    /* verilator lint_on WIDTHTRUNC */
     if (rsp.car_enable == 1'b1) begin
       action.car_rpv[action.car_sn] = 1'b0;  // causing problem
       // OK

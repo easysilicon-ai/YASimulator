@@ -37,7 +37,11 @@
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
 #include "V3Graph.h"
+#include "V3Order.h"
+
+#include <deque>
 #include "V3Sched.h"
+#include "V3SchedClassMember.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -168,6 +172,19 @@ public:
     string dotShape() const override { return varp()->isPrimaryInish() ? "invhouse" : "ellipse"; }
 };
 
+class SchedReplicateMemberVertex final : public SchedReplicateVertex {
+    VL_RTTI_IMPL(SchedReplicateMemberVertex, SchedReplicateVertex)
+    const V3Order::VirtIfaceMember m_member;
+public:
+    SchedReplicateMemberVertex(V3Graph* graphp, const V3Order::VirtIfaceMember& member)
+        : SchedReplicateVertex{graphp}, m_member{member} {
+        addDrivingRegions(INPUT);
+    }
+    string name() const override VL_MT_STABLE {
+        return V3Order::virtIfaceMemberName(m_member);
+    }
+};
+
 class Graph final : public V3Graph {};
 
 //##############################################################################
@@ -175,6 +192,8 @@ class Graph final : public V3Graph {};
 
 std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
     std::unique_ptr<Graph> graphp{new Graph};
+    const util::LogicCallTree callTree{v3Global.rootp()};
+    const util::ClassMemberScopes classMemberScopes{v3Global.rootp()};
 
     // AstVarScope::user1() -> VarVertx
     const VNUser1InUse user1InUse;
@@ -185,6 +204,18 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
 
     const auto addEdge = [&](SchedReplicateVertex* fromp, SchedReplicateVertex* top) {
         new V3GraphEdge{graphp.get(), fromp, top, 1};
+    };
+
+    // A member's contents can be shared by different class, array and direct handles.
+    std::map<V3Order::VirtIfaceMember, SchedReplicateMemberVertex*,
+             V3Order::VirtIfaceMemberLess> memberVertices;
+    const auto getMemberVertex = [&](const AstIface* ifacep, const AstVar* varp) {
+        const V3Order::VirtIfaceMember key{ifacep, varp->name()};
+        const auto inserted = memberVertices.emplace(key, nullptr);
+        if (inserted.second)
+            inserted.first->second = new SchedReplicateMemberVertex{graphp.get(), key};
+        if (varp->isWrittenBySuspendable()) inserted.first->second->addDrivingRegions(ACTIVE);
+        return inserted.first->second;
     };
 
     const auto addLogic = [&](RegionFlags region, AstScope* scopep, AstActive* activep) {
@@ -220,10 +251,26 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
             V3Sched::util::VarScopeSet forceReadEdgeIgnores;
             V3Sched::util::collectForceReadEdgeIgnores(nodep, forceReadEdgeIgnores);
 
-            nodep->foreach([&](AstVarRef* refp) {
-                AstVarScope* const vscp = refp->varScopep();
+            V3Order::VirtIfaceMemberReads memberReads;
+            V3Order::VirtIfaceMemberReads memberWrites;
+            const auto addMemberAccess = [&](const AstIface* ifacep, const AstVar* varp,
+                                             bool read, bool write) {
+                SchedReplicateMemberVertex* const memberp = getMemberVertex(ifacep, varp);
+                const V3Order::VirtIfaceMember key{ifacep, varp->name()};
+                if (write && memberWrites.emplace(key).second) addEdge(lvtxp, memberp);
+                if (read && !senTreep->hasClocked() && memberReads.emplace(key).second)
+                    addEdge(memberp, lvtxp);
+            };
+            const auto addVarAccess = [&](AstVarScope* const vscp, const VAccess access) {
                 SchedReplicateVarVertex* const vvtxp = getVarVertex(vscp);
-                if (refp->access().isReadOrRW() && !vscp->user3SetOnce()
+                if (const AstIface* const ifacep = vscp->varp()->sensIfacep()) {
+                    addMemberAccess(ifacep, vscp->varp(),
+                                    access.isReadOrRW() && readTriggersThisLogic(vscp)
+                                        && !forceReadEdgeIgnores.count(vscp),
+                                    access.isWriteOrRW()
+                                        && !vscp->varp()->ignoreSchedWrite());
+                }
+                if (access.isReadOrRW() && !vscp->user3SetOnce()
                     && readTriggersThisLogic(vscp) && !vscp->user2()
                     && !forceReadEdgeIgnores.count(vscp)) {  //
                     addEdge(vvtxp, lvtxp);
@@ -231,10 +278,31 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
                 // If written, add logic -> var edge
                 // Note: See V3Order for why AlwaysPostponed is safe to be ignored. We ignore it
                 // as otherwise we would end up with a false cycle.
-                if (refp->access().isWriteOrRW() && !refp->varp()->ignoreSchedWrite()
+                if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()
                     && !vscp->user2SetOnce() && !VN_IS(nodep, AlwaysPostponed)) {  //
                     addEdge(lvtxp, vvtxp);
                 }
+            };
+            callTree.foreach(nodep, [&](AstNode* const itemp,
+                                                           bool inCalledFunc) {
+                if (const AstMemberSel* const memberp = VN_CAST(itemp, MemberSel)) {
+                    if (const std::vector<AstVarScope*>* const scopesp
+                        = classMemberScopes.find(memberp->varp())) {
+                        for (AstVarScope* const vscp : *scopesp) {
+                            addVarAccess(vscp, memberp->access());
+                        }
+                    }
+                    if (const AstIfaceRefDType* const dtypep
+                        = VN_CAST(memberp->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+                        if (dtypep->isVirtual())
+                            addMemberAccess(dtypep->ifacep(), memberp->varp(),
+                                            memberp->access().isReadOrRW(),
+                                            memberp->access().isWriteOrRW());
+                    }
+                }
+                AstVarRef* const refp = VN_CAST(itemp, VarRef);
+                if (!refp || (inCalledFunc && refp->varp()->isFuncLocal())) return;
+                addVarAccess(refp->varScopep(), refp->access());
             });
         }
     };
@@ -248,25 +316,32 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
     return graphp;
 }
 
-void propagateDrivingRegions(SchedReplicateVertex* vtxp) {
-    // Note: The graph is always acyclic, so the recursion will terminate
-
-    // Nothing to do if already visited
-    if (vtxp->user()) return;
-
-    // Compute union of driving regions of all inputs
-    uint8_t drivingRegions = 0;
-    for (V3GraphEdge& edge : vtxp->inEdges()) {
-        SchedReplicateVertex* const srcp = edge.fromp()->as<SchedReplicateVertex>();
-        propagateDrivingRegions(srcp);
-        drivingRegions |= srcp->drivingRegions();
+void propagateDrivingRegions(Graph& graph) {
+    // Possible aliases can form cycles. Region bits only grow; each successful update adds
+    // a new one of five bits. This bounds queue work by five times the graph size.
+    std::deque<SchedReplicateVertex*> pending;
+    for (V3GraphVertex& vertex : graph.vertices()) {
+        SchedReplicateVertex* const vtxp = vertex.as<SchedReplicateVertex>();
+        vtxp->user(false);
+        if (vtxp->drivingRegions()) {
+            pending.push_back(vtxp);
+            vtxp->user(true);
+        }
     }
-
-    // Add any new driving regions
-    vtxp->addDrivingRegions(drivingRegions);
-
-    // Mark as visited
-    vtxp->user(true);
+    while (!pending.empty()) {
+        SchedReplicateVertex* const fromp = pending.front();
+        pending.pop_front();
+        fromp->user(false);
+        for (V3GraphEdge& edge : fromp->outEdges()) {
+            SchedReplicateVertex* const top = edge.top()->as<SchedReplicateVertex>();
+            const uint8_t before = top->drivingRegions();
+            top->addDrivingRegions(fromp->drivingRegions());
+            if (before != top->drivingRegions() && !top->user()) {
+                pending.push_back(top);
+                top->user(true);
+            }
+        }
+    }
 }
 
 LogicReplicas replicate(Graph* graphp) {
@@ -297,9 +372,7 @@ LogicReplicas replicateLogic(LogicRegions& logicRegionsRegions) {
     // Dump for debug
     if (dumpGraphLevel() >= 6) graphp->dumpDotFilePrefixed("sched-replicate");
     // Propagate driving region flags
-    for (V3GraphVertex& vtx : graphp->vertices()) {
-        propagateDrivingRegions(vtx.as<SchedReplicateVertex>());
-    }
+    propagateDrivingRegions(*graphp);
     // Dump for debug
     if (dumpGraphLevel() >= 6) graphp->dumpDotFilePrefixed("sched-replicate-propagated");
     // Replicate the necessary logic

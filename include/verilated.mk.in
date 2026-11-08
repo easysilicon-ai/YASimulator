@@ -231,8 +231,10 @@ endif
 #######################################################################
 ### Aggregates
 
-VM_FAST += $(VM_CLASSES_FAST) $(VM_SUPPORT_FAST)
-VM_SLOW += $(VM_CLASSES_SLOW) $(VM_SUPPORT_SLOW)
+# Link generated support first.  In particular, this keeps a generated main()
+# within reach of the executable startup code even when the model exceeds 2 GB.
+VM_FAST += $(VM_SUPPORT_FAST) $(VM_CLASSES_FAST)
+VM_SLOW += $(VM_SUPPORT_SLOW) $(VM_CLASSES_SLOW)
 VM_LIBRARY_FAST += $(VM_CLASSES_LIBRARY_FAST)
 VM_LIBRARY_SLOW += $(VM_CLASSES_LIBRARY_SLOW)
 
@@ -298,7 +300,7 @@ endif
 # When merging objects (.o) and archives (.a) additionally:
 #   1. Extract object files from .a
 #   2. Create a new archive from extracted .o and given .o
-%.a: | %.verilator_deplist.tmp
+%.a: | %.a.verilator_deplist.tmp
 	$(foreach L, $(filter-out %.a,$^), $(shell echo $L >>$@.verilator_deplist.tmp))
 	@if test $(words $(filter %.a,$^)) -eq 0; then \
 		$(RM) -f $@; \
@@ -318,8 +320,13 @@ endif
 	fi \
 	; $(RM) -rf $@.verilator_deplist.tmp $@.tmpdir
 
-# Truncate the dependency list file used in the %.a target above.
-%.verilator_deplist.tmp:
+# Truncate the dependency list file used in the %.a target above.  Force this
+# recipe to run whenever an archive is considered, as an interrupted archive
+# command may leave a populated dependency list behind.
+.PHONY: verilator_deplist_force
+verilator_deplist_force:
+
+%.verilator_deplist.tmp: verilator_deplist_force
 	@echo "" > $@
 
 $(VM_PREFIX)__LIBRARY.a: $(VK_LIBRARY_OBJS)

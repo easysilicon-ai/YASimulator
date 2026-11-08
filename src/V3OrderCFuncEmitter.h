@@ -28,12 +28,68 @@
 #include "V3Graph.h"
 #include "V3OrderGraph.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 #include <limits>
 #include <map>
 #include <vector>
 
 class V3OrderCFuncEmitter final {
+    static constexpr size_t WORD_GUARD_BATCH_SIZE = 64;
+    static constexpr size_t WORD_GUARD_MIN_DOMAINS = 8;
+
+    struct TriggerWord final {
+        AstVarScope* m_vscp;
+        uint32_t m_index;
+        uint64_t m_mask;
+    };
+
+    struct DomainCall final {
+        AstIf* m_ifp;
+        std::vector<TriggerWord> m_words;
+        bool m_cacheable;
+    };
+
+    using WordCaches = std::map<const AstVarScope*, std::map<uint32_t, AstVarScope*>>;
+
+    class WordCacheVisitor final : public VNVisitor {
+        const WordCaches& m_caches;
+        size_t m_replacements = 0;
+
+        void visit(AstArraySel* const nodep) override {
+            AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
+            AstConst* const indexp = VN_CAST(nodep->bitp(), Const);
+            if (refp && indexp) {
+                const auto variable = m_caches.find(refp->varScopep());
+                if (variable != m_caches.end()) {
+                    const auto word = variable->second.find(indexp->toUInt());
+                    if (word != variable->second.end()) {
+                        UASSERT_OBJ(refp->access() == VAccess::READ, nodep,
+                                    "Ordered logic must only read its trigger vector");
+                        nodep->replaceWith(
+                            new AstVarRef{nodep->fileline(), word->second, VAccess::READ});
+                        pushDeletep(nodep);
+                        ++m_replacements;
+                        return;
+                    }
+                }
+            }
+            iterateChildren(nodep);
+        }
+        void visit(AstNode* const nodep) override { iterateChildren(nodep); }
+
+        WordCacheVisitor(AstNode* const nodep, const WordCaches& caches)
+            : m_caches{caches} {
+            iterateAndNextNull(nodep);
+        }
+
+    public:
+        static size_t apply(AstNode* const nodep, const WordCaches& caches) {
+            WordCacheVisitor visitor{nodep, caches};
+            return visitor.m_replacements;
+        }
+    };
+
     // Name component to add to function - must be unique
     const std::string m_tag;
     // True if creating slow functions
@@ -56,6 +112,126 @@ class V3OrderCFuncEmitter final {
     std::map<std::pair<AstNodeModule*, std::string>, unsigned> m_funcNums;
     // The resulting ordered CFuncs with the trigger conditions needed to call them
     std::vector<std::pair<AstCFunc*, AstSenTree*>> m_result;
+
+    // Append the trigger-vector words read by the given sensitivity tree.  These trees are
+    // produced by TriggerKit::newTriggerSenTree as mask-and-array-select expressions.  Return
+    // false for any other shape so callers can retain the original exact checking path.
+    static bool appendTriggerWords(const AstSenTree* const senTreep,
+                                   std::vector<TriggerWord>& wordsp) {
+        std::vector<TriggerWord> newWords;
+        for (const AstSenItem* senp = senTreep->sensesp(); senp;
+             senp = VN_AS(senp->nextp(), SenItem)) {
+            if (senp->edgeType() != VEdgeType::ET_TRUE) return false;
+            const AstNodeExpr* wordp = senp->sensp();
+            uint64_t mask = ~uint64_t{0};
+            if (const AstAnd* const andp = VN_CAST(wordp, And)) {
+                const AstConst* const maskp = VN_CAST(andp->lhsp(), Const);
+                if (!maskp) return false;
+                mask = maskp->toUQuad();
+                wordp = andp->rhsp();
+            }
+            // Constant folding removes an all-ones mask from a full-word read.
+            const AstArraySel* const aselp = VN_CAST(wordp, ArraySel);
+            if (!aselp) return false;
+            const AstVarRef* const refp = VN_CAST(aselp->fromp(), VarRef);
+            const AstConst* const indexp = VN_CAST(aselp->bitp(), Const);
+            if (!refp || !refp->varScopep() || !indexp) return false;
+            const TriggerWord word{refp->varScopep(), indexp->toUInt(), mask};
+            bool seen = false;
+            for (TriggerWord& existing : newWords) {
+                if (existing.m_vscp == word.m_vscp && existing.m_index == word.m_index) {
+                    existing.m_mask |= word.m_mask;
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) newWords.push_back(word);
+        }
+        if (newWords.empty()) return false;
+        for (const TriggerWord& word : newWords) {
+            bool seen = false;
+            for (TriggerWord& existing : wordsp) {
+                if (existing.m_vscp == word.m_vscp && existing.m_index == word.m_index) {
+                    existing.m_mask |= word.m_mask;
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) wordsp.push_back(word);
+        }
+        return true;
+    }
+
+    // Only bits tested by the batch can activate its guard. Unrelated bits in the same
+    // trigger words must not force the helper to check every exact predicate.
+    static AstNodeExpr* wordGuardExpr(FileLine* const flp,
+                                      const std::vector<TriggerWord>& words) {
+        AstNodeExpr* guardp = nullptr;
+        for (const TriggerWord& word : words) {
+            AstNodeExpr* onep
+                = new AstArraySel{flp, new AstVarRef{flp, word.m_vscp, VAccess::READ},
+                                  static_cast<int>(word.m_index)};
+            if (word.m_mask != ~uint64_t{0}) {
+                onep = new AstAnd{flp, new AstConst{flp, AstConst::Unsized64{}, word.m_mask}, onep};
+            }
+            guardp = guardp ? static_cast<AstNodeExpr*>(new AstOr{flp, guardp, onep}) : onep;
+        }
+        UASSERT(guardp, "Trigger-word guard must contain at least one word");
+        return guardp;
+    }
+
+    // Trigger vectors remain unchanged while ordered logic executes. Capture the batch's
+    // words once, so calls between exact predicates cannot force repeated loads through
+    // the model pointer. The original exact masks and call order remain in the helper.
+    AstNodeStmt* cacheBatchWords(AstNodeStmt* const batchp,
+                                const std::vector<TriggerWord>& words) {
+        AstNetlist* const netlistp = v3Global.rootp();
+        AstScope* const scopep = netlistp->topScopep()->scopep();
+        FileLine* const flp = batchp->fileline();
+        const std::string prefix = "_" + m_tag + "_trigger_word_batch";
+        const std::string name
+            = prefix + "__" + cvtToStr(m_funcNums[{scopep->modp(), prefix}]++);
+        AstCFunc* const funcp = V3Sched::util::makeSubFunction(netlistp, name, m_slow);
+        funcp->noLife(true);
+        WordCaches caches;
+        size_t ordinal = 0;
+        for (const TriggerWord& word : words) {
+            AstNodeExpr* const loadp
+                = new AstArraySel{flp, new AstVarRef{flp, word.m_vscp, VAccess::READ},
+                                  static_cast<int>(word.m_index)};
+            AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                          "__Vword" + cvtToStr(ordinal),
+                                          loadp->dtypep()};
+            ++ordinal;
+            varp->funcLocal(true);
+            varp->isInternal(true);
+            varp->noReset(true);
+            funcp->addVarsp(varp);
+            AstVarScope* const localp = new AstVarScope{flp, scopep, varp};
+            scopep->addVarsp(localp);
+            const bool inserted = caches[word.m_vscp].emplace(word.m_index, localp).second;
+            UASSERT_OBJ(inserted, batchp, "Batch trigger words must be unique");
+            funcp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, localp, VAccess::WRITE}, loadp});
+        }
+        // The call site already checks the coarse guard. Keep only the exact
+        // predicates here; the captured words remain unchanged throughout the batch.
+        const size_t replacements = WordCacheVisitor::apply(batchp, caches);
+        UASSERT_OBJ(replacements >= words.size(), batchp,
+                    "Every captured trigger word must occur in an exact predicate");
+        funcp->addStmtsp(batchp);
+        // V3DepthBlock captures these locals when splitting the completed function.
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache functions", 1);
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache loads", words.size());
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache reads reused",
+                           replacements - words.size());
+        AstCCall* const callp = new AstCCall{flp, funcp};
+        callp->dtypeSetVoid();
+        // Skip the helper call entirely for an inactive batch. The helper still
+        // captures immutable words and retains its original exact predicates.
+        AstIf* const outerp = new AstIf{flp, wordGuardExpr(flp, words)};
+        outerp->addThensp(callp->makeStmt());
+        return outerp;
+    }
 
     // Create a unique name for a new function
     std::string cfuncName(FileLine* flp, AstScope* scopep, AstNodeModule* modp,
@@ -84,27 +260,93 @@ public:
 
     // Retrieve list of statements which when executed will call the constructed functions
     AstNodeStmt* getStmts() {
-        // The resulting list of statements we are constructing here
-        AstNodeStmt* stmtsp = nullptr;
-        // Current AstIf
-        AstIf* ifp = nullptr;
-        // Trigger conditoin of 'ifp'
-        AstSenTree* pervSenTreep = nullptr;
+        std::vector<DomainCall> domains;
+        AstSenTree* prevSenTreep = nullptr;
         // Call each function under an AstIf that checks for the trigger condition
         for (const auto& pair : m_result) {
             AstCFunc* const cfuncp = pair.first;
             AstSenTree* senTreep = pair.second;
             // Create a new AstIf if the trigger is different
-            if (senTreep != pervSenTreep) {
-                pervSenTreep = senTreep;
-                ifp = V3Sched::util::createIfFromSenTree(senTreep);
-                stmtsp = AstNode::addNext(stmtsp, ifp);
+            if (senTreep != prevSenTreep) {
+                prevSenTreep = senTreep;
+                // Build the exact predicate first: constant folding can remove
+                // zero-mask words from the sensitivity tree.
+                AstIf* const ifp = V3Sched::util::createIfFromSenTree(senTreep);
+                std::vector<TriggerWord> words;
+                if (!appendTriggerWords(senTreep, words)) words.clear();
+                domains.push_back({ifp, std::move(words), true});
             }
+            // Keep process-sensitive calls in their original caller, preserving process
+            // ownership and the RNG context established by that caller.
+            domains.back().m_cacheable &= !cfuncp->needProcess();
             // Call function when triggered
             AstCCall* const callp = new AstCCall{cfuncp->fileline(), cfuncp};
             callp->dtypeSetVoid();
-            ifp->addThensp(callp->makeStmt());
+            domains.back().m_ifp->addThensp(callp->makeStmt());
         }
+
+        // Batch adjacent domains under a coarse whole-word guard.  On a sparse trigger vector
+        // this skips most of the exact mask checks while preserving their order and semantics.
+        AstNodeStmt* stmtsp = nullptr;
+        AstNodeStmt* batchp = nullptr;
+        std::vector<TriggerWord> batchWords;
+        size_t batchDomains = 0;
+        bool batchCacheable = true;
+        size_t guardedDomains = 0;
+        size_t guardGroups = 0;
+        const auto flushBatch = [&]() {
+            if (!batchp) return;
+            if (batchDomains >= WORD_GUARD_MIN_DOMAINS) {
+                size_t maskedWords = 0;
+                for (const TriggerWord& word : batchWords) {
+                    if (word.m_mask != ~uint64_t{0}) ++maskedWords;
+                }
+                V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word guard masked loads",
+                                   maskedWords);
+                if (batchCacheable) {
+                    stmtsp = AstNode::addNext(stmtsp, cacheBatchWords(batchp, batchWords));
+                } else {
+                    AstIf* const guardp = new AstIf{
+                        batchp->fileline(), wordGuardExpr(batchp->fileline(), batchWords)};
+                    guardp->addThensp(batchp);
+                    stmtsp = AstNode::addNext(stmtsp, guardp);
+                }
+                guardedDomains += batchDomains;
+                ++guardGroups;
+            } else {
+                stmtsp = AstNode::addNext(stmtsp, batchp);
+            }
+            batchp = nullptr;
+            batchWords.clear();
+            batchDomains = 0;
+            batchCacheable = true;
+        };
+        for (DomainCall& domain : domains) {
+            if (domain.m_words.empty()) {
+                flushBatch();
+                stmtsp = AstNode::addNext(stmtsp, domain.m_ifp);
+                continue;
+            }
+            if (batchDomains >= WORD_GUARD_BATCH_SIZE) flushBatch();
+            batchp = AstNode::addNext(batchp, domain.m_ifp);
+            ++batchDomains;
+            batchCacheable &= domain.m_cacheable;
+            for (const TriggerWord& word : domain.m_words) {
+                bool seen = false;
+                for (TriggerWord& existing : batchWords) {
+                    if (existing.m_vscp == word.m_vscp && existing.m_index == word.m_index) {
+                        existing.m_mask |= word.m_mask;
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) batchWords.push_back(word);
+            }
+        }
+        flushBatch();
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word guard groups", guardGroups);
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger domains word guarded",
+                            guardedDomains);
         // Result is now spent, reset the emitter state
         m_result.clear();
         forceNewFunction();

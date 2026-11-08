@@ -25,6 +25,7 @@
 
 #include "verilated_threads.h"
 
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -112,17 +113,73 @@ void VlWorkerThread::wait() {
 void VlWorkerThread::main() {
     // Initialize thread_locals
     Verilated::threadContextp(m_contextp);
-    // One work item
+    using Clock = std::chrono::steady_clock;
+    static constexpr unsigned kMinimumSpins = 256;
+    static constexpr unsigned kQuickWaitsToGrow = 16;
+    static constexpr unsigned kCalibrationSpins = 256;
+    static constexpr unsigned kMaximumSpins = VL_LOCK_SPINS;
+    const unsigned minimumSpins = std::min(kMinimumSpins, kMaximumSpins);
+    unsigned spinBudget = kMaximumSpins;
+    unsigned quickWaits = 0;
+    bool calibrated = false;
+    Clock::duration shortSleepLimit
+        = std::chrono::duration_cast<Clock::duration>(std::chrono::microseconds{50});
     ExecRec work;
-    // Wait for the first task without spinning, in case the thread is never actually used.
     dequeWork</* SpinWait: */ false>(&work);
-    // Loop until shutdown task is received
     while (VL_UNLIKELY(work.m_fnp != shutdownTask)) {
         work.m_fnp(work.m_selfp, work.m_evenCycle);
-        // Wait for next task with spinning.
-        dequeWork</* SpinWait: */ true>(&work);
+        if (!kMaximumSpins) {
+            dequeWork</* SpinWait: */ false>(&work);
+            continue;
+        }
+        unsigned remaining = spinBudget;
+        while (remaining) {
+            if (VL_LIKELY(m_ready_size.load(std::memory_order_relaxed))) break;
+            VL_CPU_RELAX();
+            --remaining;
+        }
+        if (VL_LIKELY(remaining)) {
+            // A continuous short-task stream keeps the original latency budget.
+            if (VL_UNLIKELY(spinBudget < kMaximumSpins)) {
+                const unsigned spins = spinBudget - remaining;
+                if (spins <= minimumSpins) {
+                    if (++quickWaits >= kQuickWaitsToGrow) {
+                        spinBudget += std::min(spinBudget, kMaximumSpins - spinBudget);
+                        quickWaits = 0;
+                    }
+                } else {
+                    quickWaits = 0;
+                }
+            }
+            dequeWork</* SpinWait: */ false>(&work);
+            continue;
+        }
+        if (!calibrated) {
+            // Calibrate only on the first idle timeout, outside the short-task path.
+            const Clock::time_point started = Clock::now();
+            for (unsigned i = 0; i < kCalibrationSpins; ++i) VL_CPU_RELAX();
+            const Clock::duration measured = std::min(
+                Clock::now() - started,
+                std::chrono::duration_cast<Clock::duration>(std::chrono::microseconds{50}));
+            const Clock::duration estimate = measured * kMaximumSpins / kCalibrationSpins;
+            shortSleepLimit = std::max(
+                std::chrono::duration_cast<Clock::duration>(std::chrono::microseconds{50}),
+                std::min(std::chrono::duration_cast<Clock::duration>(
+                             std::chrono::milliseconds{1}), estimate));
+            calibrated = true;
+        }
+        const Clock::time_point sleepStarted = Clock::now();
+        dequeWork</* SpinWait: */ false>(&work);
+        if (Clock::now() - sleepStarted < shortSleepLimit) {
+            // A short blocked wait indicates that a larger spin budget can avoid wakeup latency.
+            spinBudget += std::min(spinBudget, kMaximumSpins - spinBudget);
+        } else {
+            spinBudget = std::max(minimumSpins, spinBudget / 2);
+        }
+        quickWaits = 0;
     }
 }
+
 
 void* VlWorkerThread::start(void* argp) {
     reinterpret_cast<VlWorkerThread*>(argp)->main();

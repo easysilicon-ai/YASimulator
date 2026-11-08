@@ -15,4 +15,8 @@ test.compile()
 
 test.execute()
 
+if test.vlt:
+    test.compile(verilator_flags2=['--protect-ids'])
+    test.execute()
+
 test.passes()

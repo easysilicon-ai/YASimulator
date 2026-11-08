@@ -113,6 +113,9 @@ string VSelfPointerText::replaceThis(bool useSelfForThis, const string& text) {
 }
 
 string VSelfPointerText::protect(bool useSelfForThis, bool protect) const {
+    // ABI accessors are complete expressions built from already protected names.
+    // Protecting the composed symbol again makes calls disagree with their declarations.
+    if (isProtectedAccessor()) return asString();
     return VIdProtect::protectWordsIf(replaceThis(useSelfForThis, asString()), protect);
 }
 

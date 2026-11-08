@@ -93,9 +93,13 @@ class CleanVisitor final : public VNVisitor {
                 || VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)
                 || VN_IS(nodep->dtypep()->skipRefp(), VoidDType)) {
             } else {
-                const AstNodeUOrStructDType* const dtypep
-                    = VN_CAST(nodep->dtypep()->skipRefp(), NodeUOrStructDType);
-                if (!dtypep || dtypep->packed()) setCppWidth(nodep);
+                AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+                const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+                const AstNodeUOrStructDType* const structp
+                    = VN_CAST(dtypep, NodeUOrStructDType);
+                if ((!basicp || !basicp->isOpaque()) && (!structp || structp->packed())) {
+                    setCppWidth(nodep);
+                }
             }
         }
     }
@@ -114,10 +118,13 @@ class CleanVisitor final : public VNVisitor {
     }
     void setClean(AstNode* nodep, bool isClean) {
         computeCppWidth(nodep);  // Just to be sure it's in widthMin
+        const AstBasicDType* const basicp
+            = nodep->hasDType() ? VN_CAST(nodep->dtypep()->skipRefp(), BasicDType) : nullptr;
+        const bool opaque = basicp && basicp->isOpaque();
         const bool wholeUint
             = (nodep->widthMin() == VL_IDATASIZE || nodep->widthMin() == VL_QUADSIZE
                || (nodep->widthMin() % VL_EDATASIZE) == 0);
-        setCleanState(nodep, ((isClean || wholeUint) ? CS_CLEAN : CS_DIRTY));
+        setCleanState(nodep, (isClean || opaque || wholeUint) ? CS_CLEAN : CS_DIRTY);
     }
 
     // Operate on nodes

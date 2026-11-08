@@ -29,6 +29,8 @@
 #include "V3AstUserAllocator.h"
 #include "V3EmitCBase.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
+#include "V3SchedClassMember.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -40,19 +42,36 @@ namespace V3Sched {
 //============================================================================
 // Remaps external domains using the specified trigger map
 
-std::map<const AstVarScope*, std::vector<AstSenTree*>>
+TimingKit::RemappedDomains
 TimingKit::remapDomains(const std::unordered_map<const AstSenTree*, AstSenTree*>& trigMap) const {
-    std::map<const AstVarScope*, std::vector<AstSenTree*>> remappedDomainMap;
-    for (const auto& vscpDomains : m_externalDomains) {
-        const AstVarScope* const vscp = vscpDomains.first;
-        const auto& domains = vscpDomains.second;
-        auto& remappedDomains = remappedDomainMap[vscp];
-        remappedDomains.reserve(domains.size());
-        for (AstSenTree* const domainp : domains) {
-            remappedDomains.push_back(trigMap.at(domainp));
+    return {m_externalDomains, trigMap};
+}
+
+const std::vector<AstSenTree*>&
+TimingKit::RemappedDomains::get(const AstVarScope* const vscp) const {
+    const auto variable = m_domains.m_variableGroups.find(vscp);
+    if (variable == m_domains.m_variableGroups.end()) return m_empty;
+    const Domains::GroupIds& ids = variable->second;
+    const auto cached = m_cache.find(ids);
+    if (cached != m_cache.end()) return cached->second;
+    std::vector<AstSenTree*> remapped;
+    if (ids.size() == 1) {
+        const auto& group = m_domains.m_groups[ids.front()];
+        remapped.reserve(group.size());
+        for (AstSenTree* const domainp : group) remapped.push_back(m_trigMap.at(domainp));
+    } else {
+        // Deduplicate original domains, in the original set order, before remapping.
+        // Distinct originals can map to the same trigger; retain those entries just
+        // as the eager map did, including when two writer groups overlap.
+        std::set<AstSenTree*> domains;
+        for (const size_t id : ids) {
+            const auto& group = m_domains.m_groups[id];
+            domains.insert(group.begin(), group.end());
         }
+        remapped.reserve(domains.size());
+        for (AstSenTree* const domainp : domains) remapped.push_back(m_trigMap.at(domainp));
     }
-    return remappedDomainMap;
+    return m_cache.emplace(ids, std::move(remapped)).first->second;
 }
 
 //============================================================================
@@ -70,26 +89,44 @@ AstCCall* TimingKit::createResume(AstNetlist* const netlistp) {
         m_resumeFuncp->declPrivate(true);
         scopeTopp->addBlocksp(m_resumeFuncp);
 
-        for (const auto& p : m_lbs) {
-            AstActive* const activep = p.second;
-            activep->foreach([this](AstCMethodHard* const exprp) {
-                if (exprp->method() != VCMethod::SCHED_RESUME) return;
-                AstNodeExpr* const fromp = exprp->fromp();
-                if (VN_AS(fromp->dtypep(), BasicDType)->keyword()
-                    != VBasicDTypeKwd::TRIGGER_SCHEDULER) {
-                    return;
-                }
-                AstCMethodHard* const moveToResumep = new AstCMethodHard{
-                    fromp->fileline(), fromp->cloneTree(false),
-                    VCMethod::SCHED_MOVE_TO_RESUME_QUEUE,
-                    exprp->pinsp() ? exprp->pinsp()->cloneTree(true) : nullptr};
-                moveToResumep->dtypeSetVoid();
-                m_resumeFuncp->addStmtsp(moveToResumep->makeStmt());
-            });
+        if (m_registryp) {
+            m_resumeFuncp->addStmtsp(registryCall(
+                VCMethod::SCHED_MOVE_TO_RESUME_QUEUE,
+                new AstVarRef{netlistp->fileline(), m_registryTriggersp, VAccess::READ}));
+        } else {
+            for (const auto& p : m_lbs) {
+                AstActive* const activep = p.second;
+                activep->foreach([this](AstCMethodHard* const exprp) {
+                    if (exprp->method() != VCMethod::SCHED_RESUME) return;
+                    AstNodeExpr* const fromp = exprp->fromp();
+                    if (VN_AS(fromp->dtypep(), BasicDType)->keyword()
+                        != VBasicDTypeKwd::TRIGGER_SCHEDULER) {
+                        return;
+                    }
+                    AstCMethodHard* const moveToResumep = new AstCMethodHard{
+                        fromp->fileline(), fromp->cloneTree(false),
+                        VCMethod::SCHED_MOVE_TO_RESUME_QUEUE,
+                        exprp->pinsp() ? exprp->pinsp()->cloneTree(true) : nullptr};
+                    moveToResumep->dtypeSetVoid();
+                    m_resumeFuncp->addStmtsp(moveToResumep->makeStmt());
+                });
+            }
+
         }
 
         // Put all the timing actives in the resume function
         AstIf* dlyShedIfp = nullptr;
+        uint32_t staticOrdinal = 0;
+        uint32_t emittedBoundary = 0;
+        uint64_t segments = 0;
+        VNDeleter deleter;
+        const auto flushStatic = [&]() {
+            if (!m_registryp || staticOrdinal == emittedBoundary) return;
+            m_resumeFuncp->addStmtsp(registryCall(
+                VCMethod::SCHED_RESUME, new AstConst{netlistp->fileline(), staticOrdinal}));
+            emittedBoundary = staticOrdinal;
+            ++segments;
+        };
         for (auto& p : m_lbs) {
             AstActive* const activep = p.second;
             // Resume time delays last. For no particular reason other than
@@ -101,10 +138,20 @@ AstCCall* TimingKit::createResume(AstNetlist* const netlistp) {
             if (schedrefp->varScopep()->dtypep()->basicp()->isDelayScheduler()) {
                 dlyShedIfp = V3Sched::util::createIfFromSenTree(activep->sentreep());
                 dlyShedIfp->addThensp(actionp);
+            } else if (m_registryp
+                       && schedrefp->varScopep()->dtypep()->basicp()->isTriggerScheduler()) {
+                ++staticOrdinal;
+                deleter.pushDeletep(actionp);
             } else {
+                // Dynamic schedulers retain their position relative to static resume segments.
+                flushStatic();
                 m_resumeFuncp->addStmtsp(actionp);
             }
         }
+        flushStatic();
+        UASSERT_OBJ(!m_registryp || staticOrdinal == m_registrySchedulers, m_resumeFuncp,
+                    "Indexed scheduler ordinal count changed during resume lowering");
+        if (m_registryp) V3Stats::addStat("Scheduling, indexed trigger resume segments", segments);
         if (dlyShedIfp) m_resumeFuncp->addStmtsp(dlyShedIfp);
 
         // These are now spent, oispose of now empty AstActive instances
@@ -133,40 +180,53 @@ AstVarScope* TimingKit::getDelayScheduler(AstNetlist* const /*netlistp*/) {
 
 AstCCall* TimingKit::createReady(AstNetlist* const netlistp) {
     if (!m_readyFuncp) {
-        for (auto& p : m_lbs) {
-            AstActive* const activep = p.second;
-            auto* const resumep = VN_AS(VN_AS(activep->stmtsp(), StmtExpr)->exprp(), CMethodHard);
-            UASSERT_OBJ(!resumep->nextp(), resumep, "Should be the only statement here");
-            AstVarScope* const schedulerp = VN_AS(resumep->fromp(), VarRef)->varScopep();
-            UASSERT_OBJ(schedulerp->dtypep()->basicp()->isDelayScheduler()
-                            || schedulerp->dtypep()->basicp()->isTriggerScheduler()
-                            || schedulerp->dtypep()->basicp()->isDynamicTriggerScheduler(),
-                        schedulerp, "Unexpected type");
-            if (!schedulerp->dtypep()->basicp()->isTriggerScheduler()) continue;
-            // Create the global ready function only if we have trigger schedulers
-            if (!m_readyFuncp) {
-                AstScope* const scopeTopp = netlistp->topScopep()->scopep();
-                m_readyFuncp = new AstCFunc{netlistp->fileline(), "_timing_ready", scopeTopp, ""};
-                m_readyFuncp->dontCombine(true);
-                m_readyFuncp->isLoose(true);
-                m_readyFuncp->isConst(false);
-                m_readyFuncp->declPrivate(true);
-                scopeTopp->addBlocksp(m_readyFuncp);
+        if (m_registryp) {
+            AstScope* const scopeTopp = netlistp->topScopep()->scopep();
+            m_readyFuncp = new AstCFunc{netlistp->fileline(), "_timing_ready", scopeTopp, ""};
+            m_readyFuncp->dontCombine(true);
+            m_readyFuncp->isLoose(true);
+            m_readyFuncp->isConst(false);
+            m_readyFuncp->declPrivate(true);
+            scopeTopp->addBlocksp(m_readyFuncp);
+            m_readyFuncp->addStmtsp(registryCall(
+                VCMethod::SCHED_READY,
+                new AstVarRef{netlistp->fileline(), m_registryTriggersp, VAccess::READ}));
+        } else {
+            for (auto& p : m_lbs) {
+                AstActive* const activep = p.second;
+                auto* const resumep = VN_AS(VN_AS(activep->stmtsp(), StmtExpr)->exprp(), CMethodHard);
+                UASSERT_OBJ(!resumep->nextp(), resumep, "Should be the only statement here");
+                AstVarScope* const schedulerp = VN_AS(resumep->fromp(), VarRef)->varScopep();
+                UASSERT_OBJ(schedulerp->dtypep()->basicp()->isDelayScheduler()
+                                || schedulerp->dtypep()->basicp()->isTriggerScheduler()
+                                || schedulerp->dtypep()->basicp()->isDynamicTriggerScheduler(),
+                            schedulerp, "Unexpected type");
+                if (!schedulerp->dtypep()->basicp()->isTriggerScheduler()) continue;
+                // Create the global ready function only if we have trigger schedulers
+                if (!m_readyFuncp) {
+                    AstScope* const scopeTopp = netlistp->topScopep()->scopep();
+                    m_readyFuncp = new AstCFunc{netlistp->fileline(), "_timing_ready", scopeTopp, ""};
+                    m_readyFuncp->dontCombine(true);
+                    m_readyFuncp->isLoose(true);
+                    m_readyFuncp->isConst(false);
+                    m_readyFuncp->declPrivate(true);
+                    scopeTopp->addBlocksp(m_readyFuncp);
+                }
+
+                AstSenTree* const senTreep = activep->sentreep();
+                FileLine* const flp = senTreep->fileline();
+
+                // Create an 'AstIf' sensitive to the suspending triggers
+                AstIf* const ifp = V3Sched::util::createIfFromSenTree(senTreep);
+                m_readyFuncp->addStmtsp(ifp);
+
+                // Mark as ready the processes resumed on this sensitivity expression
+                AstVarRef* const refp = new AstVarRef{flp, schedulerp, VAccess::READWRITE};
+                AstCMethodHard* const callp = new AstCMethodHard{flp, refp, VCMethod::SCHED_READY};
+                callp->dtypeSetVoid();
+                if (resumep->pinsp()) callp->addPinsp(resumep->pinsp()->cloneTree(false));
+                ifp->addThensp(callp->makeStmt());
             }
-
-            AstSenTree* const senTreep = activep->sentreep();
-            FileLine* const flp = senTreep->fileline();
-
-            // Create an 'AstIf' sensitive to the suspending triggers
-            AstIf* const ifp = V3Sched::util::createIfFromSenTree(senTreep);
-            m_readyFuncp->addStmtsp(ifp);
-
-            // Mark as ready the processes resumed on this sensitivity expression
-            AstVarRef* const refp = new AstVarRef{flp, schedulerp, VAccess::READWRITE};
-            AstCMethodHard* const callp = new AstCMethodHard{flp, refp, VCMethod::SCHED_READY};
-            callp->dtypeSetVoid();
-            if (resumep->pinsp()) callp->addPinsp(resumep->pinsp()->cloneTree(false));
-            ifp->addThensp(callp->makeStmt());
         }
         // We still haven't created a ready function (no trigger schedulers), return null
         if (!m_readyFuncp) return nullptr;
@@ -186,43 +246,74 @@ class AwaitVisitor final : public VNVisitor {
     const VNUser1InUse m_inuser1;
 
     // STATE
+    const util::LogicCallTree m_callTree{v3Global.rootp()};
+    const util::ClassMemberScopes m_classMemberScopes{v3Global.rootp()};
     bool m_inProcess = false;  // Are we in a process?
     bool m_gatherVars = false;  // Should we gather vars in m_writtenBySuspendable?
     AstScope* const m_scopeTopp;  // Scope at the top
     LogicByScope& m_lbs;  // Timing resume actives
     AstNodeStmt*& m_postUpdatesr;  // Post updates for the trigger eval function
     // Additional var sensitivities
-    std::map<const AstVarScope*, std::set<AstSenTree*>>& m_externalDomains;
+    TimingKit::Domains& m_externalDomains;
     std::set<AstSenTree*> m_processDomains;  // Sentrees from the current process
     // Variables written by suspendable processes
     std::set<AstVarScope*> m_writtenBySuspendable;
+    // Share each virtual target family between call sites. Separate body nodes keep
+    // explicit super calls from acquiring derived overrides.
+    static constexpr unsigned GATHER_VARS = 1;
+    static constexpr unsigned DISPATCH = 2;
+    using CFuncKey = std::pair<AstCFunc*, unsigned>;
     struct CFuncCache final {
-        std::set<AstSenTree*> m_processDomains;  // What shall be added to m_processDomains
-        std::set<AstVarScope*>
-            m_writtenBySuspendable;  // What shall be added to m_writtenBySuspendable
-        std::set<AstCFunc*> m_includes;  // CFuncs whose CFuncCache shall be included into this
-        // m_includes does not need to keep bool with m_gatherVars to know which cache shall be
-        // used since:
-        //  Only possible transition in a graph is from `!m_gatherVars` to `m_gatherVars`
-        //  (in visit(AstFork*) there is a only possible transition, visit(AstNodeProcedure*) is
-        //  not considered since it does not occur during a graph traversal)
-        //  therefore, if change of state occurs it is certain that the first node after transition
-        //  won't be in visiting state
-        //  therefore, every node in a m_includes shall take value of m_gatherVars under which
-        //  current CFuncCache is
-        enum State : uint8_t {
-            UNINITIALIZED = 0,  // Not initialized members are empty
-            VISITING,  // Visiting - needed for breaking recursion
-            INITIALIZED,  // Members contains correct values
-        } m_state  // Current state of Cache
-            = UNINITIALIZED;
+        // Direct effects only. Copying transitive effects into every function makes a
+        // recursive call chain store and repeatedly merge quadratic-size summaries.
+        std::set<AstSenTree*> m_processDomains;
+        std::set<AstVarScope*> m_writtenBySuspendable;
+        std::vector<size_t> m_writerIds;
+        size_t m_visitEpoch = 0;
+        std::set<CFuncKey> m_callees;
+        enum State : uint8_t { UNINITIALIZED, QUEUED, INITIALIZED } m_state = UNINITIALIZED;
     };
-    std::vector<const AstCFunc*> m_callStack;  // Current callstack of AstCFuncs
-    // Caches how visiting the function with given value of m_gatherVars changes
-    // m_processDomains and m_writtenBySuspendable - only accessed from visit(AstCFunc* nodep)
-    AstUser1Allocator<AstCFunc, std::array<CFuncCache, 2>> m_cfuncsCache;
-    // Count uses of not inlined writes to signals in suspendables
+    AstUser1Allocator<AstCFunc, std::array<CFuncCache, 4>> m_cfuncsCache;
+    CFuncCache* m_currentCachep = nullptr;
+    std::set<CFuncKey> m_processCallees;
+    std::vector<CFuncKey> m_pendingCFuncs;
     VDouble0 m_notInlinedWritesInSuspendableUsage;
+    VDouble0 m_cachedFunctionBodies;
+    VDouble0 m_cachedCallEdges;
+    VDouble0 m_cachedDispatchNodes;
+    VDouble0 m_storedDomainPointers;
+    VDouble0 m_domainGroupMemberships;
+
+    // Intern direct writers once, then union their IDs with an epoch array.
+    // Rebuilding a tree of every transitive class field for every process
+    // causes millions of repeated allocations and logarithmic insertions.
+    // Domain IDs still append in the original process order for every writer.
+    struct WriterEntry final {
+        AstVarScope* vscp;
+        TimingKit::Domains::GroupIds* groupsp;
+        size_t epoch;
+    };
+    std::unordered_map<const AstVarScope*, size_t> m_writerIndex;
+    std::vector<WriterEntry> m_writerEntries;
+    std::vector<size_t> m_processWriterIds;
+    size_t m_processEpoch = 0;
+    VDouble0 m_denseWriterVisits;
+    VDouble0 m_denseProcessEffects;
+
+    size_t writerId(AstVarScope* const vscp) {
+        const auto found = m_writerIndex.find(vscp);
+        if (found != m_writerIndex.end()) return found->second;
+        const size_t id = m_writerEntries.size();
+        m_writerEntries.push_back({vscp, nullptr, 0});
+        m_writerIndex.emplace(vscp, id);
+        return id;
+    }
+    void appendWriter(const size_t id) {
+        WriterEntry& entry = m_writerEntries[id];
+        if (entry.epoch == m_processEpoch) return;
+        entry.epoch = m_processEpoch;
+        m_processWriterIds.push_back(id);
+    }
 
     // METHODS
     // Add arguments to a resume() call based on arguments in the suspending call
@@ -238,18 +329,77 @@ class AwaitVisitor final : public VNVisitor {
             resumep->addPinsp(pinsp->cloneTree(false));
         }
     }
-    void addCFuncCachedValues(const AstCFunc* const cfuncp,
-                              std::unordered_set<const AstCFunc*>& visited) {
-        if (!visited.insert(cfuncp).second) return;
-        CFuncCache& value = m_cfuncsCache(cfuncp)[static_cast<size_t>(m_gatherVars)];
-        const size_t initialSize = m_writtenBySuspendable.size();
-        m_writtenBySuspendable.insert(value.m_writtenBySuspendable.begin(),
-                                      value.m_writtenBySuspendable.end());
-        m_notInlinedWritesInSuspendableUsage += m_writtenBySuspendable.size() - initialSize;
-        m_processDomains.insert(value.m_processDomains.begin(), value.m_processDomains.end());
-        for (const AstCFunc* const includedp : value.m_includes) {
-            addCFuncCachedValues(includedp, visited);
+    void collectProcessCallEffects() {
+        // Discover each reachable body once per gather mode. Calls enqueue work instead of
+        // recursively visiting callees, so recursive SV methods do not consume host stack.
+        while (!m_pendingCFuncs.empty()) {
+            const CFuncKey key = m_pendingCFuncs.back();
+            m_pendingCFuncs.pop_back();
+            CFuncCache& value = m_cfuncsCache(key.first)[static_cast<size_t>(key.second)];
+            UASSERT_OBJ(value.m_state == CFuncCache::QUEUED, key.first,
+                        "Function body must be queued exactly once per gather mode");
+            {
+                VL_RESTORER(m_gatherVars);
+                VL_RESTORER(m_currentCachep);
+                VL_RESTORER_CLEAR(m_processDomains);
+                VL_RESTORER_CLEAR(m_writtenBySuspendable);
+                m_gatherVars = key.second & GATHER_VARS;
+                m_currentCachep = &value;
+                if (key.second & DISPATCH) {
+                    visitCalledCFunc(key.first, false);
+                    m_callTree.foreachOverride(key.first, [&](AstCFunc* const overridep) {
+                        visitCalledCFunc(overridep, true);
+                    });
+                    ++m_cachedDispatchNodes;
+                } else {
+                    iterateChildren(key.first);
+                    ++m_cachedFunctionBodies;
+                }
+                std::swap(m_processDomains, value.m_processDomains);
+                std::swap(m_writtenBySuspendable, value.m_writtenBySuspendable);
+            }
+            value.m_writerIds.reserve(value.m_writtenBySuspendable.size());
+            for (AstVarScope* const vscp : value.m_writtenBySuspendable) {
+                value.m_writerIds.push_back(writerId(vscp));
+            }
+            value.m_writtenBySuspendable.clear();
+            value.m_state = CFuncCache::INITIALIZED;
+            m_cachedCallEdges += value.m_callees.size();
+            if (debug() >= 2
+                && ((static_cast<size_t>(m_cachedFunctionBodies)
+                     + static_cast<size_t>(m_cachedDispatchNodes)) % 4096 == 0)) {
+                UINFO(2, "Timing direct graph bodies=" << m_cachedFunctionBodies
+                         << " dispatch=" << m_cachedDispatchNodes
+                         << " edges=" << m_cachedCallEdges
+                         << " pending=" << m_pendingCFuncs.size());
+                std::cout.flush();
+            }
         }
+        // Merge direct effects once for each reachable node of this process's call graph.
+        // Edges carry their gather mode: a fork can transition from ordinary to suspendable
+        // traversal even within a function first reached in the ordinary mode.
+        UASSERT_OBJ(m_processWriterIds.empty(), v3Global.rootp(),
+                    "Previous process writer union must be empty");
+        ++m_processEpoch;
+        UASSERT_OBJ(m_processEpoch, v3Global.rootp(), "Writer epoch overflow");
+        for (AstVarScope* const vscp : m_writtenBySuspendable) appendWriter(writerId(vscp));
+        std::vector<CFuncKey> pending{m_processCallees.begin(), m_processCallees.end()};
+        while (!pending.empty()) {
+            const CFuncKey key = pending.back();
+            pending.pop_back();
+            CFuncCache& value = m_cfuncsCache(key.first)[key.second];
+            if (value.m_visitEpoch == m_processEpoch) continue;
+            value.m_visitEpoch = m_processEpoch;
+            UASSERT_OBJ(value.m_state == CFuncCache::INITIALIZED, key.first,
+                        "Reachable function body must be initialized");
+            const size_t initialSize = m_processWriterIds.size();
+            for (const size_t id : value.m_writerIds) appendWriter(id);
+            m_denseWriterVisits += value.m_writerIds.size();
+            m_notInlinedWritesInSuspendableUsage += m_processWriterIds.size() - initialSize;
+            m_processDomains.insert(value.m_processDomains.begin(), value.m_processDomains.end());
+            pending.insert(pending.end(), value.m_callees.begin(), value.m_callees.end());
+        }
+        m_processCallees.clear();
     }
     // Create an active with a timing scheduler resume() call
     void createResumeActive(AstCAwait* const awaitp) {
@@ -279,39 +429,17 @@ class AwaitVisitor final : public VNVisitor {
         activep->addStmtsp(resumep->makeStmt());
         m_lbs.emplace_back(m_scopeTopp, activep);
     }
-    // Visit AstCFunc from a AstNodeCCall - this function is rather expensive to call therefore, it
-    // only shall be called when necessary
-    void visitCalledCFunc(AstCFunc* const nodep) {
-        if (!m_inProcess) return;  // Skip if not in process - nothing would be added to any set
-        const size_t cacheKey = static_cast<size_t>(m_gatherVars);
-        CFuncCache& value = m_cfuncsCache(nodep)[cacheKey];
-        switch (value.m_state) {
-        case CFuncCache::UNINITIALIZED: {
-            // Save current state
-            VL_RESTORER_CLEAR(m_processDomains);
-            VL_RESTORER_CLEAR(m_writtenBySuspendable);
-
-            // Visit
-            value.m_state = CFuncCache::VISITING;
-            m_callStack.push_back(nodep);
-            iterateChildren(nodep);
-            m_callStack.pop_back();
-            value.m_state = CFuncCache::INITIALIZED;
-
-            // Save a cache
-            std::swap(m_processDomains, value.m_processDomains);
-            std::swap(m_writtenBySuspendable, value.m_writtenBySuspendable);
-        } break;
-        case CFuncCache::VISITING: {
-            for (size_t i = m_callStack.size() - 1; m_callStack.at(i) != nodep; --i) {
-                m_cfuncsCache(m_callStack[i])[cacheKey].m_includes.insert(nodep);
-            }
-            return;  // Break recursion
-        }
-        case CFuncCache::INITIALIZED: break;
-        }
-        std::unordered_set<const AstCFunc*> visited;
-        addCFuncCachedValues(nodep, visited);
+    // Record direct call edges without materializing a transitive effect set per caller.
+    void visitCalledCFunc(AstCFunc* const nodep, const bool dispatch) {
+        if (!m_inProcess) return;
+        const CFuncKey key{nodep, (m_gatherVars ? GATHER_VARS : 0)
+                                    | (dispatch ? DISPATCH : 0)};
+        if (m_currentCachep) m_currentCachep->m_callees.emplace(key);
+        else m_processCallees.emplace(key);
+        CFuncCache& value = m_cfuncsCache(nodep)[key.second];
+        if (value.m_state != CFuncCache::UNINITIALIZED) return;
+        value.m_state = CFuncCache::QUEUED;
+        m_pendingCFuncs.push_back(key);
     }
 
     // VISITORS
@@ -322,10 +450,27 @@ class AwaitVisitor final : public VNVisitor {
         m_inProcess = true;
         m_gatherVars = nodep->isSuspendable();  // Only gather vars in a suspendable
         iterateChildren(nodep);
-        for (AstVarScope* const vscp : m_writtenBySuspendable) {
-            m_externalDomains[vscp].insert(m_processDomains.begin(), m_processDomains.end());
-            vscp->varp()->setWrittenBySuspendable();
+        collectProcessCallEffects();
+        if (!m_processDomains.empty() && !m_processWriterIds.empty()) {
+            const size_t id = m_externalDomains.m_groups.size();
+            m_externalDomains.m_groups.emplace_back(m_processDomains.begin(), m_processDomains.end());
+            m_storedDomainPointers += m_processDomains.size();
+            for (const size_t writer : m_processWriterIds) {
+                WriterEntry& entry = m_writerEntries[writer];
+                // References to unordered_map values survive rehashing. Bind
+                // lazily so domain-free writers never create empty entries.
+                if (!entry.groupsp) {
+                    entry.groupsp = &m_externalDomains.m_variableGroups[entry.vscp];
+                }
+                entry.groupsp->push_back(id);
+                ++m_domainGroupMemberships;
+            }
         }
+        for (const size_t id : m_processWriterIds) {
+            m_writerEntries[id].vscp->varp()->setWrittenBySuspendable();
+        }
+        m_denseProcessEffects += m_processWriterIds.size();
+        m_processWriterIds.clear();
         m_processDomains.clear();
         m_writtenBySuspendable.clear();
         m_inProcess = false;
@@ -344,6 +489,22 @@ class AwaitVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
     }
+    void visit(AstMemberSel* nodep) override {
+        if (m_gatherVars && nodep->access().isWriteOrRW()
+            && !nodep->varp()->ignoreSchedWrite()) {
+            if (const std::vector<AstVarScope*>* const scopesp
+                = m_classMemberScopes.find(nodep->varp())) {
+                m_writtenBySuspendable.insert(scopesp->begin(), scopesp->end());
+            }
+        }
+        if (m_gatherVars && nodep->access().isWriteOrRW()) {
+            if (const AstIfaceRefDType* const dtypep
+                = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+                if (dtypep->isVirtual()) nodep->varp()->setWrittenBySuspendable();
+            }
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstNodeVarRef* nodep) override {
         if (m_gatherVars && nodep->access().isWriteOrRW() && !nodep->varp()->ignoreSchedWrite()) {
             m_writtenBySuspendable.insert(nodep->varScopep());
@@ -351,8 +512,12 @@ class AwaitVisitor final : public VNVisitor {
     }
     void visit(AstNodeCCall* const nodep) override {
         iterateChildren(nodep);
-        // We need to visit bodies of non-inlined functions
-        visitCalledCFunc(nodep->funcp());
+        if (!m_inProcess) return;
+        // Keep a shared dispatch root instead of copying the full target family into
+        // every caller. Children still run first to collect argument side effects.
+        if (AstCFunc* const funcp = nodep->funcp()) {
+            visitCalledCFunc(funcp, m_callTree.isDynamicCall(nodep));
+        }
     }
     void visit(AstCFunc* const nodep) override {
         const auto& value = m_cfuncsCache(nodep);
@@ -371,7 +536,7 @@ class AwaitVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     explicit AwaitVisitor(AstNetlist* nodep, LogicByScope& lbs, AstNodeStmt*& postUpdatesr,
-                          std::map<const AstVarScope*, std::set<AstSenTree*>>& externalDomains)
+                          TimingKit::Domains& externalDomains)
         : m_scopeTopp{nodep->topScopep()->scopep()}
         , m_lbs{lbs}
         , m_postUpdatesr{postUpdatesr}
@@ -379,8 +544,17 @@ public:
         iterate(nodep);
     }
     ~AwaitVisitor() override {
+        V3Stats::addStat("Scheduling, timing dense writer entries", m_writerEntries.size());
+        V3Stats::addStat("Scheduling, timing dense writer visits", m_denseWriterVisits);
+        V3Stats::addStat("Scheduling, timing dense process effects", m_denseProcessEffects);
+        V3Stats::addStat("Scheduling, timing dense process unions", m_processEpoch);
         V3Stats::addStat("Scheduling, count of non-inlined signal writes in suspendables",
                          m_notInlinedWritesInSuspendableUsage);
+        V3Stats::addStat("Scheduling, timing cached direct function bodies", m_cachedFunctionBodies);
+        V3Stats::addStat("Scheduling, timing direct call graph edges", m_cachedCallEdges);
+        V3Stats::addStat("Scheduling, timing shared dispatch nodes", m_cachedDispatchNodes);
+        V3Stats::addStat("Scheduling, timing stored domain pointers", m_storedDomainPointers);
+        V3Stats::addStat("Scheduling, timing domain group memberships", m_domainGroupMemberships);
     }
 };
 
@@ -388,7 +562,7 @@ TimingKit prepareTiming(AstNetlist* const netlistp) {
     if (!v3Global.usesTiming()) return {};
     LogicByScope lbs;
     AstNodeStmt* postUpdates = nullptr;
-    std::map<const AstVarScope*, std::set<AstSenTree*>> externalDomains;
+    TimingKit::Domains externalDomains;
     { AwaitVisitor{netlistp, lbs, postUpdates, externalDomains}; }
     return {std::move(lbs), postUpdates, std::move(externalDomains)};
 }
@@ -546,7 +720,7 @@ class TransformForksVisitor final : public VNVisitor {
         // Propagate if needs process
         if (nodep->needProcess()) {
             newfuncp->setNeedProcess();
-            newfuncp->addStmtsp(new AstCStmt{flp, "vlProcess->state(VlProcess::FINISHED);"});
+            newfuncp->addStmtsp(new AstCStmt{flp, "vlProcess->finish();"});
         }
         remapLocals(newfuncp, callp);
     }

@@ -43,8 +43,10 @@
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
 #include "V3Order.h"
+#include "V3Os.h"
 #include "V3SenExprBuilder.h"
 #include "V3Stats.h"
+#include "V3UniqueNames.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -69,6 +71,35 @@ std::vector<const AstSenTree*> getSenTreesUsedBy(const std::vector<const LogicBy
     return result;
 }
 
+TriggerKit::SenItemSchedulerMap getTimingOnlySchedulers(
+    const std::vector<const AstSenTree*>& staticTreeps, const LogicByScope& timingLbs) {
+    std::unordered_set<VNRef<const AstSenItem>> staticItems;
+    for (const AstSenTree* const senTreep : staticTreeps) {
+        for (const AstSenItem* senItemp = senTreep->sensesp(); senItemp;
+             senItemp = VN_AS(senItemp->nextp(), SenItem)) {
+            staticItems.emplace(*senItemp);
+        }
+    }
+
+    TriggerKit::SenItemSchedulerMap result;
+    for (const auto& pair : timingLbs) {
+        AstActive* const activep = pair.second;
+        AstCMethodHard* const resumep
+            = VN_AS(VN_AS(activep->stmtsp(), StmtExpr)->exprp(), CMethodHard);
+        AstVarScope* const schedulerp = VN_AS(resumep->fromp(), VarRef)->varScopep();
+        if (!schedulerp->dtypep()->basicp()->isTriggerScheduler()) continue;
+        for (const AstSenItem* senItemp = activep->sentreep()->sensesp(); senItemp;
+             senItemp = VN_AS(senItemp->nextp(), SenItem)) {
+            if (staticItems.count(*senItemp)) continue;
+            std::vector<AstVarScope*>& schedulers = result[*senItemp];
+            if (std::find(schedulers.begin(), schedulers.end(), schedulerp) == schedulers.end()) {
+                schedulers.push_back(schedulerp);
+            }
+        }
+    }
+    return result;
+}
+
 void remapSensitivities(const LogicByScope& lbs,
                         const std::unordered_map<const AstSenTree*, AstSenTree*>& senTreeMap) {
     for (const auto& pair : lbs) {
@@ -85,28 +116,113 @@ void invertAndMergeSenTreeMap(
     for (const auto& pair : senTreeMap) result.emplace(pair.second, pair.first);
 }
 
-// Find VIF triggers that a given VarScope should be sensitive to.
-// Case 2 (non-virtual interface read): sensitive to that specific VarScope's trigger only
-// Case 3 (virtual interface read): sensitive to all member triggers of the same interface type
-std::vector<AstSenTree*> findTriggeredIface(const AstVarScope* vscp,
-                                            const VirtIfaceTriggers::VscpSensMap& vscpToSens,
-                                            const VirtIfaceTriggers& virtIfaceTriggers) {
+// Physical interface members have value-change triggers. A VIF variable itself
+// contains a binding; ordinary variable edges retain binding changes, while
+// explicit member-read edges carry payload changes through addIfaceMemberDomains.
+// Adding every payload trigger to a binding read makes unrelated members wake it.
+std::vector<AstSenTree*> findTriggeredIface(const AstVarScope* const vscp,
+                                         const VirtIfaceTriggers::VscpSensMap& vscpToSens) {
     std::vector<AstSenTree*> result;
-    if (vscp->varp()->isVirtIface()) {
-        // Virtual interface variable -- sensitive to all member triggers of this interface type
-        const AstIface* const ifacep = VN_AS(vscp->varp()->dtypep(), IfaceRefDType)->ifacep();
-        for (const auto& entry : virtIfaceTriggers.m_triggers) {
-            if (entry.m_ifacep == ifacep) {
-                const auto it = vscpToSens.find(entry.m_vscp);
-                if (it != vscpToSens.end()) result.push_back(it->second);
+    const auto it = vscpToSens.find(vscp);
+    if (it != vscpToSens.end()) result.push_back(it->second);
+    return result;
+}
+
+using IfaceMemberDomains = std::map<V3Order::VirtIfaceMember, std::vector<AstSenTree*>,
+                                    V3Order::VirtIfaceMemberLess>;
+
+IfaceMemberDomains makeIfaceMemberDomains(const VirtIfaceTriggers::VscpSensMap& sensitivities,
+                                         const VirtIfaceTriggers& triggers) {
+    IfaceMemberDomains result;
+    for (const auto& entry : triggers.m_triggers) {
+        const auto it = sensitivities.find(entry.m_vscp);
+        if (it != sensitivities.end())
+            result[{entry.m_ifacep, entry.m_memberp->name()}].push_back(it->second);
+    }
+    return result;
+}
+
+void addIfaceMemberDomains(const V3Order::VirtIfaceMemberReads& reads,
+                          const IfaceMemberDomains& domains, std::vector<AstSenTree*>& out) {
+    for (const auto& read : reads) {
+        const auto it = domains.find(read);
+        if (it != domains.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+    }
+}
+
+// Value comparisons cover contents only when no referenced mutable object is hidden.
+class ValueChangeCoverage final {
+    std::unordered_map<const AstNodeDType*, bool> m_types;
+
+public:
+    bool covers(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (!m_types.emplace(dtypep, false).second) return m_types.at(dtypep);
+        bool covered = false;
+        if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+            covered = basicp->keyword().isIntNumeric() || basicp->isDouble()
+                      || basicp->isString();
+        } else if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, DynArrayDType)
+                   || VN_IS(dtypep, QueueDType)) {
+            covered = covers(dtypep->subDTypep());
+        } else if (const AstNodeUOrStructDType* const structp
+                   = VN_CAST(dtypep, NodeUOrStructDType)) {
+            covered = true;
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (!covers(memberp->subDTypep())) {
+                    covered = false;
+                    break;
+                }
             }
         }
-    } else {
-        // Non-virtual interface member -- sensitive to this VarScope's trigger only
-        const auto it = vscpToSens.find(vscp);
-        if (it != vscpToSens.end()) result.push_back(it->second);
+        // Recursive aggregates and class/interface/event/opaque handles retain all effects.
+        m_types[dtypep] = covered;
+        return covered;
     }
-    // May be empty if sensIfacep() is set but no VIF write targets this member
+};
+
+// Bound comparison/copy cost while observing concrete coroutine-written module state.
+std::vector<AstVarScope*> findCoroutineModuleValues(
+    const std::vector<const LogicByScope*>& lbsps, ValueChangeCoverage& coverage,
+    const std::set<const AstVarScope*>& alreadyCovered) {
+    static constexpr int kMaxValueBits = 128;
+    std::vector<AstVarScope*> result;
+    std::unordered_set<const AstVarScope*> seen;
+    for (const LogicByScope* const lbsp : lbsps) {
+        for (const auto& pair : *lbsp) {
+            const AstSenTree* const sentreep = pair.second->sentreep();
+            if (!sentreep->hasCombo() && !sentreep->hasHybrid()) continue;
+            pair.second->foreach([&](AstNodeVarRef* const refp) {
+                if (!refp->access().isReadOrRW()) return;
+                AstVarScope* const vscp = refp->varScopep();
+                AstVar* const varp = vscp->varp();
+                if (!varp->isWrittenBySuspendable() || varp->isFuncLocal()
+                    || !VN_IS(vscp->scopep()->modp(), Module)
+                    || alreadyCovered.count(vscp)) return;
+                const AstNodeDType* const dtypep = vscp->dtypep()->skipRefp();
+                const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+                const bool isReal = basicp && basicp->isDouble();
+                if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
+                    || VN_IS(dtypep, QueueDType)
+                    || (!dtypep->isIntegralOrPacked() && !isReal)
+                    || dtypep->width() > kMaxValueBits || !coverage.covers(dtypep)) return;
+                // Lookup-only deduplication preserves first AST encounter order in output.
+                if (seen.emplace(vscp).second) result.push_back(vscp);
+            });
+        }
+    }
+    return result;
+}
+
+std::map<const AstVarScope*, AstSenTree*> makeCoroutineValueDomains(
+    const std::vector<AstVarScope*>& vscps, const TriggerKit& trigKit,
+    uint32_t firstIndex, AstVarScope* const trigVscp) {
+    std::map<const AstVarScope*, AstSenTree*> result;
+    for (size_t index = 0; index < vscps.size(); ++index) {
+        result.emplace(vscps[index], trigKit.newExtraTriggerSenTree(
+                                       trigVscp, firstIndex + static_cast<uint32_t>(index)));
+    }
     return result;
 }
 
@@ -507,16 +623,458 @@ void createFinal(AstNetlist* netlistp, const LogicClasses& logicClasses) {
     util::splitCheck(funcp);
 }
 
+// Real dependency tracking observes representation: floating-point inequality
+// never settles on NaN and cannot observe the sign bit of zero.
+void normalizeRealValueTrigger(const TriggerKit& trigKit, AstVarScope* const vscp) {
+    const AstBasicDType* const dtypep = VN_CAST(vscp->dtypep()->skipRefp(), BasicDType);
+    if (!dtypep || !dtypep->isDouble()) return;
+    AstAssign* const samplep = VN_AS(trigKit.compBasep()->stmtsp(), Assign);
+    AstNodeBiop* const comparep = VN_AS(samplep->rhsp()->unlinkFrBack(), NodeBiop);
+    AstNodeExpr* const lhsp = comparep->lhsp()->unlinkFrBack();
+    AstNodeExpr* const rhsp = comparep->rhsp()->unlinkFrBack();
+    FileLine* const flp = samplep->fileline();
+    samplep->rhsp(new AstNeq{flp, new AstRealToBits{flp, lhsp},
+                             new AstRealToBits{flp, rhsp}});
+    VNDeleter deleter;
+    deleter.pushDeletep(comparep);
+}
+
+// Index direct assignments once, without expanding the transitive call graph. A source that
+// escapes through another write form retains ordinary sampling. Keep flags per source so
+// independent NBA tasks do not acquire an artificial shared writer or a data race.
+class ModuleValueWrites final : public VNVisitor {
+    // The parser loads the compiler-owned standard package in a separate source buffer.
+    // Its process wrappers touch process/RNG state, not unmodelled module storage.
+    // Use buffer identity so inlined clones retain provenance, and user `line directives
+    // cannot turn arbitrary user C into trusted standard-library code.
+    const VFileContent* const m_stdContentp;
+    std::unordered_map<const AstVarScope*, std::vector<AstAssign*>> m_writers;
+    std::unordered_set<const AstVarScope*> m_unsupported;
+    std::unordered_set<const AstAssign*> m_seen;
+    using IfaceMemberNames
+        = std::unordered_map<const AstIface*, std::unordered_set<std::string>>;
+    IfaceMemberNames m_sourceNames;
+    IfaceMemberNames m_indirectNames;
+    std::unordered_set<const AstAssign*> m_conditionalWrites;
+    bool m_inCoroutine = false;
+    bool m_hasOpaqueWrites = false;
+
+    bool isStdPackageCall(const AstNode* const nodep) const {
+        return m_stdContentp && nodep->fileline()->contentp() == m_stdContentp;
+    }
+
+    bool hasIndirectWriter(const AstVarScope* const sourcep) const {
+        const AstVar* const varp = sourcep->varp();
+        const auto found = m_indirectNames.find(varp->sensIfacep());
+        return found != m_indirectNames.end()
+               && (found->second.count(varp->name()) || found->second.count(varp->origName()));
+    }
+
+    void visit(AstCFunc* const funcp) override {
+        VL_RESTORER(m_inCoroutine);
+        m_inCoroutine = funcp->isCoroutine();
+        iterateChildren(funcp);
+    }
+    void visit(AstAlways* const nodep) override {
+        VL_RESTORER(m_inCoroutine);
+        m_inCoroutine = nodep->isSuspendable();
+        iterateChildren(nodep);
+    }
+    void visit(AstAlwaysPost* const nodep) override {
+        VL_RESTORER(m_inCoroutine);
+        m_inCoroutine = false;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeVarRef* const refp) override {
+        if (!refp->access().isWriteOrRW()) return;
+        const auto found = m_writers.find(refp->varScopep());
+        if (found == m_writers.end()) return;
+        AstAssign* const assignp = VN_CAST(refp->backp(), Assign);
+        if (!assignp || assignp->lhsp() != refp) {
+            m_unsupported.emplace(refp->varScopep());
+        } else {
+            if (m_seen.emplace(assignp).second) found->second.push_back(assignp);
+            if (m_inCoroutine) m_conditionalWrites.emplace(assignp);
+        }
+    }
+    void visit(AstMemberSel* const memberp) override {
+        // Numeric class properties have separate object storage. Only interface member
+        // writes can address the concrete interface/module state sampled here.
+        if (memberp->access().isWriteOrRW()) {
+            if (const AstIfaceRefDType* const dtypep
+                = VN_CAST(memberp->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+                // All instances of this interface may alias a VIF. An unrelated interface or
+                // ordinary module with the same member name cannot be written through it.
+                const auto found = m_sourceNames.find(dtypep->ifacep());
+                if (found != m_sourceNames.end()) {
+                    const AstVar* const varp = memberp->varp();
+                    if (found->second.count(varp->name())) {
+                        m_indirectNames[dtypep->ifacep()].emplace(varp->name());
+                    }
+                    if (!varp->origName().empty() && found->second.count(varp->origName())) {
+                        m_indirectNames[dtypep->ifacep()].emplace(varp->origName());
+                    }
+                }
+            }
+        }
+        iterateChildren(memberp);
+    }
+    void visit(AstCStmtUser* const nodep) override {
+        if (!isStdPackageCall(nodep)) m_hasOpaqueWrites = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstSystemCSection* const nodep) override {
+        // Constructor/destructor C is lowered only after scheduling. It can write
+        // module storage without a corresponding SV assignment in this writer index.
+        if (!isStdPackageCall(nodep)) m_hasOpaqueWrites = true;
+    }
+    void visit(AstCExprUser* const nodep) override {
+        if (!nodep->isPure() && !isStdPackageCall(nodep)) m_hasOpaqueWrites = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* const nodep) override { iterateChildren(nodep); }
+
+public:
+    ModuleValueWrites(const std::vector<AstVarScope*>& sources,
+                      const std::vector<AstNode*>& roots)
+        : m_stdContentp{v3Global.rootp()->stdPackagep()
+                            ? v3Global.rootp()->stdPackagep()->fileline()->contentp()
+                            : nullptr} {
+        for (AstVarScope* const sourcep : sources) {
+            m_writers.emplace(sourcep, std::vector<AstAssign*>{});
+            const AstVar* const varp = sourcep->varp();
+            if (const AstIface* const ifacep = varp->sensIfacep()) {
+                std::unordered_set<std::string>& names = m_sourceNames[ifacep];
+                names.emplace(varp->name());
+                if (!varp->origName().empty()) names.emplace(varp->origName());
+            }
+            if (varp->isSigPublic() || varp->isPrimaryInish() || varp->isForced()
+                || varp->isWrittenByDpi() || varp->isSc()) {
+                m_unsupported.emplace(sourcep);
+            }
+        }
+        for (AstNode* const rootp : roots) iterate(rootp);
+        size_t trackable = 0;
+        size_t missing = 0;
+        size_t indirect = 0;
+        for (const auto& entry : m_writers) {
+            if (canTrack(entry.first)) ++trackable;
+            if (entry.second.empty()) ++missing;
+            if (hasIndirectWriter(entry.first)) ++indirect;
+        }
+        V3Stats::addStat("Scheduling, Module snapshot trackable sources", trackable);
+        V3Stats::addStat("Scheduling, Module snapshot sources missing direct writers", missing);
+        V3Stats::addStat("Scheduling, Module snapshot sources with interface writers", indirect);
+        V3Stats::addStat("Scheduling, Module snapshot opaque write fallback", m_hasOpaqueWrites);
+    }
+
+    bool canTrack(const AstVarScope* const sourcep) const {
+        const auto found = m_writers.find(sourcep);
+        return !m_hasOpaqueWrites && found != m_writers.end() && !found->second.empty()
+               && !m_unsupported.count(sourcep) && !hasIndirectWriter(sourcep);
+    }
+
+    AstVarScope* track(AstVarScope* const sourcep, AstCFunc* const initp,
+                       const std::string& name) const {
+        AstVarScope* const dirtyp = initp->scopep()->createTemp(name, 1);
+        dirtyp->varp()->isInternal(true);
+        dirtyp->varp()->noReset(true);
+        initp->addStmtsp(util::setVar(dirtyp, 1));
+        for (AstAssign* const assignp : m_writers.at(sourcep)) {
+            AstNodeStmt* markp = util::setVar(dirtyp, 1);
+            // Avoid dirtying on repeated constant/copy assignments. Do not duplicate calls
+            // or complex RHS calculations, or read storage whose reset was suppressed.
+            // An old-value read in combinational or NBA post logic would add feedback
+            // ordering edges. Only coroutine writers can use the conditional form.
+            if (m_conditionalWrites.count(assignp)
+                && !sourcep->varp()->noReset() && !sourcep->varp()->noCReset()
+                && (VN_IS(assignp->rhsp(), Const) || VN_IS(assignp->rhsp(), VarRef))) {
+                AstNodeExpr* oldp = new AstVarRef{assignp->fileline(), sourcep, VAccess::READ};
+                AstNodeExpr* valuep = assignp->rhsp()->cloneTree(false);
+                if (const AstBasicDType* const dtypep
+                    = VN_CAST(sourcep->dtypep()->skipRefp(), BasicDType)) {
+                    if (dtypep->isDouble()) {
+                        oldp = new AstRealToBits{assignp->fileline(), oldp};
+                        valuep = new AstRealToBits{assignp->fileline(), valuep};
+                    }
+                }
+                markp = new AstIf{assignp->fileline(),
+                    new AstNeq{assignp->fileline(), oldp, valuep}, markp};
+                assignp->addHereThisAsNext(markp);
+            } else {
+                assignp->addNextHere(markp);
+            }
+        }
+        return dirtyp;
+    }
+};
+
+// Pack independent module-value samples with the ordinary trigger-word builder.
+// All comparisons precede previous-value updates, which read disjoint snapshots.
+void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targetp,
+                                 const std::vector<AstAssign*>& samples, bool accumulate,
+                                 AstVarScope* const accumulateVscp,
+                                 AstCFunc* const initp,
+                                 const std::vector<AstNode*>& writerRoots) {
+    if (samples.empty()) return;
+    struct WordValues final {
+        std::vector<AstNodeExpr*> bits{TriggerKit::WORD_SIZE, nullptr};
+        uint64_t mask = 0;
+        std::vector<AstAssign*> updates;
+        std::vector<AstVarScope*> sources;
+    };
+    std::map<uint32_t, WordValues> words;
+    std::unordered_set<const AstVarScope*> previousScopes;
+    std::unordered_set<const AstVarScope*> sourceScopes;
+    size_t guardedCopies = 0;
+    V3UniqueNames previousNames{"__VmoduleSamplePrev"};
+    VNDeleter deleter;
+    for (AstAssign* const samplep : samples) {
+        AstSel* const selp = VN_AS(samplep->lhsp(), Sel);
+        AstArraySel* const arrayp = VN_AS(selp->fromp(), ArraySel);
+        UASSERT_OBJ(VN_AS(arrayp->fromp(), VarRef)->varScopep() == targetp, samplep,
+                    "Unexpected value trigger target");
+        const uint32_t word = VN_AS(arrayp->bitp(), Const)->toUInt();
+        const uint32_t bit = VN_AS(selp->lsbp(), Const)->toUInt();
+        UASSERT_OBJ(bit < TriggerKit::WORD_SIZE, samplep, "Invalid value trigger bit");
+        WordValues& values = words[word];
+        AstAssign* const updatep = VN_CAST(samplep->nextp(), Assign);
+        UASSERT_OBJ(updatep, samplep, "Missing module snapshot copy");
+        AstVarRef* const previousp = VN_CAST(updatep->lhsp(), VarRef);
+        AstVarRef* const sourcep = VN_CAST(updatep->rhsp(), VarRef);
+        UASSERT_OBJ(previousp && sourcep && samplep->rhsp()->isPure(), samplep,
+                    "Expected pure scalar or packed module snapshot");
+        AstVar* const previousVarp = previousp->varp();
+        UASSERT_OBJ(previousVarp->isTemp(), previousp,
+                    "Module snapshot must use compiler-owned temporary storage");
+        // References are already linked by node identity. Keep origName for diagnostics,
+        // but avoid repeating a complete hierarchy in every comparison and copy. Variable
+        // ordering uses declaration order, type and MTask affinity, not this internal name.
+        previousVarp->name(previousNames.get(""));
+        previousVarp->editCountInc();
+        UASSERT_OBJ(previousScopes.emplace(previousp->varScopep()).second, updatep,
+                    "Module snapshots must be independent");
+        sourceScopes.emplace(sourcep->varScopep());
+        values.sources.push_back(sourcep->varScopep());
+        values.updates.push_back(updatep);
+        updatep->unlinkFrBack();
+        ++guardedCopies;
+        UASSERT_OBJ(!values.bits[bit], samplep, "Duplicate module value trigger");
+        values.bits[bit] = accumulate
+            ? VN_AS(samplep->rhsp(), Or)->rhsp()->unlinkFrBack()
+            : samplep->rhsp()->unlinkFrBack();
+        values.mask |= uint64_t{1} << bit;
+        samplep->unlinkFrBack();
+        deleter.pushDeletep(samplep);
+    }
+    for (const AstVarScope* const vscp : previousScopes) {
+        UASSERT_OBJ(!sourceScopes.count(vscp), vscp,
+                    "Module snapshot cannot alias a sampled SV source");
+    }
+    V3Stats::addStat("Scheduling, Module snapshot guarded copies", guardedCopies);
+    V3Stats::addStat("Scheduling, Module snapshot compact names", guardedCopies);
+    V3Stats::addStat("Scheduling, Module snapshot guarded words", guardedCopies ? words.size() : 0);
+    std::vector<AstVarScope*> sources;
+    std::unordered_map<const AstVarScope*, size_t> sourceUses;
+    for (const auto& entry : words) {
+        for (AstVarScope* const sourcep : entry.second.sources) {
+            sources.push_back(sourcep);
+            ++sourceUses[sourcep];
+        }
+    }
+    const ModuleValueWrites writers{sources, writerRoots};
+    size_t dirtyWords = 0;
+    size_t dirtySources = 0;
+    AstNode* statementsp = nullptr;
+    for (auto& entry : words) {
+        const uint32_t word = entry.first;
+        WordValues& values = entry.second;
+        FileLine* const flp = funcp->fileline();
+        for (AstNodeExpr*& bitp : values.bits) {
+            if (!bitp) bitp = new AstConst{flp, AstConst::BitFalse{}};
+        }
+        AstAssign* const packedp = TriggerKit::createSenTrigVecAssignment(targetp, values.bits);
+        UASSERT_OBJ(!packedp->nextp(), packedp, "Expected one packed trigger word");
+        AstArraySel* const lhsp = VN_AS(packedp->lhsp(), ArraySel);
+        deleter.pushDeletep(lhsp->bitp()->unlinkFrBack());
+        lhsp->bitp(new AstConst{flp, AstConst::WidthedValue{}, 32, word});
+        if (accumulateVscp || accumulate || values.mask != ~uint64_t{0}) {
+            AstNodeExpr* pendingp = new AstArraySel{
+                flp, new AstVarRef{flp, targetp, VAccess::READ}, static_cast<int>(word)};
+            if (accumulateVscp) {
+                // Before resumption replace only the owned bits. After resumption retain
+                // pending bits, including changes already observed at the earlier sample.
+                AstNodeExpr* const retainedp = new AstAnd{
+                    flp, pendingp->cloneTreePure(false),
+                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
+                pendingp = new AstCond{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ},
+                                       pendingp, retainedp};
+            } else if (!accumulate) {
+                pendingp = new AstAnd{flp, pendingp,
+                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
+            }
+            packedp->rhsp(new AstOr{flp, pendingp, packedp->rhsp()->unlinkFrBack()});
+        }
+        AstNode* wordStmtsp = packedp;
+        // Comparisons still run at every original sampling point. Zero owned
+        // bits prove each private snapshot already has its current SV value.
+        // Pending post-resume bits can only cause additional harmless copies.
+        AstNodeExpr* changedp = new AstArraySel{
+            flp, new AstVarRef{flp, targetp, VAccess::READ}, static_cast<int>(word)};
+        if (values.mask != ~uint64_t{0}) {
+            changedp = new AstAnd{flp, changedp,
+                new AstConst{flp, AstConst::Unsized64{}, values.mask}};
+        }
+        AstNode* copiesp = nullptr;
+        for (AstAssign* const updatep : values.updates) {
+            copiesp = AstNode::addNextNull(copiesp, updatep);
+        }
+        wordStmtsp = AstNode::addNextNull(wordStmtsp,
+            new AstIf{flp,
+                new AstNeq{flp, changedp, new AstConst{flp, AstConst::Unsized64{}, 0}},
+                copiesp});
+        // A large word can amortize the flag reads; leave small words on the direct path.
+        static constexpr size_t kMinimumDirtyWordSources = 8;
+        const bool trackWrites = accumulateVscp
+            && values.sources.size() >= kMinimumDirtyWordSources
+            && std::all_of(values.sources.begin(), values.sources.end(),
+                [&](const AstVarScope* const sourcep) {
+                    return sourceUses.at(sourcep) == 1 && writers.canTrack(sourcep);
+                });
+        if (trackWrites) {
+            AstNodeExpr* dirtyp = nullptr;
+            for (AstVarScope* const sourcep : values.sources) {
+                AstVarScope* const flagp = writers.track(
+                    sourcep, initp, "__VmoduleSampleDirty" + cvtToStr(dirtySources++));
+                AstNodeExpr* const refp = new AstVarRef{flp, flagp, VAccess::READ};
+                dirtyp = dirtyp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, dirtyp, refp})
+                               : refp;
+                wordStmtsp = AstNode::addNextNull(wordStmtsp, util::setVar(flagp, 0));
+            }
+            AstNode* idleStmtsp = nullptr;
+            AstNodeExpr* const oldp = new AstArraySel{
+                flp, new AstVarRef{flp, targetp, VAccess::READ}, static_cast<int>(word)};
+            AstNodeStmt* const clearp = new AstAssign{
+                flp, new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE},
+                                     static_cast<int>(word)},
+                new AstAnd{flp, oldp,
+                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}}};
+            idleStmtsp = new AstIf{flp,
+                new AstLogNot{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ}}, clearp};
+            wordStmtsp = new AstIf{flp, dirtyp, wordStmtsp, idleStmtsp};
+            ++dirtyWords;
+        }
+        statementsp = AstNode::addNextNull(statementsp, wordStmtsp);
+    }
+    V3Stats::addStat("Scheduling, Module snapshot dirty words", dirtyWords);
+    V3Stats::addStat("Scheduling, Module snapshot dirty sources", dirtySources);
+    if (funcp->stmtsp()) statementsp->addNext(funcp->stmtsp()->unlinkFrBackWithNext());
+    funcp->addStmtsp(statementsp);
+}
+
+// Emit one body for the pure module comparisons and their disjoint private snapshots.
+// Both original sampling points call it; the argument changes only pending-bit retention.
+void shareModuleValueTriggers(AstNetlist* const netlistp, AstCFunc* const beforep,
+                              AstCFunc* const afterp, AstVarScope* const targetp,
+                              const std::vector<AstAssign*>& samples,
+                              const std::vector<AstAssign*>& lateSamples,
+                              AstCFunc* const initp, const std::vector<AstNode*>& writerRoots) {
+    UASSERT_OBJ(afterp && samples.size() == lateSamples.size(), beforep,
+                "Shared module samples require both sampling points");
+    VNDeleter deleter;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        AstAssign* const latep = lateSamples[i];
+        AstOr* const combinedp = VN_CAST(latep->rhsp(), Or);
+        AstAssign* const updatep = VN_CAST(latep->nextp(), Assign);
+        UASSERT_OBJ(combinedp && combinedp->rhsp()->sameTree(samples[i]->rhsp()), latep,
+                    "Post-resume module comparison differs from the original sample");
+        UASSERT_OBJ(updatep && updatep->sameTree(samples[i]->nextp()), latep,
+                    "Post-resume module snapshot differs from the original update");
+        updatep->unlinkFrBack();
+        deleter.pushDeletep(updatep);
+        latep->unlinkFrBack();
+        deleter.pushDeletep(latep);
+    }
+    AstCFunc* const sharedp
+        = util::makeTopFunction(netlistp, "_eval_module_value_samples", false);
+    sharedp->dontCombine(true);
+    sharedp->noLife(true);
+    FileLine* const flp = sharedp->fileline();
+    AstVar* const argp = new AstVar{flp, VVarType::BLOCKTEMP, "__Vaccumulate",
+                                   netlistp->findBitDType()};
+    argp->funcLocal(true);
+    argp->direction(VDirection::INPUT);
+    sharedp->addArgsp(argp);
+    AstVarScope* const modep = new AstVarScope{flp, sharedp->scopep(), argp};
+    sharedp->scopep()->addVarsp(modep);
+    coalesceModuleValueTriggers(sharedp, targetp, samples, false, modep, initp, writerRoots);
+    util::splitCheck(sharedp);
+    const auto prependCall = [&](AstCFunc* const callerp, bool accumulate) {
+        AstCCall* const callp = new AstCCall{flp, sharedp};
+        callp->dtypeSetVoid();
+        callp->addArgsp(accumulate ? new AstConst{flp, AstConst::BitTrue{}}
+                                  : new AstConst{flp, AstConst::BitFalse{}});
+        AstNode* const restp = callerp->stmtsp()
+                                  ? callerp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+        callerp->addStmtsp(callp->makeStmt());
+        if (restp) callerp->addStmtsp(restp);
+    };
+    prependCall(beforep, false);
+    prependCall(afterp, true);
+    V3Stats::addStat("Scheduling, shared module value sampler functions", 1);
+    V3Stats::addStat("Scheduling, shared module value sampler call sites", 2);
+}
+
+// Preserve value changes from both before and after coroutine resumption. The
+// value trigger builder prepends its comparison and previous-value update, so
+// clone just those two statements immediately after building each trigger.
+AstAssign* addPostResumeValueAssignment(const TriggerKit& trigKit, AstCFunc* const funcp) {
+    AstAssign* const samplep = VN_AS(trigKit.compBasep()->stmtsp(), Assign);
+    UASSERT_OBJ(samplep->nextp(), samplep, "Missing value trigger previous-value update");
+    AstAssign* const latep = samplep->cloneTree(false);
+    AstNodeExpr* const changedp = latep->rhsp()->unlinkFrBack();
+    AstNodeExpr* const pendingp = latep->lhsp()->cloneTree(false);
+    pendingp->foreach([](AstVarRef* const refp) { refp->access(VAccess::READ); });
+    latep->rhsp(new AstOr{latep->fileline(), pendingp, changedp});
+    funcp->addStmtsp(latep);
+    funcp->addStmtsp(samplep->nextp()->cloneTree(false));
+    return latep;
+}
+
 //============================================================================
 // Helper that creates virtual interface value-change triggers
 
 void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
                                     const VirtIfaceTriggers& virtIfaceTriggers,
-                                    uint32_t firstIndex, const TriggerKit& trigKit) {
+                                    uint32_t firstIndex, const TriggerKit& trigKit,
+                                    bool clearEvents, AstCFunc* const postResumeValueFuncp = nullptr,
+                                    const std::set<const AstVarScope*>* coveredp = nullptr) {
     uint32_t index = firstIndex;
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
         trigKit.addValueChangeTriggerAssignment(netlistp, initFuncp, entry.m_vscp, index);
+        normalizeRealValueTrigger(trigKit, entry.m_vscp);
+        if (postResumeValueFuncp && coveredp->count(entry.m_vscp)) {
+            addPostResumeValueAssignment(trigKit, postResumeValueFuncp);
+        }
         ++index;
+    }
+
+    // Event VIF triggers read the event's fired flag directly.  Unlike ordinary event
+    // sensitivities, they have no SenExprBuilder post update to clear that flag.  Clear it only
+    // after every Active trigger has sampled it, otherwise one firing remains active forever.
+    if (clearEvents) {
+        for (const auto& entry : virtIfaceTriggers.m_triggers) {
+            const AstBasicDType* const dtypep
+                = VN_CAST(entry.m_vscp->dtypep()->skipRefp(), BasicDType);
+            if (!dtypep || !dtypep->isEvent()) continue;
+            FileLine* const flp = entry.m_vscp->fileline();
+            AstCMethodHard* const clearp
+                = new AstCMethodHard{flp,
+                                     new AstVarRef{flp, entry.m_vscp, VAccess::WRITE},
+                                     VCMethod::EVENT_CLEAR_FIRED};
+            clearp->dtypeSetVoid();
+            trigKit.compBasep()->addStmtsp(clearp->makeStmt());
+        }
     }
 }
 
@@ -540,7 +1098,7 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
     // Gather the relevant sensitivity expressions and create the trigger kit
     const auto& senTreeps = getSenTreesUsedBy({&comb, &hybrid});
     const TriggerKit trigKit = TriggerKit::create(netlistp, initFuncp, senExprBulider, {},
-                                                  senTreeps, "stl", extraTriggers, true, false);
+                                                  senTreeps, {}, "stl", extraTriggers, true, false);
 
     // Remap sensitivities (comb has none, so only do the hybrid)
     remapSensitivities(hybrid, trigKit.mapVec());
@@ -578,6 +1136,7 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
 
     // Add the first iteration trigger to the trigger computation function
     trigKit.addExtraTriggerAssignment(stlLoop.firstIterp, firstIterationTrigger, false);
+    util::splitCheck(trigKit.compBasep());
 
     // Add the eval loop to the top function
     funcp->addStmtsp(stlLoop.stmtsp);
@@ -608,6 +1167,8 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
 
     // We have some extra trigger denoting external conditions
     AstVarScope* const dpiExportTriggerVscp = netlistp->dpiExportTriggerp();
+    const VirtIfaceTriggers referencedVirtIfaceTriggers
+        = virtIfaceTriggers.referencedBy({&logic}, "ico");
 
     TriggerKit::ExtraTriggers extraTriggers;
     const uint32_t firstIterationTrigger = extraTriggers.allocate("first iteration");
@@ -615,7 +1176,7 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                                ? extraTriggers.allocate("DPI export trigger")
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
-    for (const auto& entry : virtIfaceTriggers.m_triggers) {
+    for (const auto& entry : referencedVirtIfaceTriggers.m_triggers) {
         extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
                                + entry.m_memberp->name());
     }
@@ -661,14 +1222,15 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
     std::vector<const AstSenTree*> senTreeps = getSenTreesUsedBy({&logic});
     senTreeps.insert(senTreeps.end(), icoChangeSenTreeps.begin(), icoChangeSenTreeps.end());
     const TriggerKit trigKit = TriggerKit::create(netlistp, initFuncp, senExprBuilder, {},
-                                                  senTreeps, "ico", extraTriggers, false, false);
+                                                  senTreeps, {}, "ico", extraTriggers, false,
+                                                  false);
     std::ignore = senExprBuilder.getAndClearResults();
 
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
     }
-    addVirtIfaceTriggerAssignments(netlistp, initFuncp, virtIfaceTriggers, firstVifTriggerIndex,
-                                   trigKit);
+    addVirtIfaceTriggerAssignments(netlistp, initFuncp, referencedVirtIfaceTriggers,
+                                   firstVifTriggerIndex, trigKit, false);
 
     // Remap sensitivities
     remapSensitivities(logic, trigKit.mapVec());
@@ -687,8 +1249,11 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
               ? trigKit.newExtraTriggerSenTree(trigKit.vscp(), dpiExportTriggerIndex)
               : nullptr;
     const auto& vifVscpToSensIco
-        = virtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex, trigKit.vscp());
+        = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
+                                                        trigKit.vscp());
 
+    const IfaceMemberDomains memberDomainsIco
+        = makeIfaceMemberDomains(vifVscpToSensIco, referencedVirtIfaceTriggers);
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
         netlistp, {&logic}, trigToSen, "ico", false, false,
@@ -710,9 +1275,11 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
             if (varp->isWrittenByDpi()) out.push_back(dpiExportTriggered);
             if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
                 const auto& ifaceTriggered
-                    = findTriggeredIface(vscp, vifVscpToSensIco, virtIfaceTriggers);
+                    = findTriggeredIface(vscp, vifVscpToSensIco);
                 out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
             }
+        }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+            addIfaceMemberDomains(reads, memberDomainsIco, out);
         });
     util::splitCheck(icoFuncp);
 
@@ -736,6 +1303,8 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
     if (firstIterTriggerp) {
         trigKit.addExtraTriggerAssignment(icoLoop.firstIterp, firstIterationTrigger, false);
     }
+    // Split only after all extra triggers have been added, including virtual-interface members.
+    util::splitCheck(trigKit.compBasep());
 
     // Release temporary input change detect SenTrees
     for (AstSenTree* const senTreep : icoChangeSenTreeps) senTreep->deleteTree();
@@ -772,6 +1341,7 @@ void createEval(AstNetlist* netlistp,  //
                 AstCFunc* initialReactiveFuncp,  // Program initial blocks, if any
                 AstVarScope* initialReactivePendingp,  // One-shot Reactive startup flag
                 AstCFunc* postponedFuncp,  //
+                AstCFunc* const postResumeValueFuncp,  // Sample writes made by resumed processes
                 TimingKit& timingKit  //
 ) {
     FileLine* const flp = netlistp->fileline();
@@ -831,18 +1401,29 @@ void createEval(AstNetlist* netlistp,  //
                 cCallp->dtypeSetVoid();
                 workp = AstNode::addNext(workp, cCallp->makeStmt());
             }
-            // Resume deferred processes after clearing the accumulator so any triggers they
-            // produce remain visible to the next Active iteration.
-            if (processSchedulerp) {
+            const auto createProcessResume = [&]() {
                 AstCStmt* const resumep = new AstCStmt{flp};
                 resumep->add(new AstVarRef{flp, processSchedulerp, VAccess::READWRITE});
                 resumep->add(".resume();");
-                workp = AstNode::addNext(workp, resumep);
-            }
+                return resumep;
+            };
             AstNodeStmt* triggeredWorkp = nullptr;
             // Resume triggered timing schedulers
             if (timingResumep) {
                 triggeredWorkp = AstNode::addNext(triggeredWorkp, timingResumep->makeStmt());
+            }
+            // Timing schedulers enqueue processes. Resume them before evaluating Active logic so
+            // the logic observes writes performed by those processes in the same iteration.
+            if (processSchedulerp) {
+                triggeredWorkp = AstNode::addNext(triggeredWorkp, createProcessResume());
+            }
+            // Resumed processes can write after the initial trigger sample. Update
+            // exact value domains before Active logic, and preserve them for NBA.
+            if (postResumeValueFuncp) {
+                triggeredWorkp = AstNode::addNext(
+                    triggeredWorkp, util::callVoidFunc(postResumeValueFuncp));
+                triggeredWorkp = AstNode::addNext(
+                    triggeredWorkp, trigKit.newOrIntoCall(nbaKit.m_vscp, actKit.m_vscp));
             }
             // Invoke the 'act' function
             if (actKit.m_funcp) {
@@ -852,6 +1433,20 @@ void createEval(AstNetlist* netlistp,  //
             if (processSchedulerp && triggeredWorkp) {
                 AstIf* const ifp
                     = new AstIf{flp, trigKit.newAnySetCall(actKit.m_vscp), triggeredWorkp};
+                // A process can also be queued without a static trigger, for example by
+                // process::resume(). The Active loop condition already accounts for this case.
+                AstNodeStmt* untriggeredWorkp = createProcessResume();
+                if (postResumeValueFuncp) {
+                    untriggeredWorkp = AstNode::addNext(
+                        untriggeredWorkp, util::callVoidFunc(postResumeValueFuncp));
+                    untriggeredWorkp = AstNode::addNext(
+                        untriggeredWorkp, trigKit.newOrIntoCall(nbaKit.m_vscp, actKit.m_vscp));
+                    if (actKit.m_funcp) {
+                        untriggeredWorkp = AstNode::addNext(
+                            untriggeredWorkp, util::callVoidFunc(actKit.m_funcp));
+                    }
+                }
+                ifp->addElsesp(untriggeredWorkp);
                 workp = AstNode::addNext(workp, ifp);
             } else {
                 workp = AstNode::addNext(workp, triggeredWorkp);
@@ -942,10 +1537,13 @@ void createEval(AstNetlist* netlistp,  //
             AstIf* const ifp = new AstIf{flp, new AstVarRef{flp, nbaEventTriggerp, VAccess::READ}};
             ifp->addThensp(util::setVar(continuep, 1));
             ifp->addThensp(util::setVar(nbaEventTriggerp, 0));
-            AstCMethodHard* const firep = new AstCMethodHard{
-                flp, new AstVarRef{flp, nbaEventp, VAccess::WRITE}, VCMethod::EVENT_FIRE};
-            firep->dtypeSetVoid();
-            ifp->addThensp(firep->makeStmt());
+            AstCStmt* const firep = new AstCStmt{flp};
+            firep->add(v3Global.opt.outputGroupsLibrary() > 0
+                           ? EmitCUtil::symsFireEventAccessorName() + "(vlSymsp, "
+                           : "vlSymsp->fireEvent(");
+            firep->add(new AstVarRef{flp, nbaEventp, VAccess::WRITE});
+            firep->add(");");
+            ifp->addThensp(firep);
             return ifp;
         });
 
@@ -1221,26 +1819,66 @@ void schedule(AstNetlist* netlistp) {
     AstVarScope* const dpiExportTriggerVscp = netlistp->dpiExportTriggerp();
     netlistp->dpiExportTriggerp(nullptr);  // Finished with this here
 
+    const VirtIfaceTriggers referencedVirtIfaceTriggers = virtIfaceTriggers.referencedBy(
+        {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
+         &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba,
+         &logicReplicas.m_obs, &logicReplicas.m_react, &timingKit.m_lbs},
+        "act");
+
+    ValueChangeCoverage valueChangeCoverage;
+    std::set<const AstVarScope*> valueChangeCoveredVscps;
+    for (const auto& entry : referencedVirtIfaceTriggers.m_triggers) {
+        if (valueChangeCoverage.covers(entry.m_vscp->dtypep())) {
+            valueChangeCoveredVscps.emplace(entry.m_vscp);
+        }
+    }
+    V3Stats::addStat("Scheduling, 'act' complete value-change storage domains",
+                     valueChangeCoveredVscps.size());
+    V3Stats::addStat("Scheduling, 'act' value-change handles retaining timing domains",
+                     referencedVirtIfaceTriggers.m_triggers.size()
+                         - valueChangeCoveredVscps.size());
+
+    const std::vector<AstVarScope*> coroutineValueVscps = findCoroutineModuleValues(
+        {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
+         &logicRegions.m_obs, &logicRegions.m_react, &logicReplicas.m_act,
+         &logicReplicas.m_nba, &logicReplicas.m_obs, &logicReplicas.m_react},
+        valueChangeCoverage, valueChangeCoveredVscps);
+    for (AstVarScope* const vscp : coroutineValueVscps) valueChangeCoveredVscps.emplace(vscp);
+    V3Stats::addStat("Scheduling, 'act' coroutine module value-change domains",
+                     coroutineValueVscps.size());
+
     // We may have an extra trigger for variable updated in DPI exports
     TriggerKit::ExtraTriggers extraTriggers;
     const uint32_t dpiExportTriggerIndex = dpiExportTriggerVscp
                                                ? extraTriggers.allocate("DPI export trigger")
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
-    for (const auto& entry : virtIfaceTriggers.m_triggers) {
+    for (const auto& entry : referencedVirtIfaceTriggers.m_triggers) {
         extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
                                + entry.m_memberp->name());
     }
 
+    const uint32_t firstCoroutineValueIndex = extraTriggers.size();
+    for (size_t index = 0; index < coroutineValueVscps.size(); ++index) {
+        extraTriggers.allocate("coroutine-written value #" + std::to_string(index));
+    }
+
     const auto& preTreeps = getSenTreesUsedBy({&logicRegions.m_pre});
-    const auto& senTreeps = getSenTreesUsedBy({&logicRegions.m_act,  //
-                                               &logicRegions.m_nba,  //
-                                               &logicRegions.m_obs,  //
-                                               &logicRegions.m_react,  //
-                                               &timingKit.m_lbs});
+    const auto& staticSenTreeps = getSenTreesUsedBy({&logicRegions.m_act,  //
+                                                     &logicRegions.m_nba,  //
+                                                     &logicRegions.m_obs,  //
+                                                     &logicRegions.m_react});
+    auto senTreeps = staticSenTreeps;
+    const auto& timingSenTreeps = getSenTreesUsedBy({&timingKit.m_lbs});
+    senTreeps.insert(senTreeps.end(), timingSenTreeps.begin(), timingSenTreeps.end());
+    auto allStaticSenTreeps = staticSenTreeps;
+    allStaticSenTreeps.insert(allStaticSenTreeps.end(), preTreeps.begin(), preTreeps.end());
+    const TriggerKit::SenItemSchedulerMap timingOnlySchedulers
+        = getTimingOnlySchedulers(allStaticSenTreeps, timingKit.m_lbs);
     const TriggerKit trigKit
-        = TriggerKit::create(netlistp, staticp, senExprBuilder, preTreeps, senTreeps, "act",
-                             extraTriggers, false, v3Global.usesTiming());
+        = TriggerKit::create(netlistp, staticp, senExprBuilder, preTreeps, senTreeps,
+                             timingOnlySchedulers, "act", extraTriggers, false,
+                             v3Global.usesTiming());
 
     // Add post updates from the timing kit
     if (timingKit.m_postUpdates) trigKit.compBasep()->addStmtsp(timingKit.m_postUpdates);
@@ -1248,8 +1886,38 @@ void schedule(AstNetlist* netlistp) {
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
     }
-    addVirtIfaceTriggerAssignments(netlistp, staticp, virtIfaceTriggers, firstVifTriggerIndex,
-                                   trigKit);
+    AstCFunc* const postResumeValueFuncp = valueChangeCoveredVscps.empty()
+        ? nullptr : util::makeTopFunction(netlistp, "_eval_triggers_post_resume", false);
+    addVirtIfaceTriggerAssignments(netlistp, staticp, referencedVirtIfaceTriggers,
+                                   firstVifTriggerIndex, trigKit, true,
+                                   postResumeValueFuncp, &valueChangeCoveredVscps);
+    std::vector<AstAssign*> moduleSamples;
+    std::vector<AstAssign*> modulePostSamples;
+    for (size_t index = 0; index < coroutineValueVscps.size(); ++index) {
+        trigKit.addValueChangeTriggerAssignment(
+            netlistp, staticp, coroutineValueVscps[index],
+            firstCoroutineValueIndex + static_cast<uint32_t>(index));
+        normalizeRealValueTrigger(trigKit, coroutineValueVscps[index]);
+        moduleSamples.push_back(VN_AS(trigKit.compBasep()->stmtsp(), Assign));
+        modulePostSamples.push_back(addPostResumeValueAssignment(trigKit, postResumeValueFuncp));
+    }
+    if (!moduleSamples.empty()) {
+        std::vector<AstNode*> writerRoots{netlistp};
+        std::unordered_set<AstNode*> seenRoots{netlistp};
+        for (const LogicByScope* const lbsp : {
+                 &logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
+                 &logicRegions.m_obs, &logicRegions.m_react, &logicReplicas.m_act,
+                 &logicReplicas.m_nba, &logicReplicas.m_obs, &logicReplicas.m_react,
+                 &timingKit.m_lbs, &logicClasses.m_postponed}) {
+            for (const auto& entry : *lbsp) {
+                if (seenRoots.emplace(entry.second).second) writerRoots.push_back(entry.second);
+            }
+        }
+        shareModuleValueTriggers(netlistp, trigKit.compBasep(), postResumeValueFuncp,
+                                 trigKit.vscp(), moduleSamples, modulePostSamples, staticp, writerRoots);
+    }
+    if (postResumeValueFuncp) util::splitCheck(postResumeValueFuncp);
+    util::splitCheck(trigKit.compBasep());
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-triggers");
 
     // Note: Experiments so far show that running the Act (or Ico) regions on
@@ -1264,7 +1932,8 @@ void schedule(AstNetlist* netlistp) {
     remapSensitivities(logicRegions.m_act, trigKit.mapVec());
     remapSensitivities(logicReplicas.m_act, trigKit.mapVec());
     remapSensitivities(timingKit.m_lbs, trigKit.mapVec());
-    const std::map<const AstVarScope*, std::vector<AstSenTree*>> actTimingDomains
+    timingKit.createRegistry(netlistp, staticp, trigKit.vscp());
+    const TimingKit::RemappedDomains actTimingDomains
         = timingKit.remapDomains(trigKit.mapVec());
 
     // Create the inverse map from trigger ref AstSenTree to original AstSenTree
@@ -1279,19 +1948,31 @@ void schedule(AstNetlist* netlistp) {
               : nullptr;
 
     const auto& vifVscpToSensAct
-        = virtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex, trigKit.vscp());
+        = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
+                                                        trigKit.vscp());
 
+    const auto coroutineValueDomainsAct = makeCoroutineValueDomains(
+        coroutineValueVscps, trigKit, firstCoroutineValueIndex, trigKit.vscp());
+    const IfaceMemberDomains memberDomainsAct
+        = makeIfaceMemberDomains(vifVscpToSensAct, referencedVirtIfaceTriggers);
     AstCFunc* const actFuncp = V3Order::order(
         netlistp, {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigToSenAct,
         "act", false, false, [&](const AstVarScope* vscp, std::vector<AstSenTree*>& out) {
-            auto it = actTimingDomains.find(vscp);
-            if (it != actTimingDomains.end()) out = it->second;
+            // Complete value-storage comparisons cover every coroutine write.
+            // Retain object mutation, event and opaque-storage timing domains.
+            if (!valueChangeCoveredVscps.count(vscp)) {
+                out = actTimingDomains.get(vscp);
+            }
+            const auto valueIt = coroutineValueDomainsAct.find(vscp);
+            if (valueIt != coroutineValueDomainsAct.end()) out.push_back(valueIt->second);
             if (vscp->varp()->isWrittenByDpi()) out.push_back(dpiExportTriggeredAct);
             if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
                 const auto& ifaceTriggered
-                    = findTriggeredIface(vscp, vifVscpToSensAct, virtIfaceTriggers);
+                    = findTriggeredIface(vscp, vifVscpToSensAct);
                 out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
             }
+        }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+            addIfaceMemberDomains(reads, memberDomainsAct, out);
         });
     util::splitCheck(actFuncp);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-act");
@@ -1316,21 +1997,33 @@ void schedule(AstNetlist* netlistp) {
                   ? trigKit.newExtraTriggerSenTree(trigVscp, dpiExportTriggerIndex)
                   : nullptr;
         const auto& vifVscpToSens
-            = virtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex, trigVscp);
+            = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
+                                                            trigVscp);
 
+        const auto coroutineValueDomains = makeCoroutineValueDomains(
+            coroutineValueVscps, trigKit, firstCoroutineValueIndex, trigVscp);
+        const IfaceMemberDomains memberDomains
+            = makeIfaceMemberDomains(vifVscpToSens, referencedVirtIfaceTriggers);
         const auto& timingDomains = timingKit.remapDomains(trigMap);
         AstCFunc* const funcp = V3Order::order(
             netlistp, logic, trigToSen, name, name == "nba" && v3Global.opt.mtasks(), false,
             [&](const AstVarScope* vscp, std::vector<AstSenTree*>& out) {
-                auto it = timingDomains.find(vscp);
-                if (it != timingDomains.end()) out = it->second;
+                // Complete value-storage comparisons cover every coroutine write.
+                // Retain object mutation, event and opaque-storage timing domains.
+                if (!valueChangeCoveredVscps.count(vscp)) {
+                    out = timingDomains.get(vscp);
+                }
+                const auto valueIt = coroutineValueDomains.find(vscp);
+                if (valueIt != coroutineValueDomains.end()) out.push_back(valueIt->second);
                 if (vscp->varp()->isWrittenByDpi()) out.push_back(dpiExportTriggered);
                 if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
                     const auto& ifaceTriggered
-                        = findTriggeredIface(vscp, vifVscpToSens, virtIfaceTriggers);
+                        = findTriggeredIface(vscp, vifVscpToSens);
                     out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
                 }
-            });
+            }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+            addIfaceMemberDomains(reads, memberDomains, out);
+        });
 
         return {trigVscp, funcp};
     };
@@ -1366,7 +2059,7 @@ void schedule(AstNetlist* netlistp) {
     createEval(netlistp, icoLoopp, trigKit, actKit, nbaKit, obsKit, reactKit,
                netlistp->processSchedulerp(), netlistp->observedSchedulerp(),
                netlistp->reactiveSchedulerp(), initialReactivep, initialReactivePendingp,
-               postponedFuncp, timingKit);
+               postponedFuncp, postResumeValueFuncp, timingKit);
     netlistp->processSchedulerp(nullptr);  // References are now embedded in generated eval logic
     netlistp->observedSchedulerp(nullptr);  // References are now embedded in generated eval logic
     netlistp->reactiveSchedulerp(nullptr);  // References are now embedded in generated eval logic
@@ -1380,7 +2073,9 @@ void schedule(AstNetlist* netlistp) {
             initialArmp->addStmtsp(timingInitialsp);
             initialArmp->addStmtsp(readyp->makeStmt());
         }
-        beforeTrigVisitor(netlistp, senExprBuilder, trigKit);
+        const std::vector<AstCMethodHard*> coveredReadyCalls
+            = beforeTrigVisitor(netlistp, senExprBuilder, trigKit);
+        timingKit.finalizeRegistry(netlistp, coveredReadyCalls);
     } else {
         // beforeTrigVisitor clears Sentree pointers in AstCAwaits (as these sentrees will get
         // deleted later) if there was no need to call it, SenTrees have to be cleaned manually

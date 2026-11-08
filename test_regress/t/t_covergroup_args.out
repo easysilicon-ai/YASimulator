@@ -6,6 +6,8 @@ cg.cp1.hi: 0
 cg.cp1.lo: 1
 cg_clocked.cp_clocked.hi: 0
 cg_clocked.cp_clocked.lo: 1
+cg_ctor_ref.cp.b0: 1
+cg_ctor_ref.cp.b3: 0
 cg_method_names.cp_get_coverage.auto_0: 1
 cg_method_names.cp_get_coverage.auto_1: 0
 cg_method_names.cp_get_inst_coverage.auto_0: 1
@@ -20,3 +22,5 @@ cg_method_names.cp_stop.auto_0: 1
 cg_method_names.cp_stop.auto_1: 0
 cg_samp.cp.b0: 1
 cg_samp.cp.b3: 1
+cg_samp_ref.cp.b0: 1
+cg_samp_ref.cp.b3: 1

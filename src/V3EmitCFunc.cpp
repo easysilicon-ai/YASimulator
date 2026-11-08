@@ -379,13 +379,17 @@ void EmitCFunc::displayNode(AstNode* nodep, AstSFormatF* fmtp,  // fmtp is nullp
     }
 }
 
-void EmitCFunc::emitCCallArgs(const AstNodeCCall* nodep, const string& selfPointer,
-                              bool inProcess) {
+void EmitCFunc::emitCCallArgs(const AstNodeCCall* nodep, const string& selfPointer, bool inProcess,
+                              AstNodeExpr* selfExprp) {
     putns(nodep, "(");
     bool comma = false;
     if (nodep->funcp()->isLoose() && !nodep->funcp()->isStatic()) {
-        UASSERT_OBJ(!selfPointer.empty(), nodep, "Call to loose method without self pointer");
-        puts(selfPointer);
+        if (selfExprp) {
+            iterateConst(selfExprp);
+        } else {
+            UASSERT_OBJ(!selfPointer.empty(), nodep, "Call to loose method without self pointer");
+            puts(selfPointer);
+        }
         comma = true;
     }
     if (nodep->funcp()->needProcess()) {
@@ -533,6 +537,13 @@ void EmitCFunc::emitVarReset(const string& prefix, AstVar* varp, bool constructi
         } else {
             varp->v3fatalSrc("InitArray under non-arrayed var");
         }
+    } else if (VN_IS(dtypep, AssocArrayDType) && varp->valuep()) {
+        // Late-generated enum lookup tables can have keys wider than AstInitArray's
+        // uint64_t index.  Their initializer is therefore an AstSetAssoc chain.
+        // Emit that expression into the constructor reset instead of discarding it.
+        putns(varp, newPrefix + " = ");
+        iterateConst(varp->valuep());
+        puts(";\n");
     } else {
         putns(varp,
               emitVarResetRecurse(varp, constructing, newPrefix, dtypep, 0, "", varp->valuep()));
@@ -615,6 +626,13 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
     } else if (basicp && (basicp->isEvent())) {
         return "VlAssignableEvent{};\n";
     } else if (basicp) {
+        // PORT is retained for an implicit module port after parsing.  An untyped PORT is a net,
+        // while a typed PORT (for example, "output logic") is a variable.  Four-state nets start
+        // undriven (Z), so their value plane must reset to zero; variables start unknown (X), so
+        // both planes reset to one.
+        const bool fourstateNet
+            = varp->varType().isNet()
+              || (varp->varType() == VVarType::PORT && !varp->isDeclTyped());
         const bool zeroit
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
                || varp->isFuncLocal()  // Randomization too slow
@@ -638,7 +656,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
             } else if (v3Global.opt.fourstate()
                        && (varp->isFourstateComplement() || varp->fourstateComplementp())) {
                 if (!varp->isTopLevelPort()
-                    && (varp->isFourstateComplement() || !varp->varType().isNet())) {
+                    && (varp->isFourstateComplement() || !fourstateNet)) {
                     out += "VL_ALLONES_W(";  // This is a temporary solution - interleaved signals
                                              // will change this
                 } else {
@@ -680,7 +698,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                        && (varp->fourstateComplementp() || varp->isFourstateComplement())) {
                 V3Number xNum{varp->fileline(), varp->width(), 0};
                 if (!varp->isTopLevelPort()
-                    && (varp->isFourstateComplement() || !varp->varType().isNet())) {
+                    && (varp->isFourstateComplement() || !fourstateNet)) {
                     xNum.setAllBits1();
                 }
                 out += " = ";

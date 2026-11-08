@@ -13,6 +13,10 @@ class CoverageState;
   bit test;
 endclass
 
+class RefSampleOwner;
+  typedef enum logic [1:0] {REF_ZERO, REF_ONE, REF_TWO, REF_THREE} RefSample;
+endclass
+
 class Coverage;
   bit start;
   covergroup cg(CoverageState st);
@@ -58,6 +62,25 @@ module t;
     cp: coverpoint x { bins b0 = {0}; bins b3 = {3}; }
   endgroup
 
+  // A ref formal is linked before covergroup lowering.  Its coverpoint reference must be
+  // retargeted to the generated covergroup member before the raw formal is deleted.
+  covergroup cg_samp_ref with function sample(ref RefSampleOwner::RefSample x);
+    cp: coverpoint x {
+      bins b0 = {RefSampleOwner::REF_ZERO};
+      bins b3 = {RefSampleOwner::REF_THREE};
+    }
+  endgroup
+
+  // Constructor ref formals are in lexical scope while coverage expressions are linked, but
+  // generated sample code must reference the persistent covergroup member, not that constructor's
+  // temporary function argument.
+  covergroup cg_ctor_ref(ref RefSampleOwner::RefSample x);
+    cp: coverpoint x {
+      bins b0 = {RefSampleOwner::REF_ZERO};
+      bins b3 = {RefSampleOwner::REF_THREE};
+    }
+  endgroup
+
   // The standard covergroup methods below are synthesized after parsing.  They are members of
   // the covergroup instance API, but must not shadow variables visible at the lexical point of
   // the covergroup declaration when resolving coverage expressions.
@@ -74,6 +97,9 @@ module t;
   cg cov2 = new(69);
   cg_clocked cov_clocked = new(10);
   cg_samp cov_samp = new;
+  cg_samp_ref cov_samp_ref = new;
+  RefSampleOwner::RefSample ctor_ref_sample = RefSampleOwner::REF_ZERO;
+  cg_ctor_ref cov_ctor_ref = new(ctor_ref_sample);
   cg_method_names cov_method_names = new;
   Coverage cov = new;
   PlainClass plain_inst = new;  // Non-covergroup class instance - must not affect covergroup coverage
@@ -119,6 +145,13 @@ module t;
     // default 0) b3 would never be hit.
     cov_samp.sample(2'd0);
     cov_samp.sample(2'd3);
+    begin
+      automatic RefSampleOwner::RefSample ref_sample = RefSampleOwner::REF_ZERO;
+      cov_samp_ref.sample(ref_sample);
+      cov_ctor_ref.sample();
+      ref_sample = RefSampleOwner::REF_THREE;
+      cov_samp_ref.sample(ref_sample);
+    end
     cov_method_names.sample();
     cov.cg.sample();
     $finish;

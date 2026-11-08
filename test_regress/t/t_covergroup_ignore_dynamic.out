@@ -1,0 +1,9 @@
+__vlAnonCG_cg.after_bins.dynamic_value [ignore]: 1
+__vlAnonCG_cg.after_bins.high: 3
+__vlAnonCG_cg.after_bins.low: 3
+__vlAnonCG_cg.before_bins.dynamic_range [ignore]: 2
+__vlAnonCG_cg.before_bins.dynamic_value [ignore]: 1
+__vlAnonCG_cg.before_bins.high: 3
+__vlAnonCG_cg.before_bins.low: 3
+__vlAnonCG_cg.before_bins.unreachable [illegal]: 0
+__vlAnonCG_cg.before_bins.wide_value [ignore]: 1

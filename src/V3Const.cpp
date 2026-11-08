@@ -940,6 +940,9 @@ class ConstVisitor final : public VNVisitor {
     const AstScope* m_scopep = nullptr;  // Current scope
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     VDouble0 m_statBitOpReduction;  // Ops reduced in ConstBitOpTreeVisitor
+    VDouble0 m_statArraySelectConditional;  // Aggregate copies avoided by array selection
+    VDouble0 m_statArraySelectUniform;  // Uniform array values selected without materialization
+    VDouble0 m_statStructSelectConditional;  // Aggregate copies avoided by member selection
     VDouble0 m_statConcatMerge;  // Concat merges
     VDouble0 m_statCondExprRedundant;  // Conditional repeated expressions
     VDouble0 m_statIfCondExprRedundant;  // Conditional repeated expressions
@@ -1783,6 +1786,11 @@ class ConstVisitor final : public VNVisitor {
         // For now we just detect constants & simple vars, though it could be more generic
         if (const AstConst* const const1p = VN_CAST(node1p, Const)) {
             if (const AstConst* const const2p = VN_CAST(node2p, Const)) {
+                // Substitution needs representation identity, not numeric equality.
+                // In particular, real positive and negative zero are observable.
+                if (const1p->num().isOpaque() || const2p->num().isOpaque()) {
+                    return const1p->sameTree(const2p);
+                }
                 return V3Number{node1p->fileline(), 1, 0}
                     .opEq(const1p->num(), const2p->num())
                     .isEqOne();
@@ -1803,6 +1811,13 @@ class ConstVisitor final : public VNVisitor {
             }
         }
         return false;
+    }
+    static bool operandsSameLogical(AstNode* const node1p, AstNode* const node2p) {
+        // After four-state lowering, matching pure predicates can be evaluated just once.
+        // Compare structure before checking purity so different roots fail cheaply.
+        return operandsSame(node1p, node2p)
+               || (v3Global.fourstateHandled() && node1p->sameGateTree(node2p) && node1p->isPure()
+                   && node2p->isPure());
     }
     bool ifSameAssign(const AstNodeIf* nodep) {
         const AstNodeAssign* const thensp = VN_CAST(nodep->thensp(), NodeAssign);
@@ -3304,6 +3319,48 @@ class ConstVisitor final : public VNVisitor {
             m_selp = nodep;  // Ask visit(AstVarRef) to replace varref with const
         }
         iterateAndNextNull(nodep->fromp());
+        if (!m_params && v3Global.fourstateHandled() && !nodep->isLValue()
+            && nodep->bitp()->isPure()) {
+            if (AstCond* const condp = VN_CAST(nodep->fromp(), Cond)) {
+                // Select the element before forming an array value. Move both array
+                // branches and evaluate the pure index once on the selected path.
+                AstNodeExpr* const indexp = nodep->bitp()->unlinkFrBack();
+                AstArraySel* const thenp = new AstArraySel{
+                    nodep->fileline(), condp->thenp()->unlinkFrBack(), indexp->cloneTree(false)};
+                AstArraySel* const elsep = new AstArraySel{
+                    nodep->fileline(), condp->elsep()->unlinkFrBack(), indexp};
+                thenp->dtypeFrom(nodep);
+                elsep->dtypeFrom(nodep);
+                AstCond* const newp = new AstCond{
+                    nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
+                nodep->replaceWithKeepDType(newp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                m_selp = nullptr;
+                ++m_statArraySelectConditional;
+                // Preserve the outer edit link if the new conditional folds again.
+                iterate(newp);
+                return;
+            }
+            if (AstInitArray* const initp = VN_CAST(nodep->fromp(), InitArray)) {
+                AstNodeExpr* valuep = nullptr;
+                if (const AstConst* const indexp = VN_CAST(nodep->bitp(), Const)) {
+                    valuep = initp->getIndexDefaultedValuep(indexp->toUQuad());
+                } else if (initp->map().empty()) {
+                    valuep = initp->defaultp();
+                }
+                // A sparse default with no overrides is uniform. No unselected array
+                // member or index side effect may be discarded when projecting it.
+                if (valuep && !initp->exists([](AstNode* const itemp) { return !itemp->isPure(); })) {
+                    AstNodeExpr* const newp = valuep->cloneTree(false);
+                    nodep->replaceWithKeepDType(newp);
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    m_selp = nullptr;
+                    ++m_statArraySelectUniform;
+                    iterate(newp);
+                    return;
+                }
+            }
+        }
         if (VN_IS(nodep->fromp(), Const)) {  // It did.
             if (!m_selp) {
                 nodep->v3error("Illegal assignment of constant to unpacked array");
@@ -3340,22 +3397,43 @@ class ConstVisitor final : public VNVisitor {
     void visit(AstStructSel* nodep) override {
         iterateChildren(nodep);
 
-        if (VN_IS(nodep->fromp(), ConsPackUOrStruct)) {
-            const AstConsPackUOrStruct* const consp = VN_AS(nodep->fromp(), ConsPackUOrStruct);
+        if (!m_params && v3Global.fourstateHandled()) {
+            if (AstCond* const condp = VN_CAST(nodep->fromp(), Cond)) {
+                // Select the member before forming the conditional value. This avoids copying
+                // every other member, including strings and containers, on the valid path.
+                // The condition and selected branch still execute exactly once. Impure
+                // constructors remain intact under the selections below.
+                AstStructSel* const thenp = new AstStructSel{
+                    nodep->fileline(), condp->thenp()->unlinkFrBack(), nodep->name()};
+                AstStructSel* const elsep = new AstStructSel{
+                    nodep->fileline(), condp->elsep()->unlinkFrBack(), nodep->name()};
+                thenp->dtypeFrom(nodep);
+                elsep->dtypeFrom(nodep);
+                AstCond* const newp = new AstCond{
+                    nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
+                nodep->replaceWithKeepDType(newp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                ++m_statStructSelectConditional;
+                // Keep the outer iterator's edit link when the conditional is reduced.
+                iterate(newp);
+                return;
+            }
+        }
+
+        if (AstConsPackUOrStruct* const consp = VN_CAST(nodep->fromp(), ConsPackUOrStruct)) {
+            // Other constructor members must still execute if they have side effects.
+            if (consp->exists([](AstNode* const itemp) { return !itemp->isPure(); })) return;
             for (AstConsPackMember* memberp = consp->membersp(); memberp;
                  memberp = VN_AS(memberp->nextp(), ConsPackMember)) {
 
                 if (memberp->dtypep() && memberp->dtypep()->name() == nodep->name()) {
                     AstNode* const valuep = memberp->rhsp();
 
-                    if (VN_IS(valuep, Const)) {
-                        const V3Number& num = VN_AS(valuep, Const)->num();
-                        VL_DO_DANGLING(replaceNum(nodep, num), nodep);
-                    } else {
-                        AstNode* const newp = valuep->cloneTree(false);
-                        nodep->replaceWith(newp);
-                        VL_DO_DANGLING(pushDeletep(nodep), nodep);
-                    }
+                    // Clone the already typed initializer. Recreating an unsized number
+                    // after width commit would introduce a dtype with a smaller widthMin.
+                    AstNode* const newp = valuep->cloneTree(false);
+                    nodep->replaceWithKeepDType(newp);
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     break;
                 }
             }
@@ -4497,8 +4575,8 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstNeqN   {operandsSame($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstNeqCase{operandsSame($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstNeqWild{operandsSame($lhsp,,$rhsp)}",   "replaceZero(nodep)");
-    TREEOP ("AstLogAnd {operandsSame($lhsp,,$rhsp)}",   "replaceWLhsBool(nodep)");
-    TREEOP ("AstLogOr  {operandsSame($lhsp,,$rhsp)}",   "replaceWLhsBool(nodep)");
+    TREEOP ("AstLogAnd {operandsSameLogical($lhsp,,$rhsp)}", "replaceWLhsBool(nodep)");
+    TREEOP ("AstLogOr  {operandsSameLogical($lhsp,,$rhsp)}", "replaceWLhsBool(nodep)");
     ///=== Verilog operators
     // Comparison against 1'b0/1'b1; must be careful about widths.
     // These use Not, so must be Verilog only
@@ -4684,6 +4762,11 @@ public:
         V3Stats::addStatSum("Optimizations, Cond redundant expressions", m_statCondExprRedundant);
         V3Stats::addStatSum("Optimizations, If cond redundant expressions",
                             m_statIfCondExprRedundant);
+        V3Stats::addStatSum("Optimizations, Array select conditional",
+                            m_statArraySelectConditional);
+        V3Stats::addStatSum("Optimizations, Array select uniform", m_statArraySelectUniform);
+        V3Stats::addStatSum("Optimizations, Struct select conditional",
+                            m_statStructSelectConditional);
         V3Stats::addStatSum("Optimizations, Concat merges", m_statConcatMerge);
     }
 

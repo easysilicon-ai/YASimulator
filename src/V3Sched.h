@@ -22,6 +22,8 @@
 
 #include "V3Ast.h"
 
+#include "V3SchedCallTree.h"
+
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -231,6 +233,9 @@ struct LogicReplicas final {
 //
 class TriggerKit final {
 public:
+    using SenItemSchedulerMap
+        = std::unordered_map<VNRef<const AstSenItem>, std::vector<AstVarScope*>>;
+
     // Triggers are storead as an UnpackedArray with a fixed word size
     static constexpr uint32_t WORD_SIZE_LOG2 = 6;  // 64-bits / VL_QUADSIZE
     static constexpr uint32_t WORD_SIZE = 1 << WORD_SIZE_LOG2;
@@ -328,6 +333,7 @@ public:
                              SenExprBuilder& senExprBuilder,  //
                              const std::vector<const AstSenTree*>& preTreeps,  //
                              const std::vector<const AstSenTree*>& senTreeps,  //
+                             const SenItemSchedulerMap& timingOnlySchedulers,  //
                              const string& name,  //
                              const ExtraTriggers& extraTriggers,  //
                              bool slow,  //
@@ -371,21 +377,55 @@ public:
 
 // Everything needed for combining timing with static scheduling.
 class TimingKit final {
+public:
+    struct Domains final {
+        using GroupIds = std::vector<size_t>;
+        std::vector<std::vector<AstSenTree*>> m_groups;
+        std::map<const AstVarScope*, GroupIds> m_variableGroups;
+    };
+
+    // The same process domains can drive many variables. Expand each distinct
+    // group combination only when ordering actually requests one of those variables.
+    class RemappedDomains final {
+        const Domains& m_domains;
+        const std::unordered_map<const AstSenTree*, AstSenTree*>& m_trigMap;
+        mutable std::map<Domains::GroupIds, std::vector<AstSenTree*>> m_cache;
+        const std::vector<AstSenTree*> m_empty;
+
+    public:
+        RemappedDomains(const Domains& domains,
+                        const std::unordered_map<const AstSenTree*, AstSenTree*>& trigMap)
+            : m_domains{domains}
+            , m_trigMap{trigMap} {}
+        const std::vector<AstSenTree*>& get(const AstVarScope* vscp) const VL_MT_DISABLED;
+    };
+
+private:
     AstCFunc* m_resumeFuncp = nullptr;  // Global timing resume function
     AstCFunc* m_readyFuncp = nullptr;  // Global timing ready function
+    AstVarScope* m_registryp = nullptr;  // Model-owned indexed scheduler dispatch
+    AstVarScope* m_registryTriggersp = nullptr;  // Original merged Active vector
+    uint32_t m_registrySchedulers = 0;  // Static scheduler ordinal count
+    std::vector<std::pair<AstVarScope*, AstConst*>> m_registryFallbackps;
+    AstNodeStmt* registryCall(VCMethod method, AstNodeExpr* argsp = nullptr) const;
 
     // Additional var sensitivities for V3Order
-    std::map<const AstVarScope*, std::set<AstSenTree*>> m_externalDomains;
+    Domains m_externalDomains;
 
 public:
     LogicByScope m_lbs;  // Actives that resume timing schedulers
     AstNodeStmt* m_postUpdates = nullptr;  // Post updates for the trigger eval function
 
     // Remaps external domains using the specified trigger map
-    std::map<const AstVarScope*, std::vector<AstSenTree*>> remapDomains(
+    RemappedDomains remapDomains(
         const std::unordered_map<const AstSenTree*, AstSenTree*>& trigMap) const VL_MT_DISABLED;
     // Get the delay scheduler variable
     AstVarScope* getDelayScheduler(AstNetlist* const netlistp) VL_MT_DISABLED;
+    // Create indexed metadata before timing actives are consumed by createResume.
+    void createRegistry(AstNetlist* netlistp, AstCFunc* initFuncp,
+                        AstVarScope* triggersp) VL_MT_DISABLED;
+    void finalizeRegistry(AstNetlist* netlistp,
+                          const std::vector<AstCMethodHard*>& coveredReadyCalls) VL_MT_DISABLED;
     // Creates a timing resume call (if needed, else returns null)
     AstCCall* createResume(AstNetlist* const netlistp) VL_MT_DISABLED;
     // Creates a timing ready call (if needed, else returns null)
@@ -393,9 +433,9 @@ public:
 
     TimingKit() = default;
     TimingKit(LogicByScope&& lbs, AstNodeStmt* postUpdates,
-              std::map<const AstVarScope*, std::set<AstSenTree*>>&& externalDomains)
-        : m_externalDomains{externalDomains}
-        , m_lbs{lbs}
+              Domains&& externalDomains)
+        : m_externalDomains{std::move(externalDomains)}
+        , m_lbs{std::move(lbs)}
         , m_postUpdates{postUpdates} {}
     VL_UNCOPYABLE(TimingKit);
     TimingKit(TimingKit&&) = default;
@@ -424,6 +464,10 @@ public:
     using VscpSensMap = std::map<const AstVarScope*, AstSenTree*>;
     VscpSensMap makeVscpToSensMap(const TriggerKit& trigKit, uint32_t firstIndex,
                                   AstVarScope* trigVscp) const;
+
+    // Return only triggers that can affect the specified scheduled logic.
+    VirtIfaceTriggers referencedBy(const std::vector<const LogicByScope*>& lbsps,
+                                   const std::string& tag) const;
 
     VL_UNCOPYABLE(VirtIfaceTriggers);
     VirtIfaceTriggers() = default;
@@ -471,7 +515,7 @@ void splitCheck(AstCFunc* ofuncp);
 AstIf* createIfFromSenTree(AstSenTree* senTreep);
 }  // namespace util
 
-void beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
+std::vector<AstCMethodHard*> beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
                        const TriggerKit& trigKit);
 
 }  // namespace V3Sched

@@ -57,9 +57,18 @@ class CUseVisitor final : public VNVisitorConst {
             addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
         }
     }
+    void addIfaceRefUse(const AstNode* nodep, const AstIfaceRefDType* dtypep) {
+        const string& name = dtypep->ifaceViaCellp()->name();
+        addNewUse(nodep, VUseType::INT_FWD_CLASS, name);
+        // Virtual interface members require the complete interface in implementation files.
+        // A reusable library implementation cannot rely on the project symbol-table header
+        // to provide this include transitively.
+        addNewUse(nodep, VUseType::IMP_INCLUDE, name);
+    }
 
     // VISITORS
     void visit(AstClassRefDType* nodep) override { addClassRefUse(nodep, nodep); }
+    void visit(AstIfaceRefDType* nodep) override { addIfaceRefUse(nodep, nodep); }
     void visit(AstCFunc* nodep) override {
         if (nodep->user1SetOnce()) return;
         iterateAndNextConstNull(nodep->argsp());
@@ -75,6 +84,9 @@ class CUseVisitor final : public VNVisitorConst {
                 packagep = classp->classOrPackagep();
             }
             if (packagep) addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
+            if (const AstPackage* const svPackagep = VN_CAST(ownerp, Package)) {
+                addNewUse(nodep, VUseType::IMP_INCLUDE, svPackagep->name());
+            }
         }
         for (const AstNode* argp = funcp->argsp(); argp; argp = argp->nextp()) {
             if (const AstVar* const varp = VN_CAST(argp, Var)) iterateConst(varp->dtypep());
@@ -85,6 +97,16 @@ class CUseVisitor final : public VNVisitorConst {
     void visit(AstCReturn* nodep) override {
         UASSERT_OBJ(!nodep->user1SetOnce(), nodep, "Visited same return twice");
         iterateConst(nodep->lhsp()->dtypep());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstMemberSel* nodep) override {
+        if (nodep->user1SetOnce()) return;
+        // Lowered member expressions may have a storage dtype distinct from the declaration.
+        // Follow the selected variable as well so nested virtual interface accesses retain
+        // their implementation include.
+        iterateConst(nodep->varp()->dtypep());
+        if (nodep->dtypep()) iterateConst(nodep->dtypep());
+        iterateChildrenConst(nodep);
     }
     void visit(AstVarRef* nodep) override {
         const auto ownerIt = m_varOwners.find(nodep->varp());
@@ -95,7 +117,18 @@ class CUseVisitor final : public VNVisitorConst {
                 packagep = classp->classOrPackagep();
             }
             if (packagep) addNewUse(nodep, VUseType::IMP_INCLUDE, packagep->name());
+            if (const AstPackage* const svPackagep = VN_CAST(ownerp, Package)) {
+                // Stable table accessors already declare their type in the caller header;
+                // importing their project-owned $unit would invalidate unrelated libraries.
+                if (!svPackagep->isDollarUnit() && !nodep->selfPointer().isVarAccessor()
+                    && !nodep->varp()->constPoolEntry()) {
+                    addNewUse(nodep, VUseType::IMP_INCLUDE, svPackagep->name());
+                }
+            }
         }
+        // Timing lowering may give an event reference a scalar storage dtype while the
+        // underlying declaration remains a virtual interface, including inherited statics.
+        iterateConst(nodep->varp()->dtypep());
         if (nodep->dtypep()) iterateConst(nodep->dtypep());
         iterateChildrenConst(nodep);
     }
@@ -112,6 +145,9 @@ class CUseVisitor final : public VNVisitorConst {
         } else if (const AstClassRefDType* const classp
                    = VN_CAST(nodep->skipRefp(), ClassRefDType)) {
             addClassRefUse(nodep, classp);
+        } else if (const AstIfaceRefDType* const ifacep
+                   = VN_CAST(nodep->skipRefp(), IfaceRefDType)) {
+            addIfaceRefUse(nodep, ifacep);
         }
     }
     void visit(AstNode* nodep) override {

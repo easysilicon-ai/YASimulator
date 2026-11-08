@@ -54,10 +54,16 @@ string displayType(const VlcPoint& point) {
     return type.empty() ? "point" : type;
 }
 
+bool isExcludedCovergroupBin(const VlcPoint& point) {
+    if (point.type() != "covergroup") return false;
+    const string binType = point.binType();
+    return binType == "ignore" || binType == "illegal";
+}
+
 bool includeInSummary(const VlcPoint& point, const VlcOptions& options) {
     // Both reset tags remain in the data file, but neither contributes to the
     // default summary percentage unless reset arcs were explicitly requested.
-    return !point.fsmIsReset() || options.includeResetArcs();
+    return !isExcludedCovergroupBin(point) && (!point.fsmIsReset() || options.includeResetArcs());
 }
 
 bool isCollapsedHier(const string& hier) {
@@ -200,7 +206,8 @@ void VlcTop::readCoverage(const string& filename, bool nonfatal) {
             // UINFO(9, "   point '" << point << "'" << " " << hits);
 
             const uint64_t pointnum = points().findAddPoint(point, hits);
-            if (opt.rank()) {  // Only if ranking - uses a lot of memory
+            if (opt.rank() && !isExcludedCovergroupBin(points().pointNumber(pointnum))) {
+                // Only ranking uses per-test buckets. Diagnostic bins cannot rank a test.
                 if (hits >= VlcBuckets::sufficient()) {
                     points().pointNumber(pointnum).testsCoveringInc();
                     testp->buckets().addData(pointnum, hits);
@@ -367,6 +374,7 @@ void VlcTop::annotateCalc() {
     // Calculate per-line information into filedata structure
     for (const auto& i : m_points) {
         const VlcPoint& point = m_points.pointNumber(i.second);
+        if (isExcludedCovergroupBin(point)) continue;
         const string filename = point.filename();
         const int lineno = point.lineno();
         if (!filename.empty() && lineno != 0) {

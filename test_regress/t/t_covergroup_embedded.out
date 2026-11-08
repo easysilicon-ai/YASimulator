@@ -166,6 +166,16 @@ __vlAnonCG_derived_cg.cp_inherited.hi: 8
 __vlAnonCG_derived_cg.cp_inherited.lo: 8
 __vlAnonCG_derived_cg.cp_this_inherited.hi: 8
 __vlAnonCG_derived_cg.cp_this_inherited.lo: 8
+__vlAnonCG_dynamic_array_cg.cp_kind.auto_0: 2
+__vlAnonCG_dynamic_array_cg.cp_kind.auto_1: 1
+__vlAnonCG_dynamic_array_cg.cp_value.selected[0]: 1
+__vlAnonCG_dynamic_array_cg.cp_value.selected[1]: 1
+__vlAnonCG_dynamic_array_cg.value_x_kind.selected[0]_x_auto_0 [cross]: 1
+__vlAnonCG_dynamic_array_cg.value_x_kind.selected[0]_x_auto_1 [cross]: 0
+__vlAnonCG_dynamic_array_cg.value_x_kind.selected[1]_x_auto_0 [cross]: 0
+__vlAnonCG_dynamic_array_cg.value_x_kind.selected[1]_x_auto_1 [cross]: 1
+__vlAnonCG_dynamic_bin_cg.cp.exact: 1
+__vlAnonCG_dynamic_bin_cg.cp.ranged: 1
 __vlAnonCG_edge_cg.cp_edge.hi: 0
 __vlAnonCG_edge_cg.cp_edge.lo: 4
 __vlAnonCG_first_cg.cp_first.hi: 8

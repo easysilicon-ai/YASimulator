@@ -15,4 +15,8 @@ test.compile(verilator_flags2=['--assert'])
 
 test.execute()
 
+if test.vlt:
+    test.compile(verilator_flags2=['--assert', '--fourstate', '-Wno-FUTURE'])
+    test.execute()
+
 test.passes()

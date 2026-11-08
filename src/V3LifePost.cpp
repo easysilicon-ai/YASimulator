@@ -267,8 +267,10 @@ class LifePostDlyVisitor final : public VNVisitorConst {
     }
     void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
-        // Entry points are roots of the trace, no need to do it here
-        if (nodep->funcp()->entryPoint()) return;
+        // Entry points and shared internal task bodies are roots of the trace, no need to do it
+        // here.  In particular, do not visit a shared body once per call site: the location
+        // analysis below assumes each AST node has a single execution location.
+        if (nodep->funcp()->entryPoint() || nodep->funcp()->internalFTask()) return;
         // Trace cellee
         trace(nodep->funcp());
     }
@@ -295,7 +297,7 @@ class LifePostDlyVisitor final : public VNVisitorConst {
     }
     void visit(AstCFunc* nodep) override {
         // Start a trace from each entry point
-        if (nodep->entryPoint()) trace(nodep);
+        if (nodep->entryPoint() || nodep->internalFTask()) trace(nodep);
     }
     //-----
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }

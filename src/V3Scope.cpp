@@ -58,6 +58,9 @@ class ScopeVisitor final : public VNVisitor {
     VarScopeMap m_varScopes;  // Varscopes created for each scope and var
     std::set<std::pair<AstVarRef*, AstScope*>>
         m_varRefScopes;  // Varrefs-in-scopes needing fixup when done
+    std::vector<std::pair<AstNodeFTaskRef*, AstScope*>>
+        m_unlinkedFTaskRefScopes;  // Unqualified refs needing instance-parent lookup
+    std::vector<AstScope*> m_scopes;  // Scopes awaiting attachment to their modules
 
     // METHODS
 
@@ -90,6 +93,27 @@ class ScopeVisitor final : public VNVisitor {
         }
     }
 
+    void cleanupFTaskRefs() {
+        for (const auto& itr : m_unlinkedFTaskRefScopes) {
+            AstNodeFTaskRef* const refp = itr.first;
+            for (AstScope* scopep = itr.second; scopep; scopep = scopep->aboveScopep()) {
+                AstNodeFTask* foundp = nullptr;
+                for (AstNode* blockp = scopep->blocksp(); blockp; blockp = blockp->nextp()) {
+                    AstNodeFTask* const taskp = VN_CAST(blockp, NodeFTask);
+                    if (taskp && taskp->name() == refp->name()) {
+                        foundp = taskp;
+                        break;
+                    }
+                }
+                if (!foundp) continue;
+                refp->taskp(foundp);
+                refp->classOrPackagep(nullptr);
+                refp->upward(scopep != itr.second);
+                break;
+            }
+        }
+    }
+
     // VISITORS
     void visit(AstNetlist* nodep) override {
         AstNodeModule* const modp = nodep->topModulep();
@@ -101,6 +125,9 @@ class ScopeVisitor final : public VNVisitor {
         m_aboveCellp = nullptr;
         m_aboveScopep = nullptr;
         iterate(modp);
+        // Defer attachment so subsequent instances do not rescan completed scopes.
+        for (AstScope* const scopep : m_scopes) scopep->modp()->addStmtsp(scopep);
+        cleanupFTaskRefs();
         cleanupVarRefs();
     }
     void visit(AstNodeModule* nodep) override {
@@ -153,7 +180,7 @@ class ScopeVisitor final : public VNVisitor {
         if (m_modp->isTop()) {
             v3Global.rootp()->createTopScope(m_scopep);
         } else {
-            m_modp->addStmtsp(m_scopep);
+            m_scopes.push_back(m_scopep);
         }
 
         // Copy blocks into this scope
@@ -189,7 +216,7 @@ class ScopeVisitor final : public VNVisitor {
 
         // Create scope for the current usage of this cell
         AstNode::user1ClearTree();
-        nodep->addMembersp(m_scopep);
+        m_scopes.push_back(m_scopep);
 
         iterateChildren(nodep);
     }
@@ -292,6 +319,15 @@ class ScopeVisitor final : public VNVisitor {
         // No check here for nodep->classOrPackagep(), will check when walk list.
         m_varRefScopes.emplace(nodep, m_scopep);
     }
+    void visit(AstNodeFTaskRef* nodep) override {
+        // An unqualified call can resolve through the instance parent.  The module AST is shared
+        // by all instances, so defer unresolved/upward calls until all per-instance scopes and
+        // their cloned tasks exist.
+        if (nodep->dotted().empty() && (nodep->upward() || !nodep->taskp())) {
+            m_unlinkedFTaskRefScopes.emplace_back(nodep, m_scopep);
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstScopeName* nodep) override {
         // If there's a %m in the display text, we add a special node that will contain the name()
         const string prefix = "__DOT__"s + m_scopep->name();
@@ -303,8 +339,8 @@ class ScopeVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstScope* nodep) override {
-        // Scope that was made by this module for different cell;
-        // Want to ignore blocks under it, so just do nothing
+        UASSERT_OBJ(nodep->isTop(), nodep,
+                    "Non-top scopes must remain detached until all instances are scoped");
     }
     //--------------------
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
@@ -366,9 +402,13 @@ class ScopeCleanupVisitor final : public VNVisitor {
             nodep->taskp(newp);
             UINFO(9, "   New pkg-taskref " << nodep);
         } else if (!VN_IS(nodep, MethodCall)) {
-            nodep->taskp(nullptr);
-            VIsCached::clearCacheTree();
-            UINFO(9, "   New pkg-taskref " << nodep);
+            // ScopeVisitor already bound upward calls to the task clone in the actual instance
+            // parent.  Preserve that link; ordinary module-local calls are relinked below.
+            if (!nodep->upward() || !nodep->taskp()) {
+                nodep->taskp(nullptr);
+                VIsCached::clearCacheTree();
+                UINFO(9, "   New pkg-taskref " << nodep);
+            }
         }
         iterateChildren(nodep);
     }

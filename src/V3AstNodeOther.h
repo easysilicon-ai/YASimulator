@@ -566,6 +566,8 @@ class AstCFunc final : public AstNode {
     bool m_noLife : 1;  // Disable V3Life on this function - has multiple calls, and reads Syms
                         // state
     bool m_isCovergroupSample : 1;  // Automatic covergroup sample() function
+    bool m_beforeTrigger : 1;  // Scheduler callback evaluated before arming a static trigger
+    bool m_internalFTask : 1;  // Internal non-inlined SV task/function body
     int m_cost;  // Function call cost
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
@@ -597,6 +599,8 @@ public:
         m_recursive = false;
         m_noLife = false;
         m_isCovergroupSample = false;
+        m_beforeTrigger = false;
+        m_internalFTask = false;
         m_cost = v3Global.opt.instrCountDpi();  // As proxy for unknown general DPI cost
     }
     ASTGEN_MEMBERS_AstCFunc;
@@ -608,6 +612,8 @@ public:
         const AstCFunc* const asamep = VN_DBG_AS(samep, CFunc);
         return ((isTrace() == asamep->isTrace()) && (rtnTypeVoid() == asamep->rtnTypeVoid())
                 && (argTypes() == asamep->argTypes()) && isLoose() == asamep->isLoose()
+                && beforeTrigger() == asamep->beforeTrigger()
+                && internalFTask() == asamep->internalFTask()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
     }
     //
@@ -677,6 +683,10 @@ public:
     bool noLife() const { return m_noLife; }
     bool isCovergroupSample() const { return m_isCovergroupSample; }
     void isCovergroupSample(bool flag) { m_isCovergroupSample = flag; }
+    bool beforeTrigger() const { return m_beforeTrigger; }
+    void beforeTrigger(bool flag) { m_beforeTrigger = flag; }
+    bool internalFTask() const { return m_internalFTask; }
+    void internalFTask(bool flag) { m_internalFTask = flag; }
     void cost(int cost) { m_cost = cost; }
     // Special methods
     bool emptyBody() const {
@@ -1249,7 +1259,7 @@ class AstDefParam final : public AstNode {
     // A defparam assignment
     // Parents: MODULE
     // @astgen op1 := rhsp : AstNodeExpr
-    // @astgen op2 := pathp : AstNodeExpr
+    // @astgen op2 := pathp : Optional[AstNodeExpr]
     string m_name;  // Name of variable getting set
 public:
     AstDefParam(FileLine* fl, AstNodeExpr* pathp, const string& name, AstNodeExpr* rhsp)
@@ -1874,6 +1884,7 @@ class AstSenItem final : public AstNode {
     // @astgen op2 := condp : Optional[AstNodeExpr] // Sensitivity condition
     VEdgeType m_edgeType;  // Edge type
     bool m_fourStateEdge = false;  // sensp encodes exact 0/1/X/Z transition state
+    bool m_staticEvent = false;  // Sensitivity elaborated as part of a static process
 public:
     class Combo {};  // for constructor type-overload selection
     class Static {};  // for constructor type-overload selection
@@ -1910,7 +1921,8 @@ public:
     void dumpJson(std::ostream& str) const override;
     bool sameNode(const AstNode* samep) const override {
         const AstSenItem* const asamep = VN_DBG_AS(samep, SenItem);
-        return edgeType() == asamep->edgeType() && fourStateEdge() == asamep->fourStateEdge();
+        return edgeType() == asamep->edgeType() && fourStateEdge() == asamep->fourStateEdge()
+               && staticEvent() == asamep->staticEvent();
     }
     VEdgeType edgeType() const { return m_edgeType; }
     void edgeType(VEdgeType type) {
@@ -1920,6 +1932,11 @@ public:
     bool fourStateEdge() const { return m_fourStateEdge; }
     void fourStateEdge(bool flag) {
         m_fourStateEdge = flag;
+        editCountInc();
+    }
+    bool staticEvent() const { return m_staticEvent; }
+    void staticEvent(bool flag) {
+        m_staticEvent = flag;
         editCountInc();
     }
     AstNodeVarRef* varrefp() const { return VN_CAST(sensp(), NodeVarRef); }
@@ -2304,6 +2321,7 @@ class AstVar final : public AstNode {
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_sampled : 1;  // Sampled timing region
     bool m_substConstOnly : 1;  // Only substitute if constant
+    bool m_hasLocalDefParam : 1;  // Parameter has a local defparam assignment
     bool m_overridenParam : 1;  // Overridden parameter by #(...) or defparam
     bool m_trace : 1;  // Trace this variable
     bool m_isLatched : 1;  // Not assigned in all control paths of combo always
@@ -2319,6 +2337,7 @@ class AstVar final : public AstNode {
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
     bool m_globalConstrained : 1;  // Global constraint per IEEE 1800-2023 18.5.8
     bool m_isStdRandomizeArg : 1;  // Argument variable created for std::randomize (__Varg*)
+    bool m_liftedTemp : 1;  // Temporary created by expression lifting
     bool m_fourStateMask : 1;  // Compiler-generated X/Z shadow for --fourstate
     bool m_svaLocalFormal : 1;  // SVA property/sequence formal declared with 'local'
     bool m_processQueue : 1;  // Process queue variable
@@ -2373,6 +2392,7 @@ class AstVar final : public AstNode {
         m_noSubst = false;
         m_sampled = false;
         m_substConstOnly = false;
+        m_hasLocalDefParam = false;
         m_overridenParam = false;
         m_trace = false;
         m_isLatched = false;
@@ -2388,6 +2408,7 @@ class AstVar final : public AstNode {
         m_dfgAllowMultidriveTri = false;
         m_globalConstrained = false;
         m_isStdRandomizeArg = false;
+        m_liftedTemp = false;
         m_fourStateMask = false;
         m_svaLocalFormal = false;
         m_processQueue = false;
@@ -2581,6 +2602,8 @@ public:
     void sampled(bool flag) { m_sampled = flag; }
     bool substConstOnly() const { return m_substConstOnly; }
     void substConstOnly(bool flag) { m_substConstOnly = flag; }
+    bool hasLocalDefParam() const { return m_hasLocalDefParam; }
+    void hasLocalDefParam(bool flag) { m_hasLocalDefParam = flag; }
     bool overriddenParam() const { return m_overridenParam; }
     void overriddenParam(bool flag) { m_overridenParam = flag; }
     void trace(bool flag) { m_trace = flag; }
@@ -2609,6 +2632,8 @@ public:
     bool globalConstrained() const { return m_globalConstrained; }
     bool isStdRandomizeArg() const { return m_isStdRandomizeArg; }
     void setStdRandomizeArg() { m_isStdRandomizeArg = true; }
+    bool liftedTemp() const { return m_liftedTemp; }
+    void liftedTemp(bool flag) { m_liftedTemp = flag; }
     bool fourStateMask() const { return m_fourStateMask; }
     void fourStateMask(bool flag) { m_fourStateMask = flag; }
     // METHODS
@@ -3328,6 +3353,7 @@ class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     const VAlwaysKwd m_keyword;
     bool m_timingInitialArm = false;  // Starts only to arm its implicit event control at time 0
+    bool m_timingImplicitSen = false;  // Timing process originated from an always @* block
     bool m_assertionItem = false;  // Synthesized wrapper for a module assertion item
 
 public:
@@ -3344,11 +3370,14 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstAlways* const sp = VN_DBG_AS(samep, Always);
         return timingInitialArm() == sp->timingInitialArm()
+               && timingImplicitSen() == sp->timingImplicitSen()
                && assertionItem() == sp->assertionItem();
     }
     VAlwaysKwd keyword() const { return m_keyword; }
     bool timingInitialArm() const { return m_timingInitialArm; }
     void timingInitialArm(bool flag) { m_timingInitialArm = flag; }
+    bool timingImplicitSen() const { return m_timingImplicitSen; }
+    void timingImplicitSen(bool flag) { m_timingImplicitSen = flag; }
     bool assertionItem() const { return m_assertionItem; }
     void assertionItem(bool flag) { m_assertionItem = flag; }
 };

@@ -10,6 +10,17 @@
 `define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
 // verilog_format: on
 
+class WildcardArrayProducer;
+  int marker_a = 1;
+  int marker_b = 2;
+  int stored[*];
+
+  function void fill(output int values[*]);
+    stored = '{"filled": 9};
+    values = stored;
+  endfunction
+endclass
+
 module t;
   typedef struct { int x, y; } point;
 
@@ -20,12 +31,21 @@ module t;
   initial begin
     int q[*];
     int qe [ * ];  // Empty - Note spaces around [*] for parsing coverage
+    int qe_copy[*];
     automatic point points_q[*] = '{"a": point'{1, 2}, "b": point'{2, 4}, "c": point'{1, 4}};
     int qv[$];  // Value returns
     int qi[$];  // Index returns
     int i;
     bit b;
     string v;
+    WildcardArrayProducer producer;
+
+    producer = new;
+    producer.fill(qe);
+    `checkh(qe["filled"], 32'd9);
+    qe_copy = qe;
+    `checkh(qe_copy["filled"], 32'd9);
+    qe.delete();
 
     q = '{"a":1, "b":2, "c":2, "d":4, "e":3};
     `checkp(q, "'{\"a\":'h1, \"b\":'h2, \"c\":'h2, \"d\":'h4, \"e\":'h3}");

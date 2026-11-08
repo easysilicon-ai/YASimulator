@@ -247,6 +247,7 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
     }
 
     const bool skipHashing = !V3Os::getenvStr("VERILATOR_DEBUG_SKIP_HASH", "").empty();
+    std::set<string> checkedSources;
 
     while (!ifp->eof()) {
         char chkDir;
@@ -269,6 +270,7 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
         const string chkHash = V3Os::getline(*ifp, '"');
         *ifp >> quote;
         const string chkFilename = V3Os::getline(*ifp, '"');
+        if (chkDir == 'S') checkedSources.emplace(chkFilename);
 
         V3Os::filesystemFlush(chkFilename);
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
@@ -315,6 +317,14 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
                              << chkFilename << "; " << curHash.digestSymbol() << "=?" << chkHash);
                 return false;
             }
+        }
+    }
+    // The active compiler is registered before this check. Validating only the previous
+    // dependency list can accept another compiler's output while that old binary still exists.
+    for (const DependFile& dependency : m_filenameList) {
+        if (!dependency.target() && !checkedSources.count(dependency.filename())) {
+            UINFO(2, "   --check-times failed: unrecorded source " << dependency.filename());
+            return false;
         }
     }
     return true;
@@ -981,10 +991,18 @@ void V3OutFormatter::printf(const char* fmt...) {
 //######################################################################
 // V3OutFormatter: A class for printing to a file, with automatic indentation of C++ code.
 
+static string stableTemporaryFilename(const string& filename) {
+    static constexpr size_t MAX_COMPONENT_LENGTH = 255;
+    // Keep ordinary paths short, while allowing a legal output name near the component limit.
+    if (V3Os::filenameNonDir(filename).size() + 4 <= MAX_COMPONENT_LENGTH) return filename + ".tmp";
+    return V3Os::filenameDir(filename) + "/.__Vtmp_" + VHashSha256{filename}.digestHex() + ".tmp";
+}
+
 V3OutFile::V3OutFile(const string& filename, V3OutFormatter::Language lang)
     : V3OutFormatter{lang}
     , m_filename{filename}
-    , m_temporaryFilename{v3Global.opt.outputGroupsStable() ? filename + ".tmp" : filename}
+    , m_temporaryFilename{v3Global.opt.outputGroupsStable() ? stableTemporaryFilename(filename)
+                                                           : filename}
     , m_preserveIfUnchanged{v3Global.opt.outputGroupsStable()}
     , m_bufferp{new std::array<char, WRITE_BUFFER_SIZE_BYTES>{}} {
     if (m_preserveIfUnchanged) {
@@ -1165,7 +1183,11 @@ public:
         of.puts("<verilator_id_map>\n");
         {
             for (const auto& itr : m_nameMap) {
-                of.puts("<map from=\"" + itr.second + "\" to=\"" + itr.first + "\"/>\n");
+                of.puts("<map from=\""
+                        + V3OutFormatter::quoteNameControls(itr.second, V3OutFormatter::LA_XML)
+                        + "\" to=\""
+                        + V3OutFormatter::quoteNameControls(itr.first, V3OutFormatter::LA_XML)
+                        + "\"/>\n");
             }
         }
         of.puts("</verilator_id_map>\n");

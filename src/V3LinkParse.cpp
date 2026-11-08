@@ -975,6 +975,9 @@ class LinkParseVisitor final : public VNVisitor {
             for (; scanp && !VN_IS(scanp, StmtExpr); scanp = scanp->backp()) {}
             if (VN_IS(scanp, StmtExpr)) {  // Ignore warning if something not understood
                 scanp = scanp->backp();
+                // A sequential block that is itself the first constructor statement is transparent
+                // for determining whether super.new is first (IEEE 1800-2023 8.15).
+                while (VN_IS(scanp, Begin)) scanp = scanp->backp();
                 for (; scanp; scanp = scanp->backp()) {
                     if (VN_IS(scanp, NodeStmt) || VN_IS(scanp, NodeModule)
                         || VN_IS(scanp, NodeFTask))

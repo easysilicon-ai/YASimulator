@@ -13,5 +13,6 @@ module t;
   endfunction
 
   always @(posedge foo());
+  always @((posedge x[0] && (x < 4)) or negedge x[0]);
 
 endmodule

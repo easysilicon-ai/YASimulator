@@ -14,6 +14,9 @@ module t (
   reg [31:0] loops;
   reg [31:0] loops2;
   integer i;
+  struct {
+    integer index_write;
+  } fec_encoder;
 
   always @(posedge clk) begin
     cyc <= cyc + 8'd1;
@@ -113,6 +116,13 @@ module t (
       loops = 0;
       for (i = 0; i < 20; ++loops, ++i);
       if (loops !== 20) $stop;
+      // Hierarchical variable lvalues are legal in the initialization clause.
+      loops = 0;
+      for (fec_encoder.index_write = 0; fec_encoder.index_write < 10;
+           fec_encoder.index_write = fec_encoder.index_write + 1) begin
+        ++loops;
+      end
+      if (loops !== 10) $stop;
       //
       $write("*-* All Finished *-*\n");
       $finish;

@@ -46,12 +46,18 @@ class Monitor;
 
   covergroup mon_cg;
     cp_addr: coverpoint addr {bins lo = {[0 : 7]}; bins hi = {[8 : 15]};}
-    cp_enabled: coverpoint addr iff (enable) {bins lo = {[0 : 7]}; bins hi = {[8 : 15]};}
+    cp_enabled: coverpoint addr iff (allow_sample(enable)) {
+      bins lo = {[0 : 7]}; bins hi = {[8 : 15]};
+    }
     cp_op_a: coverpoint trx.operand_a {bins lo = {[0 : 127]}; bins hi = {[128 : 255]};}
     cp_op_b: coverpoint trx.operand_b;
     cp_inner: coverpoint trx.inner.value {bins lo = {[0 : 7]}; bins hi = {[8 : 15]};}
     addr_x_op_b: cross cp_addr, cp_op_b;
   endgroup
+
+  function bit allow_sample(bit value);
+    return value;
+  endfunction
 
   function new();
     trx = new;
@@ -542,6 +548,64 @@ class UnconstructedMonitor;
   endfunction
 endclass
 
+// IEEE 1800-2023 19.5 evaluates non-constant bin expressions when the covergroup
+// instance is constructed.  Later changes to the enclosing members must not move bins.
+class DynamicBinMonitor;
+  int unsigned max_value;
+  bit [7:0] sampled;
+
+  covergroup dynamic_bin_cg;
+    cp: coverpoint sampled {
+      bins ranged = {[1 : max_value]};
+      bins exact = {max_value + 1};
+    }
+  endgroup
+
+  function new(int unsigned max_value);
+    this.max_value = max_value;
+    dynamic_bin_cg = new;
+    this.max_value = 0;
+  endfunction
+
+  function void observe(bit [7:0] value);
+    sampled = value;
+    dynamic_bin_cg.sample();
+  endfunction
+endclass
+
+class DynamicArrayBinMonitor;
+  int unsigned first_value;
+  int unsigned last_value;
+  bit [7:0] sampled;
+  bit kind;
+
+  function bit keep_value(bit [7:0] item);
+    return item != 2;
+  endfunction
+
+  covergroup dynamic_array_cg;
+    cp_value: coverpoint sampled {
+      bins selected[] = {[first_value : last_value]} with (keep_value(item));
+    }
+    cp_kind: coverpoint kind;
+    value_x_kind: cross cp_value, cp_kind;
+  endgroup
+
+  function new(int unsigned first_value, int unsigned last_value);
+    this.first_value = first_value;
+    this.last_value = last_value;
+    dynamic_array_cg = new;
+    this.first_value = 0;
+    this.last_value = 0;
+  endfunction
+
+  function void observe(bit [7:0] value, bit kind);
+    sampled = value;
+    this.kind = kind;
+    dynamic_array_cg.sample();
+  endfunction
+endclass
+
 module t;
   Monitor mon;
   UbusMasterMonitor ubus_mon;
@@ -572,6 +636,8 @@ module t;
   NestedContainer nested_container;
   NestedContainer::NestedMonitor nested_mon;
   UnconstructedMonitor unconstructed_mon;
+  DynamicBinMonitor dynamic_bin_mon;
+  DynamicArrayBinMonitor dynamic_array_bin_mon;
   int i;
 
   initial begin
@@ -600,7 +666,16 @@ module t;
     nested_container = new;
     nested_mon = new(nested_container);
     unconstructed_mon = new;
+    dynamic_bin_mon = new(3);
+    dynamic_array_bin_mon = new(1, 3);
     `checkd(unconstructed_mon.unconstructed_cg == null, 1);
+
+    dynamic_bin_mon.observe(2);
+    dynamic_bin_mon.observe(4);
+    if (dynamic_bin_mon.dynamic_bin_cg.get_inst_coverage() != 100.0) `stop;
+    dynamic_array_bin_mon.observe(1, 0);
+    dynamic_array_bin_mon.observe(2, 0);
+    dynamic_array_bin_mon.observe(3, 1);
 
     for (i = 0; i < 16; ++i) begin
       mon.observe(i[3:0], i[7:0] * 17, i[1:0], i[3:0]);

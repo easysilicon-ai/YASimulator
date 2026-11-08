@@ -27,6 +27,7 @@ class AstNetlist;
 class V3Premit final {
 public:
     static void premitAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void scopeTemps(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

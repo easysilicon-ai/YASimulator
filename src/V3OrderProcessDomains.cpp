@@ -43,6 +43,7 @@ class V3OrderProcessDomains final {
     // sensitivity expression that when triggered indicates the passed AstVarScope might have
     // changed external to the code being ordered.
     const V3Order::ExternalDomainsProvider m_externalDomains;
+    const V3Order::ExternalLogicDomainsProvider m_externalLogicDomains;
 
     SenTreeFinder m_finder;  // Global AstSenTree manager
 
@@ -117,6 +118,15 @@ class V3OrderProcessDomains final {
             if (domainp) {
                 UINFO(6, "      hybr d=" << debugDomain(domainp) << " " << vtxp);
                 UASSERT(domainp->backp(), "Hybrid senTree should have backp");
+            }
+
+            // Member contents change independently of the class or array holding the handle.
+            if (lvtxp && m_externalLogicDomains && lvtxp->ifaceMemberReads()) {
+                externalDomainps.clear();
+                m_externalLogicDomains(*lvtxp->ifaceMemberReads(), externalDomainps);
+                for (AstSenTree* const externalp : externalDomainps) {
+                    domainp = domainp ? combineDomains(domainp, externalp) : externalp;
+                }
             }
 
             // For each incoming edge, examine the source vertex
@@ -221,9 +231,11 @@ class V3OrderProcessDomains final {
 
     // CONSTRUCTOR
     V3OrderProcessDomains(AstNetlist* netlistp, OrderGraph& graph, const string& tag,
-                          const V3Order::ExternalDomainsProvider& externalDomains)
+                          const V3Order::ExternalDomainsProvider& externalDomains,
+                          const V3Order::ExternalLogicDomainsProvider& externalLogicDomains)
         : m_graph{graph}
         , m_externalDomains{externalDomains}
+        , m_externalLogicDomains{externalLogicDomains}
         , m_finder{netlistp}
         , m_tag{tag} {
 
@@ -248,14 +260,16 @@ class V3OrderProcessDomains final {
 public:
     // Order the logic
     static void apply(AstNetlist* netlistp, OrderGraph& graph, const string& tag,
-                      const V3Order::ExternalDomainsProvider& externalDomains) {
-        V3OrderProcessDomains{netlistp, graph, tag, externalDomains};
+                      const V3Order::ExternalDomainsProvider& externalDomains,
+                      const V3Order::ExternalLogicDomainsProvider& externalLogicDomains) {
+        V3OrderProcessDomains{netlistp, graph, tag, externalDomains, externalLogicDomains};
     }
 };
 
 void V3Order::processDomains(AstNetlist* netlistp,  //
                              OrderGraph& graph,  //
                              const std::string& tag,  //
-                             const ExternalDomainsProvider& externalDomains) {
-    V3OrderProcessDomains::apply(netlistp, graph, tag, externalDomains);
+                             const ExternalDomainsProvider& externalDomains,
+                             const ExternalLogicDomainsProvider& externalLogicDomains) {
+    V3OrderProcessDomains::apply(netlistp, graph, tag, externalDomains, externalLogicDomains);
 }

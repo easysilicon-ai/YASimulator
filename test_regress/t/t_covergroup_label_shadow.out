@@ -2,3 +2,5 @@ __vlAnonCG_field_cg.F1.nonzero: 1
 __vlAnonCG_field_cg.F1.zero: 1
 __vlAnonCG_register_cg.Ra.nonzero: 1
 __vlAnonCG_register_cg.Ra.zero: 1
+__vlAnonCG_sequence_cg.sequence_value.nonzero: 1
+__vlAnonCG_sequence_cg.sequence_value.zero: 1

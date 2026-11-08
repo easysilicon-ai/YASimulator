@@ -35,7 +35,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 class CombineVisitor final : VNVisitor {
     // NODE STATE
     // AstNodeModule::user1()   List of AstCFuncs in this module (via m_cfuncs)
-    // AstCFunc::user1()        List of AstCCalls to this function (via m_callSites)
+    // AstCFunc::user1()        List of AstNodeCCalls to this function (via m_callSites)
     // AstCFunc::user2()        bool: Already replaced (in 'process')
     // AstCFunc::user3()        bool: Marks functions earlier in iteration order (in 'combinePass')
     // *::user4()               Used by V3Hasher
@@ -50,7 +50,7 @@ class CombineVisitor final : VNVisitor {
 
     // STATE
     AstUser1Allocator<AstNodeModule, CFuncs> m_cfuncs;  // AstCFuncs under module
-    AstUser1Allocator<AstCFunc, std::vector<AstCCall*>> m_callSites;  // Call sites of the AstCFunc
+    AstUser1Allocator<AstCFunc, std::vector<AstNodeCCall*>> m_callSites;
     AstNodeModule* m_modp = nullptr;  // Current module
     const V3Hasher m_hasher;  // For hashing
     VDouble0 m_cfuncsCombined;  // Statistic tracking
@@ -65,7 +65,7 @@ class CombineVisitor final : VNVisitor {
 
             if (funcp->emptyBody()) {
                 // Delete call sites
-                for (AstCCall* const callp : m_callSites(funcp)) {
+                for (AstNodeCCall* const callp : m_callSites(funcp)) {
                     UASSERT_OBJ(VN_IS(callp->backp(), StmtExpr), callp,
                                 "Deleting non-statement call");
                     VL_DO_DANGLING(callp->backp()->unlinkFrBack()->deleteTree(), callp);
@@ -122,7 +122,7 @@ class CombineVisitor final : VNVisitor {
                 oldp->user2(true);
 
                 // Redirect the calls
-                for (AstCCall* const callp : m_callSites(oldp)) {
+                for (AstNodeCCall* const callp : m_callSites(oldp)) {
                     // For sanity check only
                     const V3Hash oldHash = m_hasher(callp);
 
@@ -199,7 +199,7 @@ class CombineVisitor final : VNVisitor {
         auto& coll = nodep->slow() ? m_cfuncs(m_modp).m_slow : m_cfuncs(m_modp).m_fast;
         coll.emplace_back(nodep);
     }
-    void visit(AstCCall* nodep) override {
+    void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
         AstCFunc* const funcp = nodep->funcp();
         if (funcp->dontCombine()) return;

@@ -444,10 +444,19 @@ class DelayedVisitor final : public VNVisitor {
             return Scheme::ShadowVar;
         }
 
-        // In a suspendable of fork, we must use the unique flag scheme, TODO: why?
-        if (vscpInfo.m_inSuspOrFork) return Scheme::FlagUnique;
-
         const bool isIntegralOrPacked = dtypep->isIntegralOrPacked();
+
+        // A partial NBA in a loop can execute repeatedly before the NBA region.  The unique flag
+        // scheme has only one captured value and index per assignment site, so it would retain
+        // only the last loop iteration.  Accumulate packed updates in a shadow value and mask;
+        // this also avoids enqueuing a complete wide value for every selected bit.
+        if (vscpInfo.m_inSuspOrFork) {
+            if (isIntegralOrPacked && vscpInfo.m_inLoop && vscpInfo.m_partial) {
+                return Scheme::ShadowVarMasked;
+            }
+            return Scheme::FlagUnique;
+        }
+
         // Check for mixed usage (this also warns if not OK)
         if (checkMixedUsage(vscp, isIntegralOrPacked)) {
             // If it's a variable updated by both blocking and non-blocking

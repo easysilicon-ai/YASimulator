@@ -15,6 +15,10 @@ class Foo;
     ->write_events[index];
   endtask
 
+  task wait_event(int index);
+    @(write_events[index]);
+  endtask
+
   function void delete_event(int index);
     write_events.delete(index);
   endfunction
@@ -30,7 +34,7 @@ class Bar;
 
   task go();
     foo.add_event(3, baz);
-    @baz;
+    foo.wait_event(3);
     $display("got here");
     foo.delete_event(3);
   endtask

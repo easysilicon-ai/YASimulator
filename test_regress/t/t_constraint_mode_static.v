@@ -27,6 +27,11 @@ module t;
     // Test 1: Verify static constraint_mode getter works
     if (obj1.static_con.constraint_mode() != 1) $stop;
     if (obj2.static_con.constraint_mode() != 1) $stop;
+    /* verilator lint_off WIDTHTRUNC */
+    if (obj1.static_con.constraint_mode() && obj2.static_con.constraint_mode()) begin
+      // Both getter calls are integral expressions and are legal logical operands.
+    end else $stop;
+    /* verilator lint_on WIDTHTRUNC */
 
     // Test 2: Disable static constraint on one instance
     obj1.static_con.constraint_mode(0);

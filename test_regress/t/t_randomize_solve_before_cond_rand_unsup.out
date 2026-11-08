@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_randomize_solve_before_cond_rand_unsup.v:14:9: Unsupported: conditional 'solve ... before' depending on a randomized expression
+                                                                     : ... note: In instance 't'
+   14 |         solve values[0] before values[i];
+      |         ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

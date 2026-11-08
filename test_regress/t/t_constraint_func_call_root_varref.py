@@ -18,4 +18,8 @@ test.compile()
 
 test.execute()
 
+if test.vlt:
+    test.compile(verilator_flags2=["--fourstate", "-Wno-FUTURE"])
+    test.execute()
+
 test.passes()

@@ -22,9 +22,11 @@
 
 #include "V3AstUserAllocator.h"
 #include "V3Graph.h"
+#include "V3Os.h"
 #include "V3OrderGraph.h"
 #include "V3OrderInternal.h"
 #include "V3Sched.h"
+#include "V3SchedClassMember.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -91,9 +93,15 @@ class OrderGraphBuilder final : public VNVisitor {
     AstUser1Allocator<AstVarScope, OrderUser> m_orderUser;
 
     // STATE
+    const V3Sched::util::LogicCallTree m_callTree{v3Global.rootp()};
+    // Class-member selects and method-internal references share field domains.
+    const V3Sched::util::ClassMemberScopes m_classMemberScopes{v3Global.rootp()};
+    std::unordered_set<const AstCFunc*> m_expandedVirtualFuncs;
     OrderGraph* const m_graphp = new OrderGraph;  // The ordering graph built by this visitor
     OrderLogicVertex* m_logicVxp = nullptr;  // Current logic block being analyzed
     std::vector<AstVarScope*> m_accessedVscps;  // Variables accessed by the current logic block
+    std::unordered_set<const AstCFunc*> m_calledFuncs;  // CFuncs visited for current logic block
+    bool m_inCalledFunc = false;  // Traversing a body reached through AstCCall
 
     // Map from Trigger reference AstSenItem to the original AstSenTree
     const V3Order::TrigToSenMap& m_trigToSen;
@@ -120,6 +128,8 @@ class OrderGraphBuilder final : public VNVisitor {
         AstNode::user2ClearTree();
         AstNode::user4ClearTree();
         m_forceReadEdgeIgnores.clear();
+        m_calledFuncs.clear();
+        m_expandedVirtualFuncs.clear();
         if (!m_inClocked)
             V3Sched::util::collectForceReadEdgeIgnores(nodep, m_forceReadEdgeIgnores);
         // Create LogicVertex for this logic node
@@ -191,21 +201,22 @@ class OrderGraphBuilder final : public VNVisitor {
         // Analyze logic underneath
         iterateChildren(nodep);
     }
-    void visit(AstNodeVarRef* nodep) override {
+    void recordVarAccess(AstNode* const nodep, AstVarScope* const varscp,
+                         const VAccess access) {
         // As we explicitly not visit (see ignored nodes below) any subtree that is not relevant
         // for ordering, we should be able to assert this:
         UASSERT_OBJ(m_scopep, nodep, "AstVarRef not under scope");
         UASSERT_OBJ(m_logicVxp, nodep, "AstVarRef not under logic");
-        AstVarScope* const varscp = nodep->varScopep();
         UASSERT_OBJ(varscp, nodep, "Var didn't get varscoped in V3Scope.cpp");
+        if (m_inCalledFunc && varscp->varp()->isFuncLocal()) return;
 
         // Variable reference in logic. Add data dependency.
 
         // Record the raw access for the multi-threaded data hazard fixer
         if (m_parallel) {
             uint8_t recorded = 0;
-            if (nodep->access().isWriteOrRW()) recorded |= VA_WRITE;
-            if (nodep->access().isReadOrRW()) recorded |= VA_READ;
+            if (access.isWriteOrRW()) recorded |= VA_WRITE;
+            if (access.isReadOrRW()) recorded |= VA_READ;
             UASSERT_OBJ(recorded, nodep, "Unknown variable access type");
             // Accumulate access type, record the variable on first access only
             if (!varscp->user4Or(recorded)) m_accessedVscps.push_back(varscp);
@@ -219,11 +230,11 @@ class OrderGraphBuilder final : public VNVisitor {
 
         // Compute whether the variable is produced (written) here
         const bool gen
-            = !prevGen && nodep->access().isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
+            = !prevGen && access.isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
 
         // Compute whether the value is consumed (read) here
         bool con = false;
-        if (!prevCon && nodep->access().isReadOrRW()) {
+        if (!prevCon && access.isReadOrRW()) {
             con = true;
             if (prevGen && !m_inClocked) {
                 // Dangerous assumption:
@@ -323,7 +334,37 @@ class OrderGraphBuilder final : public VNVisitor {
             }
         }
     }
-    void visit(AstCCall* nodep) override { iterateChildren(nodep); }
+    void visit(AstNodeVarRef* nodep) override {
+        recordVarAccess(nodep, nodep->varScopep(), nodep->access());
+    }
+    void visit(AstMemberSel* nodep) override {
+        if (nodep->varp()->isClassMember()) {
+            if (const std::vector<AstVarScope*>* const scopesp
+                = m_classMemberScopes.find(nodep->varp())) {
+                for (AstVarScope* const vscp : *scopesp) {
+                    recordVarAccess(nodep, vscp, nodep->access());
+                }
+            }
+        }
+        if (nodep->access().isReadOrRW()) {
+            if (const AstIfaceRefDType* const dtypep
+                = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
+                if (dtypep->isVirtual()) {
+                    m_logicVxp->addIfaceMemberRead(dtypep->ifacep(), nodep->varp()->name());
+                }
+            }
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        iterateChildren(nodep);
+        m_callTree.visitCall(nodep, m_calledFuncs, m_expandedVirtualFuncs,
+                             [&](AstCFunc* const funcp) {
+            VL_RESTORER(m_inCalledFunc);
+            m_inCalledFunc = true;
+            iterateChildren(funcp);
+        });
+    }
 
     //--- Logic akin to SystemVerilog Processes (AstNodeProcedure)
     void visit(AstInitial* nodep) override {  // LCOV_EXCL_START
@@ -373,10 +414,8 @@ class OrderGraphBuilder final : public VNVisitor {
     void visit(AstConstPool* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
     void visit(AstClass* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
     void visit(AstCFunc*) override {
-        // Calls to DPI exports handled with AstCCall. /* verilator public */ functions are
-        // ignored for now (and hence potentially mis-ordered), but could use the same or
-        // similar mechanism as DPI exports. Every other impure function (including those
-        // that may set a non-local variable) must have been inlined in V3Task.
+        // Called function bodies are visited explicitly from visit(AstCCall). Functions that are
+        // not reachable from the logic currently being ordered remain irrelevant here.
     }
 
     //---
@@ -405,8 +444,8 @@ public:
                                              const std::vector<V3Sched::LogicByScope*>& coll,
                                              const V3Order::TrigToSenMap& trigToSen,
                                              bool parallel) {
-        return std::unique_ptr<OrderGraph>{
-            OrderGraphBuilder{nodep, coll, trigToSen, parallel}.m_graphp};
+        OrderGraphBuilder builder{nodep, coll, trigToSen, parallel};
+        return std::unique_ptr<OrderGraph>{builder.m_graphp};
     }
 };
 
@@ -414,6 +453,6 @@ std::unique_ptr<OrderGraph>
 V3Order::buildOrderGraph(AstNetlist* netlistp,  //
                          const std::vector<V3Sched::LogicByScope*>& coll,  //
                          const V3Order::TrigToSenMap& trigToSen,  //
-                         bool parallel) {
+                         bool parallel, const std::string& /*tag*/) {
     return OrderGraphBuilder::apply(netlistp, coll, trigToSen, parallel);
 }

@@ -14,8 +14,10 @@ test.scenarios('simulator')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
-
-test.execute()
+profiles = [[], ['--fourstate', '-Wno-FUTURE'], ['--protect-ids'],
+            ['--fourstate', '-Wno-FUTURE', '--protect-ids']] if test.vlt_all else [[]]
+for flags in profiles:
+    test.compile(verilator_flags2=flags)
+    test.execute()
 
 test.passes()

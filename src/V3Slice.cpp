@@ -69,9 +69,10 @@ class SliceVisitor final : public VNVisitor {
     AstNodeExpr* cloneAndSel(AstNodeExpr* const nodep, int elements, int elemIdx,
                              const bool needPure) {
         // Insert an ArraySel, except for a few special cases
-        const AstUnpackArrayDType* const arrayp
-            = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
-        if (!arrayp) {  // V3Width should have complained, but...
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+        const bool dynamicArray = VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType);
+        if (!arrayp && !dynamicArray) {  // V3Width should have complained, but...
             if (!m_assignError) {
                 nodep->v3error(
                     nodep->prettyTypeName()
@@ -83,7 +84,7 @@ class SliceVisitor final : public VNVisitor {
             // Likely will cause downstream errors
             return nodep->cloneTree(false, needPure);
         }
-        if (arrayp->rangep()->elementsConst() != elements) {
+        if (arrayp && arrayp->rangep()->elementsConst() != elements) {
             if (!m_assignError) {
                 nodep->v3error(
                     "Slices of arrays in assignments have different unpacked dimensions, "
@@ -224,10 +225,21 @@ class SliceVisitor final : public VNVisitor {
         } else if (VN_IS(nodep, NodeVarRef) || VN_IS(nodep, NodeSel) || VN_IS(nodep, CMethodHard)
                    || VN_IS(nodep, MemberSel) || VN_IS(nodep, StructSel)) {
             UINFO(9, "  cloneSel(" << elements << "," << elemIdx << ") " << nodep);
-            const int leOffset = !arrayp->rangep()->ascending()
+            const int leOffset = arrayp && !arrayp->rangep()->ascending()
                                      ? arrayp->rangep()->elementsConst() - 1 - elemIdx
                                      : elemIdx;
-            newp = new AstArraySel{nodep->fileline(), nodep->cloneTree(false, needPure), leOffset};
+            if (dynamicArray) {
+                AstCMethodHard* const atp
+                    = new AstCMethodHard{nodep->fileline(), nodep->cloneTree(false, needPure),
+                                         VCMethod::ARRAY_AT,
+                                         new AstConst{nodep->fileline(),
+                                                      static_cast<uint32_t>(leOffset)}};
+                atp->dtypeFrom(dtypep->subDTypep());
+                newp = atp;
+            } else {
+                newp = new AstArraySel{nodep->fileline(), nodep->cloneTree(false, needPure),
+                                       leOffset};
+            }
         } else {
             if (!m_assignError) {
                 nodep->v3error(nodep->prettyTypeName()

@@ -43,14 +43,15 @@ namespace V3Order {
 std::unique_ptr<OrderGraph> buildOrderGraph(AstNetlist* netlistp,  //
                                             const std::vector<V3Sched::LogicByScope*>& coll,  //
                                             const TrigToSenMap& trigToSen,  //
-                                            bool parallel);
+                                            bool parallel, const std::string& tag);
 
 void orderOrderGraph(OrderGraph& graph, const std::string& tag);
 
 void processDomains(AstNetlist* netlistp,  //
                     OrderGraph& graph,  //
                     const std::string& tag,  //
-                    const ExternalDomainsProvider& externalDomains);
+                    const ExternalDomainsProvider& externalDomains,
+                    const ExternalLogicDomainsProvider& externalLogicDomains);
 
 AstNodeStmt* createSerial(OrderMoveGraph& moveGraph, const std::string& tag, bool slow);
 

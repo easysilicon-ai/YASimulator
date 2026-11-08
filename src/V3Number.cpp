@@ -961,8 +961,11 @@ string V3Number::emitC() const VL_MT_STABLE {
             if (std::signbit(dnum)) result += '-';
             result += "std::numeric_limits<double>::infinity()";
         } else if (std::isnan(dnum)) {
-            if (std::signbit(dnum)) result += '-';
-            result += "std::numeric_limits<double>::quiet_NaN()";
+            // Preserve the sign, signaling bit and payload observed by $realtobits.
+            const uint64_t bits = (static_cast<uint64_t>(m_data.num()[1].m_value) << 32)
+                                  | m_data.num()[0].m_value;
+            (void)VL_SNPRINTF(sbuf, bufsize, "VL_CVT_D_Q(0x%016" PRIx64 "ULL)", bits);
+            return sbuf;
         } else {
             // static_cast<int>(dnum) is undefined behavior when dnum is out of
             // int range, so test integer-valuedness with std::trunc instead

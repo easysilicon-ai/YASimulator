@@ -121,7 +121,12 @@ static void makeToStringMiddle(AstClass* nodep) {
     for (AstNode* itemp = nodep->membersp(); itemp; itemp = itemp->nextp()) {
         if (const auto* const varp = VN_CAST(itemp, Var)) {
             const AstBasicDType* const basicp = varp->dtypeSkipRefp()->basicp();
-            if (!varp->isParam() && !varp->isInternal()
+            const AstClassRefDType* const classRefp
+                = VN_CAST(varp->dtypeSkipRefp(), ClassRefDType);
+            // Runtime C++ storage and non-owning class back-references, such as an embedded
+            // covergroup's state and enclosing object, are not printable SV members.
+            if (!varp->isParam() && !varp->isInternal() && !VN_IS(varp->dtypeSkipRefp(), CDType)
+                && !(classRefp && classRefp->rawPointer())
                 && !(basicp && (basicp->isRandomGenerator() || basicp->isStdRandomGenerator()))) {
                 string stmt = "out += \"";
                 stmt += comma;
@@ -214,7 +219,10 @@ class ToStringVisitor final : public VNVisitorConst {
     void visit(AstNodeUOrStructDType* structp) override {
         if (structp->user1())
             return;  // if to_string() was already emitted skip the rest of the function
-        if (structp->emitToString()) ++m_emitForMembers;
+        VL_RESTORER(m_emitForMembers);
+        if (structp->emitToString()) {
+            ++m_emitForMembers;
+        }
         if (m_emitForMembers
             > 0) {  // either this struct directly requires emission of to_string() or the
                     // class/struct that has this struct as a field requires it to emit to_string()
@@ -234,8 +242,6 @@ class ToStringVisitor final : public VNVisitorConst {
                     }
                 }
             }
-            if (structp->emitToString()) --m_emitForMembers;
-
             if (!structp->packed()) {
                 makeVlToString(structp);
                 ++m_statStructUnionToString;

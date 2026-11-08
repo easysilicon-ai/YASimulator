@@ -17,6 +17,15 @@ class DataItem;
   rand bit [7:0] value;
   rand bit [7:0] limit;
   constraint default_con {limit inside {[8'd50 : 8'd200]};}
+  function int randomize_self_explicit(bit [7:0] value);
+    return this.randomize() with {value == local::value;};
+  endfunction
+  function int randomize_self_implicit(bit [7:0] value);
+    return randomize() with {value == local::value;};
+  endfunction
+  function int randomize_self_restricted(bit [7:0] value);
+    return randomize() with (value) {value == local::value;};
+  endfunction
 endclass
 
 // Test 4: 'this' in inline constraint called from another class method.
@@ -48,6 +57,12 @@ endclass
 
 class ParamItem #(type T = bit [7:0]);
   rand T value;
+  function int randomize_self_explicit(T value);
+    return this.randomize() with {value == local::value;};
+  endfunction
+  function int randomize_self_implicit(T value);
+    return randomize() with {value == local::value;};
+  endfunction
 endclass
 
 class ParamInheritedItem extends ParamItem #(bit [7:0]);
@@ -79,6 +94,7 @@ module t;
     automatic InheritedCaller inherited_caller = new();
     automatic ParamInheritedItem param_item = new();
     automatic ParamCaller param_caller = new();
+    automatic ParamItem #(bit [6:0]) param7_item = new();
     automatic ShiftItem shift_item = new();
     automatic int rand_ok;
 
@@ -144,6 +160,24 @@ module t;
     `checkd(rand_ok, 1)
     `check_range(shift_item.size, 1, 2)
     `checkd((shift_item.addr & ((1 << shift_item.size) - 1)) != 0, 1)
+
+    // Current-object constraints keep target fields distinct from identically named formals.
+    for (int step = 0; step < 7; ++step) begin
+      `checkd(item.randomize_self_explicit(8'(step * 7 + 3)), 1)
+      `checkd(int'(item.value), step * 7 + 3)
+      `checkd(item.randomize_self_implicit(8'(step * 7 + 5)), 1)
+      `checkd(int'(item.value), step * 7 + 5)
+      `checkd(item.randomize_self_restricted(8'(step * 7 + 9)), 1)
+      `checkd(int'(item.value), step * 7 + 9)
+      `checkd(param_item.randomize_self_explicit(8'(step * 7 + 11)), 1)
+      `checkd(int'(param_item.value), step * 7 + 11)
+      `checkd(param_item.randomize_self_implicit(8'(step * 7 + 13)), 1)
+      `checkd(int'(param_item.value), step * 7 + 13)
+      `checkd(param7_item.randomize_self_explicit(7'(step * 7 + 17)), 1)
+      `checkd(int'(param7_item.value), step * 7 + 17)
+      `checkd(param7_item.randomize_self_implicit(7'(step * 7 + 19)), 1)
+      `checkd(int'(param7_item.value), step * 7 + 19)
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

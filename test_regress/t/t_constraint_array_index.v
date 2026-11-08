@@ -177,6 +177,26 @@ class Test15_EmptyAndNotEmptyArray;
   }
 endclass
 
+// Test 16: Foreach constraint on an inherited dynamic enum array
+class Test16_InheritedEnumArrayBase;
+  typedef enum logic [1:0] {NORMAL_OKAY, DATA_ERROR, NON_DATA_ERROR} status_e;
+  rand status_e data_resp_err_status[];
+  rand status_e response_resp_err_status;
+
+  function new;
+    data_resp_err_status = new[2];
+  endfunction
+endclass
+
+class Test16_InheritedEnumArray extends Test16_InheritedEnumArrayBase;
+  constraint c {
+    foreach (data_resp_err_status[idx]) {
+      data_resp_err_status[idx] inside {NORMAL_OKAY};
+    }
+    response_resp_err_status inside {NORMAL_OKAY};
+  }
+endclass
+
 module t;
   initial begin
     Test1_BasicIndex t1;
@@ -194,6 +214,7 @@ module t;
     Test13_VeryLargeArray t13;
     Test14_EmptyArray t14;
     Test15_EmptyAndNotEmptyArray t15;
+    Test16_InheritedEnumArray t16;
     int i;
 
     // Test 1: Basic index
@@ -273,6 +294,15 @@ module t;
     foreach (t15.notEmpty[i]) begin
         `checkd(t15.notEmpty[i], 'hDEADBEEF);
     end
+
+    // Test 16: Inherited dynamic enum array
+    t16 = new;
+    i = t16.randomize();
+    `checkd(i, 1)
+    foreach (t16.data_resp_err_status[i]) begin
+      `checkd(t16.data_resp_err_status[i], Test16_InheritedEnumArrayBase::NORMAL_OKAY)
+    end
+    `checkd(t16.response_resp_err_status, Test16_InheritedEnumArrayBase::NORMAL_OKAY)
 
     $write("*-* All Finished *-*\n");
     $finish;
