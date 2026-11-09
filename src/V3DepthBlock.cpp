@@ -43,6 +43,16 @@ static constexpr int ORDINARY_SPLIT_MIN_CHUNKS = 4;
 
 using SingleExitTargets = std::unordered_map<const AstNode*, AstJumpBlock*>;
 
+// Match the local-process allocation rule in EmitCFuncVisitor. An unreachable method can
+// lack a process argument while calling a method that needs one through other live callers.
+// Capture this before extraction so helpers retain the caller's process and its lifetime.
+static bool hasProcessContext(const AstCFunc* funcp) {
+    return funcp->needProcess() || funcp->exists([](const AstNodeCCall* callp) {
+        return callp->funcp()->needProcess()
+               && (callp->funcp()->isCoroutine() == VN_IS(callp->backp(), CAwait));
+    });
+}
+
 class LegacyDepthBlockVisitor final : public VNVisitor {
     // AstNode::user1(): Subtree control flow, using CONTROL_* flags.
     const VNUser1InUse m_user1InUse;
@@ -50,6 +60,7 @@ class LegacyDepthBlockVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     const AstNodeModule* m_modp = nullptr;  // Current module
     const AstCFunc* m_cfuncp = nullptr;  // Current function
+    bool m_hasProcess = false;  // Caller supplies or allocates a process
     int m_depth = 0;  // How deep in an expression
     int m_deepNum = 0;  // How many functions made
     bool m_inJumpBlock = false;  // Already below the outer jump scope of this coroutine
@@ -64,7 +75,7 @@ class LegacyDepthBlockVisitor final : public VNVisitor {
         funcp->isStatic(m_cfuncp->isStatic());
         funcp->isLoose(m_cfuncp->isLoose());
         funcp->declPrivate(m_cfuncp->declPrivate());
-        if (m_cfuncp->needProcess()) funcp->setNeedProcess();
+        if (m_hasProcess) funcp->setNeedProcess();
         if (nodep->user1() & CONTROL_AWAIT) {
             UASSERT_OBJ(m_cfuncp->isCoroutine(), nodep, "Await outside a coroutine");
             funcp->rtnType("VlCoroutine");
@@ -127,9 +138,11 @@ class LegacyDepthBlockVisitor final : public VNVisitor {
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_depth);
         VL_RESTORER(m_cfuncp);
+        VL_RESTORER(m_hasProcess);
         VL_RESTORER(m_inJumpBlock);
         m_depth = 0;
         m_cfuncp = nodep;
+        m_hasProcess = hasProcessContext(nodep);
         m_inJumpBlock = false;
         iterateChildren(nodep);
     }
@@ -305,6 +318,7 @@ class WideBlockVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Current module
     const AstCFunc* m_cfuncp = nullptr;  // Current function
+    bool m_hasProcess = false;  // Caller supplies or allocates a process
     int m_depth = 0;  // How deep in an expression
     int m_wideNum = 0;  // How many functions made
     std::unordered_set<const AstCFunc*> m_wideFuncps;  // Wide helpers already processed
@@ -333,7 +347,7 @@ class WideBlockVisitor final : public VNVisitor {
         funcp->isStatic(m_cfuncp->isStatic());
         funcp->isLoose(m_cfuncp->isLoose());
         funcp->declPrivate(m_cfuncp->declPrivate());
-        if (m_cfuncp->needProcess()) funcp->setNeedProcess();
+        if (m_hasProcess) funcp->setNeedProcess();
         funcp->addStmtsp(helperExitp ? static_cast<AstNode*>(helperExitp) : nodep);
         m_modp->addStmtsp(funcp);
         AstCCall* const callp = new AstCCall{nodep->fileline(), funcp};
@@ -473,8 +487,10 @@ class WideBlockVisitor final : public VNVisitor {
         // We recurse into this.
         VL_RESTORER(m_depth);
         VL_RESTORER(m_cfuncp);
+        VL_RESTORER(m_hasProcess);
         m_depth = 0;
         m_cfuncp = nodep;
+        m_hasProcess = hasProcessContext(nodep);
         iterateChildren(nodep);
     }
     void visit(AstStmtExpr*) override {}  // Stop recursion after introducing new function
