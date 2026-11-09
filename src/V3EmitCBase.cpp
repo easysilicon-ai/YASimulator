@@ -18,6 +18,7 @@
 
 #include "V3EmitCBase.h"
 
+#include "V3Stats.h"
 #include "V3Task.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -413,11 +414,18 @@ string EmitCUtil::prefixNameProtect(const AstNode* nodep) VL_MT_STABLE {
     if (!modp) modp = VN_CAST(nodep->user4p(), NodeModule);
     if (!modp) {
         if (const AstCUse* const usep = VN_CAST(nodep, CUse)) {
-            for (const AstNodeModule* candidatep = v3Global.rootp()->modulesp(); candidatep;
-                 candidatep = VN_AS(candidatep->nextp(), NodeModule)) {
-                if (candidatep->name() == usep->name()) {
-                    modp = candidatep;
-                    break;
+            // Only reusable-library prefixes depend on the referenced module. A normal
+            // project prefix must not rescan all modules for every include in every split file.
+            if (v3Global.opt.outputGroupsLibrary() > 0) {
+                if (v3Global.opt.stats()) {
+                    V3Stats::addStatSum("EmitC, Library include module searches", 1);
+                }
+                for (const AstNodeModule* candidatep = v3Global.rootp()->modulesp(); candidatep;
+                     candidatep = VN_AS(candidatep->nextp(), NodeModule)) {
+                    if (candidatep->name() == usep->name()) {
+                        modp = candidatep;
+                        break;
+                    }
                 }
             }
         }
