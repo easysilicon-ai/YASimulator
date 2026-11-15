@@ -1,177 +1,212 @@
 ..
-   Github doesn't render images unless absolute URL
-   Do not know of a conditional tag, "only: github" nor "github display" works
    SPDX-FileCopyrightText: 2003-2026 Wilson Snyder
    SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-|badge1| |badge2| |badge3| |badge4| |badge5| |badge7| |badge8|
+Welcome to YVS
+==============
 
-.. |badge1| image:: https://img.shields.io/badge/Website-Verilator.org-181717.svg
-   :target: https://verilator.org
+YVS is an open-source compiled RTL simulator for Verilog and SystemVerilog.
+It develops the compiler and simulation runtime needed to run both RTL designs
+and substantial SystemVerilog verification environments, including UVM 1.2,
+SystemVerilog Assertions (SVA), four-state logic, constrained random stimulus,
+and functional coverage.
 
-.. |badge2| image:: https://img.shields.io/badge/License-LGPL%20v3-blue.svg
-   :target: https://www.gnu.org/licenses/lgpl-3.0
+YVS originated from Verilator and is now developed independently. It retains
+the compiled simulation architecture: source code is parsed, elaborated,
+optimized, and translated into C++ for native compilation and execution.
+The project extends that foundation to handle verification workloads such as
+CHI and 100G Ethernet UVM VIP environments.
 
-.. |badge3| image:: https://img.shields.io/badge/License-Artistic%202.0-0298c3.svg
-   :target: https://opensource.org/licenses/Artistic-2.0
+What YVS Adds Beyond Verilator
+==============================
 
-.. |badge4| image:: https://repology.org/badge/tiny-repos/verilator.svg?header=distro%20packages
-   :target: https://repology.org/project/verilator/versions
+The following are the main areas of functionality and compatibility work
+beyond YVS's inherited Verilator baseline.
 
-.. |badge5| image:: https://img.shields.io/docker/pulls/verilator/verilator
-   :target: https://hub.docker.com/r/verilator/verilator
+UVM 1.2 verification environments
+---------------------------------
 
-.. |badge7| image:: https://github.com/verilator/verilator/workflows/build/badge.svg
-   :target: https://github.com/verilator/verilator/actions?query=workflow%3Abuild
+YVS supports running UVM 1.2 testbenches, with compiler and runtime extensions
+for the language features exercised by UVM and commercial verification IP:
 
-.. |badge8| image:: https://img.shields.io/github/actions/workflow/status/verilator/verilator/rtlmeter.yml?branch=master&event=schedule&label=benchmarks
-   :target: https://verilator.github.io/verilator-rtlmeter-results
+* Class inheritance, parameterized classes, virtual methods, factory-created
+  objects, and the type and scope resolution required by UVM packages.
+* Component hierarchies, configuration and resource databases, sequences,
+  sequencers, drivers, monitors, and transaction-level communication.
+* Blocking class tasks, process context, nested ``fork``/``join`` execution,
+  event waits, and process termination. These are needed for concurrent UVM
+  phases, traffic generators, and completion handling.
+* DPI integration and the generated calling conventions needed to connect
+  SystemVerilog verification code to native support libraries.
 
-Welcome to Verilator
-====================
+The work includes fixes for interactions between these features: virtual task
+overrides that suspend, class members carrying four-state values, and process
+context that must survive generated-function splitting.
 
-.. list-table::
+SystemVerilog Assertions
+------------------------
 
-   - - **Welcome to Verilator, the fastest Verilog/SystemVerilog simulator.**
-          - Accepts Verilog or SystemVerilog
-          - Performs lint code-quality checks
-          - Compiles into multithreaded C++, or SystemC
-          - Creates JSON to front-end your own tools
-     - |Logo|
-   - - |verilator multithreaded performance|
-     - **Fast**
-          - Outperforms many closed-source commercial simulators
-          - Single- and multithreaded output models
-   - - **Widely Used**
-          - Wide industry and academic deployment
-          - Out-of-the-box support from Arm and RISC-V vendor IP
-          - Over 700 contributors
-     - |verilator usage|
-   - - |verilator community|
-     - **Community Driven & Openly Licensed**
-          - Guided by the `CHIPS Alliance`_ and `Linux Foundation`_
-          - Open, and free as in both speech and beer
-          - More simulation for your verification budget
-   - - **Commercial Support Available**
-          - Commercial support contracts
-          - Design support contracts
-          - Enhancement contracts
-     - |verilator support|
+YVS extends temporal assertion compilation with an NFA-based lowering pass
+that turns multi-cycle sequences and properties into executable state and
+match logic. The supported forms include cycle delays and delay ranges,
+repetitions, implication, sequence combinations, ``first_match``, and
+``throughout``. Supported ``intersect`` and ``within`` forms also receive
+dedicated lowering.
 
-What Verilator Does
-===================
+Assertion support covers clock selection, sampled-value functions,
+``disable iff`` handling, assertion action blocks, and assertion coverage.
+YVS also adds handling for four-state sampled expressions and sequence-event
+interactions. Regression tests exercise both successful matches and failing
+assertions, including end-of-simulation behavior for strong properties.
 
-Verilator is invoked with parameters similar to GCC or Synopsys's VCS. It
-"Verilates" the specified Verilog or SystemVerilog code by reading it,
-performing lint checks, and optionally inserting assertion checks and
-coverage-analysis points. It outputs single- or multithreaded .cpp and .h
-files, the "Verilated" code.
+Four-state simulation
+---------------------
 
-Verilator can automatically generate a simulator executable (using
-``--binary``), or users can write their own C++/SystemC wrapper to
-instantiate the model. The resulting Verilated executable performs the
-design simulation. Verilator also supports linking Verilator-generated
-libraries, optionally encrypted, into other simulators.
+The optional ``--fourstate`` mode carries ``0``, ``1``, ``X``, and ``Z`` through
+the compiler and runtime. YVS adds four-state representations, expression
+lowering, assignment handling, and event dependencies so that unknown and
+high-impedance values can affect simulation behavior.
 
-Verilator supports all design constructs, most verification constructs,
-intra-assignment delays (e.g, `#10`), and events. Tristate-bus (`z`) and
-unknowns (`x`) are handled in limited contexts, in a special manor for
-performance. It currently may not be the best choice if you are expecting a
-full-featured replacement for a closed-source Verilog simulator, performing
-SDF annotation, or mixed-signal simulation. However, if you are looking for
-a path to migrate SystemVerilog to C++/SystemC, or want high-speed
-simulation, Verilator is the tool for you.
+This work extends into verification data structures and interfaces:
 
-Performance
-===========
+* Packed and unpacked values, class members, arrays, queues, and dynamically
+  indexed reads and writes.
+* Casts, comparisons, conditional expressions, and conversions between
+  two-state and four-state types.
+* Supported resolved-net and multiple-driver cases, including tri-state
+  interfaces and propagation across hierarchy.
+* Assertions, randomization, functional coverage, value formatting, and
+  waveform output that must preserve or interpret unknown bits correctly.
 
-Verilator does not directly translate Verilog HDL to C++ or SystemC.
-Rather, Verilator compiles your code into a much faster optimized and
-optionally thread-partitioned model, which is in turn wrapped inside a
-C++/SystemC module. The results are a compiled Verilog model that executes
-even on a single thread over 10x faster than standalone SystemC, and on a
-single thread is about 100 times faster than interpreted Verilog simulators
-such as `Icarus Verilog`_. Another 2-10x speedup might be gained from
-multithreading (yielding 200-1000x total over interpreted simulators).
+Four-state support remains experimental and requires explicit enablement.
+Two-state simulation is the default. See the command reference for supported
+combinations and current restrictions.
 
-Verilator has typically similar or better performance versus closed-source
-Verilog simulators (e.g., Aldec Riviera-Pro, Cadence Incisive/NC-Verilog,
-Mentor ModelSim/Questa, Synopsys VCS, VTOC, and Pragmatic CVer/CVC). But,
-Verilator is open-sourced, so you can spend on computes rather than
-licenses. Thus, Verilator gives you the best simulation cycles/dollar.
+Constrained random stimulus
+---------------------------
 
-Installation & Documentation
-============================
+YVS improves the constraint and randomization paths used by UVM sequences and
+VIP configuration objects. This includes finite-domain sampling, inline
+constraints, nested objects and arrays, and interactions with typed and
+four-state data.
 
-For more information:
+The implementation also addresses failed-randomization rollback and the
+ordering of randomization callbacks. These details matter when a testbench
+retries randomization or relies on object state established by its callbacks.
 
-- `Verilator installation and package directory structure
-  <https://verilator.org/install>`_
+Functional coverage
+-------------------
 
-- `Verilator manual (HTML) <https://verilator.org/verilator_doc.html>`_, or
-  `Verilator manual (PDF) <https://verilator.org/verilator_doc.pdf>`_
+YVS extends coverage beyond RTL instrumentation with SystemVerilog
+``covergroup``, ``coverpoint``, and ``cross`` compilation and runtime support.
+The implementation includes automatic and explicit bins, supported transition
+bins, wildcard bins, ignored and illegal bins, and coverage options.
 
-- `Subscribe to Verilator announcements
-  <https://github.com/verilator/verilator-announce>`_
+Additional work handles coverage sampling from class-based testbenches,
+four-state bin matching, instance and type coverage accounting, and coverage
+data collection and merging. These capabilities allow VIP-generated traffic
+to contribute functional coverage alongside code and assertion coverage.
 
-- `Verilator forum <https://verilator.org/forum>`_
+Optional UVM library compilation reuse
+--------------------------------------
 
-- `Verilator issues <https://verilator.org/issues>`_
+YVS provides optional reuse of generated C++ library objects, including stable
+parts of UVM 1.2. ``--output-groups-library <numfiles>`` separates eligible
+library code into reusable compilation groups and a library archive.
 
-Support
-=======
+The object cache checks generated sources, compiler identity, compilation
+options, platform, and dependency contents before reusing an object. Code
+specialized for a particular testbench or VIP remains separate when it cannot
+be safely shared. Compatible installations can also supply a read-only
+UVM 1.2 seed cache.
 
-Verilator is a community project, guided by the `CHIPS Alliance`_ under the
-`Linux Foundation`_.
+This facility is disabled by default. Use a positive group count to enable
+it, or ``--output-groups-library 0`` to disable it explicitly. It reuses
+native compilation results; SystemVerilog parsing, elaboration, and C++
+generation still run unless the unchanged-input shortcut applies.
 
-We appreciate and welcome your contributions in whatever form; please see
-`Contributing to Verilator
-<https://github.com/verilator/verilator/blob/master/docs/CONTRIBUTING.rst>`_.
-Thanks to our `Contributors and Sponsors
-<https://verilator.org/guide/latest/contributors.html>`_.
+Compilation and simulation engineering
+--------------------------------------
 
-Verilator also supports and encourages commercial support models and
-organizations; please see `Verilator Commercial Support
-<https://verilator.org/verilator_commercial_support>`_.
+YVS includes improvements to incremental generated builds, four-state lowering
+scalability, and the scheduling and execution paths exercised by large UVM
+environments. These changes are developed together with focused regression
+tests for the affected language and runtime behavior.
 
-Related Projects
-================
+Generated multithreaded models also offer the optional runtime argument
+``+verilator+mtasks+serial``. It executes the complete MTask dependency graph
+in topological order on the evaluation thread, allowing workloads with high
+thread-coordination overhead to use serial graph execution. Parallel graph
+execution remains the default.
 
-- `Cocotb <https://www.cocotb.org/>`_ - A coroutine-based cosimulation
-  library for writing testbenches in Python which officially supports
-  Verilator.
+Performance depends on the design, verification environment, compiler options,
+and available hardware. Compilation reuse and scheduling options should be
+evaluated against the same workload and simulation configuration.
 
-- `GTKwave <https://gtkwave.sourceforge.net/>`_ - Waveform viewer for
-  Verilator traces.
+VIP integration and regression examples
+---------------------------------------
 
-- `Icarus Verilog`_ - Icarus is a highly-featured interpreted Verilog
-  simulator. If Verilator does not support your needs, perhaps Icarus may.
+The repository contains integration projects for a `CHI UVM VIP environment
+<examples/tb_chi_svt_uvm_intermediate_sys>`_ and a `100G Ethernet UVM VIP
+environment <examples/tb_ethernet_svt_uvm_100g_intermediate_sys>`_. They exercise
+the combined compiler and runtime through protocol traffic, concurrent UVM
+activity, checking, and functional coverage.
 
-- `Surfer <https://surfer-project.org/>`_ - Web or offline waveform viewer
-  for Verilator traces.
+These projects require their external VIP and UVM dependencies. Follow the
+project-specific build instructions and configuration; the original vendor
+materials retain their own license terms.
+
+Build and Usage
+===============
+
+Build from the source tree:
+
+.. code-block:: bash
+
+   autoconf
+   ./configure --enable-ccwarn
+   make -j8
+
+For compatibility with existing projects, executable names, generated runtime
+APIs, and many options retain their historical spellings, including
+``verilator``, ``verilator_bin``, and ``verilated*``. These names are also used
+by YVS's build scripts and documentation.
+
+For example, compile a SystemVerilog testbench with timing and assertions:
+
+.. code-block:: bash
+
+   bin/verilator --binary --timing --assert --top-module tb tb.sv
+   ./obj_dir/Vtb
+
+Add ``--fourstate`` when the testbench requires YVS's experimental four-state
+mode. UVM and VIP projects also need their package files, include paths, DPI
+libraries, and project-specific options; use their integration instructions.
+
+Documentation and Development
+=============================
+
+* `Installation and dependencies <docs/guide/install.rst>`_
+* `Compiler command reference <docs/guide/exe_verilator.rst>`_
+* `Simulation runtime <docs/guide/simulating.rst>`_
+* `Language support and restrictions <docs/guide/languages.rst>`_
+* `Coverage processing <docs/guide/exe_verilator_coverage.rst>`_
+* `Compiler internals <docs/internals.rst>`_
+* `Contribution guidelines <docs/CONTRIBUTING.rst>`_
+
+Some inherited documentation still uses the Verilator name. For YVS-specific
+behavior, use the source and documentation in this repository together.
+Bug reports should include the YVS revision, compiler and runtime options,
+and a reproducer where possible.
 
 Open License
 ============
 
-Verilator is Copyright 2003-2026 by Wilson Snyder. (Report bugs to
-`Verilator Issues <https://verilator.org/issues>`_.)
+YVS retains the copyright and license notices of its Verilator foundation,
+including Copyright 2003-2026 Wilson Snyder, and the notices accompanying
+individual files.
 
-Verilator is free software; you can redistribute it and/or modify it under
-the terms of either the GNU Lesser General Public License Version 3 or the
-Perl Artistic License Version 2.0. See the documentation for more details.
-
-.. _chips alliance: https://chipsalliance.org
-
-.. _icarus verilog: https://steveicarus.github.io/iverilog
-
-.. _linux foundation: https://www.linuxfoundation.org
-
-.. |Logo| image:: https://www.veripool.org/img/verilator_256_200_min.png
-
-.. |verilator multithreaded performance| image:: https://www.veripool.org/img/verilator_multithreaded_performance_bg-min.png
-
-.. |verilator usage| image:: https://www.veripool.org/img/verilator_usage_400x200-min.png
-
-.. |verilator community| image:: https://www.veripool.org/img/verilator_community_400x125-min.png
-
-.. |verilator support| image:: https://www.veripool.org/img/verilator_support_400x125-min.png
+YVS is free software, distributed under the GNU Lesser General Public License
+Version 3 or the Perl Artistic License Version 2.0, as specified by the
+applicable file notices. See `LICENSE <LICENSE>`_ and the accompanying license
+documentation for details.
