@@ -61,6 +61,17 @@ Options:
    Log all stdout and stderr to the specified output filename. If not specified
    the normal stdout/stderr streams are used.
 
+.. option:: +verilator+mtasks+serial
+
+   Execute each multithreaded model's complete task graph serially on the
+   evaluation thread. This can reduce synchronization overhead when individual
+   tasks are short. SystemVerilog processes and simulation work are preserved.
+   Parallel execution remains the default. This option requires regenerating
+   models with a Verilator version that supports it.
+
+   C++ applications can also select this mode with
+   ``VerilatedContext::mtaskSerial(bool)`` between evaluation calls.
+
 .. option:: +verilator+noassert
 
    Disable assert checking per runtime argument. This is the same as

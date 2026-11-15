@@ -4553,6 +4553,14 @@ const char* VerilatedContext::timeprecisionString() const VL_MT_SAFE {
     return vl_time_str(timeprecision());
 }
 
+bool VerilatedContext::mtaskSerial() const VL_MT_SAFE {
+    return m_impdatap->m_mtaskSerial.load(std::memory_order_relaxed);
+}
+
+void VerilatedContext::mtaskSerial(bool flag) VL_MT_SAFE {
+    m_impdatap->m_mtaskSerial.store(flag, std::memory_order_relaxed);
+}
+
 void VerilatedContext::threads(unsigned n) {
     if (n == 0) VL_FATAL_MT(__FILE__, __LINE__, "", "Simulation threads must be >= 1");
 
@@ -4771,6 +4779,8 @@ void VerilatedContextImp::commandArgVl(const std::string& arg) {
         } else if (commandArgVlString(arg, "+verilator+log+file+", str)) {
             logFilename(str);
             logOutputToFile(false /* append */);
+        } else if (arg == "+verilator+mtasks+serial") {
+            mtaskSerial(true);
         } else if (arg == "+verilator+noassert") {
             // Set directly on to avoid conflicts with +verilator+assert+lock
             m_s.m_assertOn = 0;

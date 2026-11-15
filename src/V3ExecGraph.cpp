@@ -898,9 +898,25 @@ void finalizeCosts(V3Graph* execMTaskGraphp) {
     }
 }
 
+void addMTaskCall(AstCFunc* const funcp, const ExecMTask* const mtaskp) {
+    FileLine* const flp = funcp->fileline();
+    AstScope* const scopep = v3Global.rootp()->topScopep()->scopep();
+    if (v3Global.opt.profPgo()) {
+        funcp->addStmtsp(new AstCStmt{
+            flp, "vlSymsp->_vm_pgoProfiler.startCounter(" + std::to_string(mtaskp->id()) + ");"});
+    }
+    AstCCall* const callp = new AstCCall{flp, mtaskp->funcp()};
+    callp->selfPointer(VSelfPointerText{VSelfPointerText::VlSyms{}, scopep->nameDotless()});
+    callp->dtypeSetVoid();
+    funcp->addStmtsp(callp->makeStmt());
+    if (v3Global.opt.profPgo()) {
+        funcp->addStmtsp(new AstCStmt{
+            flp, "vlSymsp->_vm_pgoProfiler.stopCounter(" + std::to_string(mtaskp->id()) + ");"});
+    }
+}
+
 void addMTaskToFunction(const ThreadSchedule& schedule, const uint32_t threadId, AstCFunc* funcp,
                         const ExecMTask* mtaskp) {
-    AstScope* const scopep = v3Global.rootp()->topScopep()->scopep();
     AstNodeModule* const modp = v3Global.rootp()->topModulep();
     FileLine* const fl = modp->fileline();
 
@@ -930,21 +946,7 @@ void addMTaskToFunction(const ThreadSchedule& schedule, const uint32_t threadId,
         }
     }
 
-    if (v3Global.opt.profPgo()) {
-        // No lock around startCounter, as counter numbers are unique per thread
-        addCStmt("vlSymsp->_vm_pgoProfiler.startCounter(" + std::to_string(mtaskp->id()) + ");");
-    }
-
-    // Call the MTask function
-    AstCCall* const callp = new AstCCall{fl, mtaskp->funcp()};
-    callp->selfPointer(VSelfPointerText{VSelfPointerText::VlSyms{}, scopep->nameDotless()});
-    callp->dtypeSetVoid();
-    funcp->addStmtsp(callp->makeStmt());
-
-    if (v3Global.opt.profPgo()) {
-        // No lock around stopCounter, as counter numbers are unique per thread
-        addCStmt("vlSymsp->_vm_pgoProfiler.stopCounter(" + std::to_string(mtaskp->id()) + ");");
-    }
+    addMTaskCall(funcp, mtaskp);
 
     // For any dependent mtask that's on another thread, signal one dependency completion.
     for (const V3GraphEdge& edge : mtaskp->outEdges()) {
@@ -1143,6 +1145,44 @@ void implementExecGraph(AstExecGraph* const execGraphp, const ThreadSchedule& sc
     addThreadStartToExecGraph(execGraphp, funcps, schedule.id());
 }
 
+void addSerialExecutionPath(AstExecGraph* const execGraphp) {
+    FileLine* const flp = execGraphp->fileline();
+    AstScope* const scopep = v3Global.rootp()->topScopep()->scopep();
+    AstCFunc* const funcp = new AstCFunc{flp, "__Vserial__" + execGraphp->name(), scopep};
+    funcp->isLoose(true);
+    funcp->dontCombine(true);
+    v3Global.rootp()->topModulep()->addStmtsp(funcp);
+    if (v3Global.opt.profExec()) {
+        funcp->addStmtsp(new AstCStmt{flp, "VL_EXEC_TRACE_ADD_RECORD(vlSymsp).execGraphBegin();"});
+    }
+    struct MTaskIdLess final {
+        bool operator()(const V3GraphVertex* const ap, const V3GraphVertex* const bp) const {
+            return ap->as<ExecMTask>()->id() < bp->as<ExecMTask>()->id();
+        }
+    };
+    GraphStream<MTaskIdLess> stream{execGraphp->depGraphp()};
+    uint32_t count = 0;
+    while (const V3GraphVertex* const vertexp = stream.nextp()) {
+        addMTaskCall(funcp, vertexp->as<ExecMTask>());
+        ++count;
+    }
+    V3Stats::addStatSum("Optimizations, Thread serial schedule tasks", count);
+    funcp->addStmtsp(new AstCStmt{flp, "Verilated::mtaskId(0);"});
+    if (v3Global.opt.profExec()) {
+        funcp->addStmtsp(new AstCStmt{flp, "VL_EXEC_TRACE_ADD_RECORD(vlSymsp).execGraphEnd();"});
+    }
+
+    // Keep the complete parallel implementation in the other branch. In
+    // particular, serial execution must not toggle its dependency-counter parity.
+    AstNode* const parallelp = execGraphp->stmtsp()->unlinkFrBackWithNext();
+    AstCExpr* const conditionp = new AstCExpr{flp, "vlSymsp->_vm_contextp__->mtaskSerial()", 1};
+    conditionp->dtypeSetBit();
+    AstCCall* const callp = new AstCCall{flp, funcp};
+    callp->selfPointer(VSelfPointerText{VSelfPointerText::This{}});
+    callp->dtypeSetVoid();
+    execGraphp->addStmtsp(new AstIf{flp, conditionp, callp->makeStmt(), parallelp});
+}
+
 // Called by Verilator top stage
 void implement(AstNetlist* netlistp) {
     // Gather all ExecGraphs
@@ -1194,6 +1234,7 @@ void implement(AstNetlist* netlistp) {
         }
 
         addThreadEndWrapper(execGraphp);
+        addSerialExecutionPath(execGraphp);
     }
 }
 
