@@ -3412,8 +3412,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         const AstPropAlways* const alwaysp = VN_CAST(implp->rhsp(), PropAlways);
-        if (!alwaysp || !VN_IS(alwaysp->loBoundp(), Const)
-            || !VN_IS(alwaysp->hiBoundp(), Const)) {
+        if (!alwaysp || !VN_IS(alwaysp->loBoundp(), Const) || !VN_IS(alwaysp->hiBoundp(), Const)) {
             return false;
         }
         if (isImmediatePropertyOutcomeOperand(alwaysp->propp())) return true;
@@ -3821,8 +3820,7 @@ class AssertNfaVisitor final : public VNVisitor {
                && count > 1;
     }
 
-    static bool isFiniteMaterializedSequenceOutcomeOperand(
-        const AstNodeExpr* const sequencep) {
+    static bool isFiniteMaterializedSequenceOutcomeOperand(const AstNodeExpr* const sequencep) {
         if (!sequencep || VN_IS(sequencep, Implication) || VN_IS(sequencep, SOr)
             || isFixedPropertySequenceOperand(sequencep)) {
             return false;
@@ -3853,8 +3851,7 @@ class AssertNfaVisitor final : public VNVisitor {
         const AstNodeExpr* disjunctionp = sequencep;
         if (const AstImplication* const implp = VN_CAST(sequencep, Implication)) {
             const AstExprStmt* const holderp = VN_CAST(implp->lhsp(), ExprStmt);
-            const AstNodeExpr* const antecedentp
-                = holderp ? holderp->resultp() : implp->lhsp();
+            const AstNodeExpr* const antecedentp = holderp ? holderp->resultp() : implp->lhsp();
             if (implp->isFollowedBy() || antecedentp->isMultiCycleSva()
                 || antecedentp->exists([](const AstExprStmt*) { return true; })
                 || antecedentp->exists([](const AstSClocked*) { return true; })) {
@@ -3864,8 +3861,8 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (!VN_IS(disjunctionp, SOr)) return false;
         size_t count = 0;
-        return finiteSequenceDisjunctionExpansionCount(
-                   disjunctionp, std::numeric_limits<size_t>::max(), count)
+        return finiteSequenceDisjunctionExpansionCount(disjunctionp,
+                                                       std::numeric_limits<size_t>::max(), count)
                && count >= 2;
     }
 
@@ -4341,21 +4338,20 @@ class AssertNfaVisitor final : public VNVisitor {
         const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
         const AstExprStmt* const prefixStmtp
             = sexprp ? VN_CAST(sexprp->preExprp(), ExprStmt) : nullptr;
-        const AstNodeExpr* const prefixp = prefixStmtp ? prefixStmtp->resultp()
-                                                      : (sexprp ? sexprp->preExprp() : nullptr);
+        const AstNodeExpr* const prefixp
+            = prefixStmtp ? prefixStmtp->resultp() : (sexprp ? sexprp->preExprp() : nullptr);
         const AstExprStmt* const endpointStmtp
             = sexprp ? VN_CAST(sexprp->exprp(), ExprStmt) : nullptr;
         const AstNodeExpr* const endpointp
             = endpointStmtp ? endpointStmtp->resultp() : (sexprp ? sexprp->exprp() : nullptr);
-        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
-            || delayp->isUnbounded() || !VN_IS(delayp->lhsp(), Const)
-            || !VN_IS(delayp->rhsp(), Const) || (prefixp && prefixp->isMultiCycleSva())
-            || !endpointp || endpointp->isMultiCycleSva()
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay() || delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const) || !VN_IS(delayp->rhsp(), Const)
+            || (prefixp && prefixp->isMultiCycleSva()) || !endpointp
+            || endpointp->isMultiCycleSva()
             || sexprp->exists([](const AstSClocked*) { return true; })) {
             return false;
         }
-        return VN_AS(delayp->rhsp(), Const)->toUQuad()
-               >= VN_AS(delayp->lhsp(), Const)->toUQuad();
+        return VN_AS(delayp->rhsp(), Const)->toUQuad() >= VN_AS(delayp->lhsp(), Const)->toUQuad();
     }
 
     static bool isProcessFirstMatchAntecedentSpec(const AstPropSpec* specp) {
@@ -4618,8 +4614,7 @@ class AssertNfaVisitor final : public VNVisitor {
             operandp = implp->rhsp();
         }
         const AstSThroughout* const throughoutp = VN_CAST(operandp, SThroughout);
-        const AstSAnd* const andp
-            = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
+        const AstSAnd* const andp = VN_CAST(throughoutp ? throughoutp->rhsp() : operandp, SAnd);
         return isFiniteAndSequence(andp) ? andp : nullptr;
     }
 
@@ -4987,9 +4982,8 @@ class AssertNfaVisitor final : public VNVisitor {
             const AstPropSpec* const specp = getPropertySpecp(propp);
             dynamic
                 = (specp && specp->disablep()) || propertyHasLocalFormal(propp)
-                  || propertyHasLocalMatchPayload(propp)
-                  || isProcessMatchSpec(specp) || isProcessFirstMatchSpec(specp)
-                  || isProcessFirstMatchConsequentSpec(specp)
+                  || propertyHasLocalMatchPayload(propp) || isProcessMatchSpec(specp)
+                  || isProcessFirstMatchSpec(specp) || isProcessFirstMatchConsequentSpec(specp)
                   || isProcessFirstMatchAntecedentSpec(specp) || isProcessFiniteWithinSpec(specp)
                   || isProcessFiniteWithinAntecedentSpec(specp) || isProcessFiniteAndSpec(specp)
                   || isProcessFiniteAndAntecedentSpec(specp) || isProcessFiniteIntersectSpec(specp)
@@ -6010,9 +6004,9 @@ class AssertNfaVisitor final : public VNVisitor {
                 || isProcessRangedFollowedBySpec(specp) || isProcessOccurrenceFollowedBySpec(specp)
                 || isProcessOccurrenceSuffixFollowedBySpec(specp)
                 || isProcessFiniteExpandedFollowedBySpec(specp)
-                || isProcessThroughoutGotoSpec(specp)
-                || isProcessConsAntecedentSpec(specp) || isProcessGotoAntecedentSpec(specp)
-                || isProcessNonConsAntecedentSpec(specp) || isProcessDirectNonConsRangeSpec(specp)
+                || isProcessThroughoutGotoSpec(specp) || isProcessConsAntecedentSpec(specp)
+                || isProcessGotoAntecedentSpec(specp) || isProcessNonConsAntecedentSpec(specp)
+                || isProcessDirectNonConsRangeSpec(specp)
                 || isProcessDirectOccurrenceRangeSuffixSpec(specp)
                 || isProcessFirstMatchSpec(specp) || isProcessFirstMatchConsequentSpec(specp)
                 || isProcessFirstMatchAntecedentSpec(specp) || isProcessLinearOrSpec(specp)

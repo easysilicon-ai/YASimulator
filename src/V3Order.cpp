@@ -101,7 +101,7 @@ void V3Order::orderOrderGraph(OrderGraph& graph, const std::string& tag) {
 //######################################################################
 
 bool V3Order::VirtIfaceMemberLess::operator()(const VirtIfaceMember& lhs,
-                                               const VirtIfaceMember& rhs) const {
+                                              const VirtIfaceMember& rhs) const {
     if (lhs.first != rhs.first) {
         if (!lhs.first || !rhs.first) {
             return std::less<const AstIface*>{}(lhs.first, rhs.first);
@@ -124,9 +124,8 @@ void V3Order::selfTest() {
     {
         // Unbound interface types use null keys. Check both comparison directions,
         // member ordering and same-name interface declarations as one ordered set.
-        const std::vector<VirtIfaceMember> keys{{nullptr, "a"}, {nullptr, "b"},
-                                               {ap, "a"}, {ap, "b"},
-                                               {sameNamep, "a"}, {bp, "a"}};
+        const std::vector<VirtIfaceMember> keys{{nullptr, "a"}, {nullptr, "b"},   {ap, "a"},
+                                                {ap, "b"},      {sameNamep, "a"}, {bp, "a"}};
         const VirtIfaceMemberLess less;
         UASSERT(virtIfaceMemberName({nullptr, "a"}) == "<no-interface>.a",
                 "Unbound interface member diagnostics must not dereference null");
@@ -167,8 +166,7 @@ AstCFunc* V3Order::order(AstNetlist* netlistp,  //
     const std::unique_ptr<OrderGraph> graph
         = buildOrderGraph(netlistp, logic, trigToSen, parallel, tag);
     V3Stats::addStat("Scheduling, '" + tag + "' order graph edges", graph->edgeCount());
-    V3Stats::addStat("Scheduling, '" + tag + "' order graph vertices",
-                     graph->vertices().size());
+    V3Stats::addStat("Scheduling, '" + tag + "' order graph vertices", graph->vertices().size());
     // Order it
     orderOrderGraph(*graph, tag);
     // Assign sensitivity domains to combinational logic

@@ -994,7 +994,8 @@ void V3OutFormatter::printf(const char* fmt...) {
 static string stableTemporaryFilename(const string& filename) {
     static constexpr size_t MAX_COMPONENT_LENGTH = 255;
     // Keep ordinary paths short, while allowing a legal output name near the component limit.
-    if (V3Os::filenameNonDir(filename).size() + 4 <= MAX_COMPONENT_LENGTH) return filename + ".tmp";
+    if (V3Os::filenameNonDir(filename).size() + 4 <= MAX_COMPONENT_LENGTH)
+        return filename + ".tmp";
     return V3Os::filenameDir(filename) + "/.__Vtmp_" + VHashSha256{filename}.digestHex() + ".tmp";
 }
 
@@ -1002,7 +1003,7 @@ V3OutFile::V3OutFile(const string& filename, V3OutFormatter::Language lang)
     : V3OutFormatter{lang}
     , m_filename{filename}
     , m_temporaryFilename{v3Global.opt.outputGroupsStable() ? stableTemporaryFilename(filename)
-                                                           : filename}
+                                                            : filename}
     , m_preserveIfUnchanged{v3Global.opt.outputGroupsStable()}
     , m_bufferp{new std::array<char, WRITE_BUFFER_SIZE_BYTES>{}} {
     if (m_preserveIfUnchanged) {
@@ -1012,9 +1013,7 @@ V3OutFile::V3OutFile(const string& filename, V3OutFormatter::Language lang)
     } else {
         m_fp = V3File::new_fopen_w(m_filename);
     }
-    if (!m_fp) {
-        v3fatal("Can't write file: " << filename);
-    }
+    if (!m_fp) { v3fatal("Can't write file: " << filename); }
 }
 
 V3OutFile::~V3OutFile() {
@@ -1025,8 +1024,7 @@ V3OutFile::~V3OutFile() {
     if (m_preserveIfUnchanged) commitFile();
 }
 
-bool V3OutFile::filesIdentical(const std::string& lhFilename,
-                               const std::string& rhFilename) {
+bool V3OutFile::filesIdentical(const std::string& lhFilename, const std::string& rhFilename) {
     std::ifstream lhs{lhFilename, std::ios::binary | std::ios::ate};
     std::ifstream rhs{rhFilename, std::ios::binary | std::ios::ate};
     if (!lhs || !rhs || lhs.tellg() != rhs.tellg()) return false;

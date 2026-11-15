@@ -212,33 +212,31 @@ class SchedGraphBuilder final : public VNVisitor {
         // Add edges based on references
         V3Sched::util::VarScopeSet forceReadEdgeIgnores;
         V3Sched::util::collectForceReadEdgeIgnores(nodep, forceReadEdgeIgnores);
-        m_callTree.foreach(
-            nodep, [this, logicVtxp, &forceReadEdgeIgnores](AstNode* const itemp,
-                                                           bool inCalledFunc) {
-                const AstVarRef* const vrefp = VN_CAST(itemp, VarRef);
-                if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
-                AstVarScope* const vscp = vrefp->varScopep();
-                if (vrefp->access().isReadOrRW() && m_readTriggersThisLogic(vscp)
-                    && !forceReadEdgeIgnores.count(vscp)) {
-                    if (vscp->user3SetOnce()) {
-                        ++m_duplicateEdges;
-                    } else {
-                        addEdge(getVarVertex(vscp), logicVtxp, 10);
-                    }
+        m_callTree.foreach(nodep, [this, logicVtxp, &forceReadEdgeIgnores](AstNode* const itemp,
+                                                                           bool inCalledFunc) {
+            const AstVarRef* const vrefp = VN_CAST(itemp, VarRef);
+            if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
+            AstVarScope* const vscp = vrefp->varScopep();
+            if (vrefp->access().isReadOrRW() && m_readTriggersThisLogic(vscp)
+                && !forceReadEdgeIgnores.count(vscp)) {
+                if (vscp->user3SetOnce()) {
+                    ++m_duplicateEdges;
+                } else {
+                    addEdge(getVarVertex(vscp), logicVtxp, 10);
                 }
-                if (vrefp->access().isWriteOrRW() && !vrefp->varp()->ignoreSchedWrite()) {
-                    if (vscp->user4SetOnce()) {
-                        ++m_duplicateEdges;
-                    } else {
-                        addEdge(logicVtxp, getVarVertex(vscp), 10);
-                    }
+            }
+            if (vrefp->access().isWriteOrRW() && !vrefp->varp()->ignoreSchedWrite()) {
+                if (vscp->user4SetOnce()) {
+                    ++m_duplicateEdges;
+                } else {
+                    addEdge(logicVtxp, getVarVertex(vscp), 10);
                 }
-            });
+            }
+        });
 
         // If the logic calls a 'context' DPI import, it might fire the DPI Export trigger
         if (m_dpiExportTriggerp) {
-            m_callTree.foreach(nodep, [this, logicVtxp](AstNode* const itemp,
-                                                                        bool) {
+            m_callTree.foreach(nodep, [this, logicVtxp](AstNode* const itemp, bool) {
                 const AstCCall* const callp = VN_CAST(itemp, CCall);
                 if (!callp) return;
                 if (!callp->funcp()->dpiImportWrapper()) return;
@@ -319,8 +317,7 @@ public:
                                           const LogicByScope& combinationalLogic,
                                           const LogicByScope& hybridLogic) {
         const SchedGraphBuilder visitor{clockedLogic, combinationalLogic, hybridLogic};
-        V3Stats::addStat("Scheduling, partition graph duplicate edges",
-                         visitor.m_duplicateEdges);
+        V3Stats::addStat("Scheduling, partition graph duplicate edges", visitor.m_duplicateEdges);
         return std::unique_ptr<V3Graph>{visitor.m_graphp};
     }
 };
@@ -433,8 +430,7 @@ LogicRegions partition(LogicByScope& clockedLogic, LogicByScope& combinationalLo
                 nextp = nodep->nextp();
                 if (AstAlwaysPre* const logicp = VN_CAST(nodep, AlwaysPre)) {
                     bool toActiveRegion = false;
-                    callTree.foreach(logicp, [&](AstNode* const itemp,
-                                                                   bool inCalledFunc) {
+                    callTree.foreach(logicp, [&](AstNode* const itemp, bool inCalledFunc) {
                         const AstNodeVarRef* const vrefp = VN_CAST(itemp, NodeVarRef);
                         if (!vrefp || (inCalledFunc && vrefp->varp()->isFuncLocal())) return;
                         AstVarScope* const vscp = vrefp->varScopep();

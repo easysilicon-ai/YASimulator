@@ -37,15 +37,15 @@ for index in range(class_count):
         source.append(f'virtual function void work{method}(); {body} endfunction')
     source.append('endclass')
 source.extend([
-    f'Base handles[{class_count}];', 'initial begin',
-    'UnrelatedLeafA unrelated_a;', 'UnrelatedLeafB unrelated_b;'
+    f'Base handles[{class_count}];', 'initial begin', 'UnrelatedLeafA unrelated_a;',
+    'UnrelatedLeafB unrelated_b;'
 ])
 for index in range(class_count):
     source.append(f'Child{index} obj{index};')
 for index in range(class_count):
     source.append(f'obj{index} = new; handles[{index}] = obj{index};')
-source.extend(['unrelated_a = new; unrelated_b = new;',
-               'unrelated_a.work0(); unrelated_b.call_work();'])
+source.extend(
+    ['unrelated_a = new; unrelated_b = new;', 'unrelated_a.work0(); unrelated_b.call_work();'])
 source.append('foreach (handles[index]) begin')
 for method in range(method_count):
     source.append(f'handles[index].work{method}();')

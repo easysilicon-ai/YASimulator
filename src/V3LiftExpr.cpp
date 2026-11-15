@@ -173,8 +173,8 @@ class LiftExprVisitor final : public VNVisitor {
         }
 
         AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
-        const bool poolable = m_ftaskp && m_tempPoolRoot
-                              && (exprp->isString() || dtypep->isIntegralOrPacked());
+        const bool poolable
+            = m_ftaskp && m_tempPoolRoot && (exprp->isString() || dtypep->isIntegralOrPacked());
         size_t poolIndex = std::numeric_limits<size_t>::max();
         if (poolable) {
             for (size_t i = 0; i < m_tempPools.size(); ++i) {
@@ -205,8 +205,7 @@ class LiftExprVisitor final : public VNVisitor {
 
         // Create variable
         ++m_statTemporariesCreated;
-        AstVar* const varp = new AstVar{exprp->fileline(), VVarType::MODULETEMP, name,
-                                        dtypep};
+        AstVar* const varp = new AstVar{exprp->fileline(), VVarType::MODULETEMP, name, dtypep};
         varp->isInternal(true);
         varp->noReset(true);
         varp->liftedTemp(true);

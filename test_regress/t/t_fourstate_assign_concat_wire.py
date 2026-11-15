@@ -10,8 +10,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True,
-             verilator_flags2=['--fourstate', '--timing', '-Wno-FUTURE'])
+test.compile(timing_loop=True, verilator_flags2=['--fourstate', '--timing', '-Wno-FUTURE'])
 
 test.execute()
 

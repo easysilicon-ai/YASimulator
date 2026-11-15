@@ -33,12 +33,11 @@ test.compile(v_flags2=[
 ])
 
 if test.vlt:
-    helper_pattern = re.compile(
-        r'^void\s+\S+__VnoInFunc____05Fm_uvm_field_automation__wide\d+\(',
-        re.MULTILINE)
+    helper_pattern = re.compile(r'^void\s+\S+__VnoInFunc____05Fm_uvm_field_automation__wide\d+\(',
+                                re.MULTILINE)
     helper_defs = 0
-    class_glob = (test.obj_dir + '/' + test.vm_prefix
-                  + '___024unit__03a__03aaxi_lite_item__Vclpkg*.cpp')
+    class_glob = (test.obj_dir + '/' + test.vm_prefix +
+                  '___024unit__03a__03aaxi_lite_item__Vclpkg*.cpp')
     for filename in test.glob_some(class_glob):
         helper_defs += len(helper_pattern.findall(test.file_contents(filename)))
     if helper_defs != 6:
@@ -52,8 +51,8 @@ test.execute(all_run_flags=[
 test.file_grep(test.run_log_filename, r'All Finished')
 # One startup probe and one uniformly pinned primary solve per call.  Finite-domain pins already
 # provide distribution diversity, so the solver must not perform redundant diversity attempts.
-solver_queries = len(re.findall(r'^  \(check-sat\)$',
-                                test.file_contents(solver_log), re.MULTILINE))
+solver_queries = len(re.findall(r'^  \(check-sat\)$', test.file_contents(solver_log),
+                                re.MULTILINE))
 if solver_queries != 101:
     test.error("Unexpected solver query count: " + str(solver_queries))
 

@@ -16,9 +16,8 @@ test.compile(timing_loop=True,
 test.execute()
 
 for marker in [
-        'DIRECT_PASS', 'DIRECT_COVER', 'TEMP_PASS', 'TEMP_FAIL', 'TEMP_COVER',
-        'EVENT_PASS', 'EVENT_COVER', 'NEXT_PASS', 'NEXT_COVER', 'WEAK_EOS_PASS',
-        'STRONG_EOS_FAIL'
+        'DIRECT_PASS', 'DIRECT_COVER', 'TEMP_PASS', 'TEMP_FAIL', 'TEMP_COVER', 'EVENT_PASS',
+        'EVENT_COVER', 'NEXT_PASS', 'NEXT_COVER', 'WEAK_EOS_PASS', 'STRONG_EOS_FAIL'
 ]:
     test.file_grep_count(test.run_log_filename, rf'^{marker}$', 1)
 test.file_grep_count(test.run_log_filename, r'_BAD$', 0)

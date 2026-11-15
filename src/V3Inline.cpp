@@ -669,8 +669,7 @@ void connectPort(AstNodeModule* modp, AstVar* nodep, AstNodeExpr* pinExprp) {
     // Decide whether to inline the port variable or use continuous assignments
     bool inlineIt = inlinePort(nodep);
     if (inlineIt && v3Global.opt.fourstate() && nodep->direction() == VDirection::OUTPUT
-        && !nodep->isNet()
-        && (nodep->fourstateComplementp() || nodep->isFourstateComplement())) {
+        && !nodep->isNet() && (nodep->fourstateComplementp() || nodep->isFourstateComplement())) {
         // A variable output connected to a parent net is a distinct net driver. Aliasing the
         // port into that net makes the child's procedural writes overwrite other drivers and
         // loses wired-net resolution. Keep an explicit continuous port assignment instead.

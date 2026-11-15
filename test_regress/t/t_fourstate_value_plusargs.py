@@ -13,18 +13,17 @@ test.scenarios('vlt')
 
 test.compile(verilator_flags2=['--fourstate', '-Wno-FUTURE'])
 
-test.execute(
-    all_run_flags=[
-        '+HEX=aX',
-        '+BIN=10xz_01?z',
-        '+OCT=7x?',
-        '+DEC=42',
-        '+DECX=x',
-        '+DECZ=z',
-        '+ARRAY=aX',
-        '+MEMBER=zX',
-        '+TESTPLUS',
-        '+WIDE=12345678_xxxxxxxx_zzzzzzzz',
-    ])
+test.execute(all_run_flags=[
+    '+HEX=aX',
+    '+BIN=10xz_01?z',
+    '+OCT=7x?',
+    '+DEC=42',
+    '+DECX=x',
+    '+DECZ=z',
+    '+ARRAY=aX',
+    '+MEMBER=zX',
+    '+TESTPLUS',
+    '+WIDE=12345678_xxxxxxxx_zzzzzzzz',
+])
 
 test.passes()

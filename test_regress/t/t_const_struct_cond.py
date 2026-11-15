@@ -11,7 +11,6 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(top_filename='t/t_const_struct_cond.v',
-             verilator_flags2=['--binary', '-Wno-FUTURE'])
+test.compile(top_filename='t/t_const_struct_cond.v', verilator_flags2=['--binary', '-Wno-FUTURE'])
 test.execute()
 test.passes()

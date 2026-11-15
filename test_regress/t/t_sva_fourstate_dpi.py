@@ -12,7 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 
 test.compile(v_flags2=["t/" + test.name + ".cpp"],
-             verilator_flags2=["--assert", "--binary", "--fourstate", "--timing",
-                               "-Wno-FUTURE"])
+             verilator_flags2=["--assert", "--binary", "--fourstate", "--timing", "-Wno-FUTURE"])
 test.execute()
 test.passes()

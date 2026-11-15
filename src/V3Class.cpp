@@ -86,8 +86,7 @@ class ClassVisitor final : public VNVisitor {
             = new AstClassPackage{nodep->fileline(), nodep->origName(), nodep->libname()};
         packagep->name(nodep->name() + "__Vclpkg");
         const bool library
-            = nodep->inLibrary()
-              || (m_modp && m_modp->librarySource())
+            = nodep->inLibrary() || (m_modp && m_modp->librarySource())
               || (m_modp
                   && v3Global.opt.isLibraryFile(m_modp->fileline()->filename(), m_modp->libname()))
               || v3Global.opt.isLibraryFile(nodep->fileline()->filename(), nodep->libname());

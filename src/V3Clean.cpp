@@ -95,8 +95,7 @@ class CleanVisitor final : public VNVisitor {
             } else {
                 AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
                 const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
-                const AstNodeUOrStructDType* const structp
-                    = VN_CAST(dtypep, NodeUOrStructDType);
+                const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType);
                 if ((!basicp || !basicp->isOpaque()) && (!structp || structp->packed())) {
                     setCppWidth(nodep);
                 }

@@ -338,7 +338,8 @@ class LinkLValueVisitor final : public VNVisitor {
             if (VN_IS(dtypep->skipRefp(), ClassRefDType) && nodep->access().isWriteOrRW()) {
                 m_setRefLvalue = VAccess::READWRITE;
             }
-            if (const AstIfaceRefDType* const ifacep = VN_CAST(dtypep->skipRefp(), IfaceRefDType)) {
+            if (const AstIfaceRefDType* const ifacep
+                = VN_CAST(dtypep->skipRefp(), IfaceRefDType)) {
                 if (ifacep->isVirtual()) m_setRefLvalue = VAccess::READ;
             }
         }

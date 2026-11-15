@@ -14,24 +14,21 @@ test.top_filename = "t/t_flag_fast_compile.v"
 
 # The optimization is opt-in so existing command lines retain the legacy single-thread behavior.
 test.compile(verilator_flags2=["--stats"])
-test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__stats.txt",
-               r'Verilate jobs:\s+1')
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__stats.txt", r'Verilate jobs:\s+1')
 test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "__stats.txt",
                    r'Reorder duplicate edges avoided')
 
 # The explicit negative form must also take precedence when options are composed by wrappers.
 test.compile(verilator_flags2=["--fast-compile --no-fast-compile --stats"])
 
-test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__stats.txt",
-               r'Verilate jobs:\s+1')
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__stats.txt", r'Verilate jobs:\s+1')
 test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "__stats.txt",
                    r'Reorder duplicate edges avoided')
 
 # Disabling the mode changes only Verilation parallelism; normal module inlining and assignment
 # reordering remain enabled.  Check the current makefile rather than stale generated files that an
 # earlier invocation may have left in obj_dir.
-test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_classes.mk",
-                   test.vm_prefix + r'_sub')
+test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_classes.mk", test.vm_prefix + r'_sub')
 files = (test.glob_some(test.obj_dir + "/" + test.vm_prefix + "___024root*.h") +
          test.glob_some(test.obj_dir + "/" + test.vm_prefix + "___024root*.cpp"))
 for filename in files:

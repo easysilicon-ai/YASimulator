@@ -1115,7 +1115,7 @@ class VerilatedVpiPutHolder final {
         char init = 0;  // to ensure trivial constructor
         std::string str;
         std::vector<s_vpi_vecval> vec;
-        ~Storage() noexcept { /* handled by VerilatedVpiPutHolder */ };
+        ~Storage() noexcept {/* handled by VerilatedVpiPutHolder */};
     } m_storage{};
 
 public:
@@ -1621,8 +1621,8 @@ public:
             vl_vpi_put_word(vop, word, varBits % wordSize, numChunks * wordSize);
             if (vop->fourStateUnknownDatap()
                 && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
-                vl_vpi_put_word_to(vop, vop->fourStateUnknownDatap(), word,
-                                   varBits % wordSize, numChunks * wordSize);
+                vl_vpi_put_word_to(vop, vop->fourStateUnknownDatap(), word, varBits % wordSize,
+                                   numChunks * wordSize);
             }
         }
     }
@@ -3917,8 +3917,7 @@ void vl_vpi_get_four_state_word(const VerilatedVpioVarBase* vop, size_t bitCount
     const IData value = static_cast<IData>(vl_vpi_get_word(vop, bitCount, addOffset));
     const IData unknown = static_cast<IData>(
         vl_vpi_get_word_from(vop, vop->fourStateUnknownDatap(), bitCount, addOffset));
-    if (vop->fourStateUnknownDatap()
-        && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
+    if (vop->fourStateUnknownDatap() && vop->fourStateUnknownDatap() == vop->fourStateZDatap()) {
         aval = value;
         bval = unknown;
         return;
@@ -4301,8 +4300,8 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 put_word(valueVop, aval, bitCount, addOffset);
                 vl_vpi_put_word_to(valueVop, valueVop->fourStateUnknownDatap(), bval, bitCount,
                                    addOffset);
-                if (baseSignalVop->varp()->isForceable()) updateVforceRdMaskRange(bitCount,
-                                                                                  addOffset);
+                if (baseSignalVop->varp()->isForceable())
+                    updateVforceRdMaskRange(bitCount, addOffset);
                 return;
             }
             const QData z = bval & ~aval;

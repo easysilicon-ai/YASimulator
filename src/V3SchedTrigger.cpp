@@ -104,8 +104,8 @@ class SchedulerEmptyCacheVisitor final : public VNVisitor {
         AstScope* const scopep = m_funcp->scopep();
         for (SchedulerCalls& entry : m_callsByScheduler) {
             FileLine* const flp = entry.m_schedulerp->fileline();
-            AstVarScope* const cachep = scopep->createTemp(
-                "__V" + m_name + "SchedulerEmptyCache" + cvtToStr(caches), 1);
+            AstVarScope* const cachep
+                = scopep->createTemp("__V" + m_name + "SchedulerEmptyCache" + cvtToStr(caches), 1);
             cachep->varp()->isInternal(true);
             cachep->varp()->noReset(true);
             AstCMethodHard* const trackp = new AstCMethodHard{
@@ -136,8 +136,7 @@ class SchedulerEmptyCacheVisitor final : public VNVisitor {
     }
 
 public:
-    static void apply(AstCFunc* const funcp, AstCFunc* const initFuncp,
-                      const std::string& name) {
+    static void apply(AstCFunc* const funcp, AstCFunc* const initFuncp, const std::string& name) {
         SchedulerEmptyCacheVisitor{funcp, initFuncp, name};
     }
 };
@@ -302,9 +301,8 @@ AstCFunc* TriggerKit::createClearFunc(AstUnpackArrayDType* const dtypep) const {
     // Loop body
     AstNodeExpr* const lhsp = new AstArraySel{flp, wr(oVscp), rd(nVscp)};
     AstNodeExpr* const rhsp = new AstConst{flp, AstConst::DTyped{}, m_wordDTypep};
-    AstNodeExpr* const limp
-        = new AstConst{flp, AstConst::WidthedValue{}, 32,
-                       static_cast<uint32_t>(dtypep->elementsConst())};
+    AstNodeExpr* const limp = new AstConst{flp, AstConst::WidthedValue{}, 32,
+                                           static_cast<uint32_t>(dtypep->elementsConst())};
     loopp->addStmtsp(new AstAssign{flp, lhsp, rhsp});
     loopp->addStmtsp(util::incrementVar(nVscp));
     loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstLt{flp, rd(nVscp), limp}});
@@ -538,15 +536,12 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
     // fired state after sampling it.
     if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
         if (bdtypep->isEvent()) {
-            AstCMethodHard* const firedp
-                = new AstCMethodHard{flp, new AstVarRef{flp, instVscp, VAccess::READ},
-                                     VCMethod::EVENT_IS_FIRED};
+            AstCMethodHard* const firedp = new AstCMethodHard{
+                flp, new AstVarRef{flp, instVscp, VAccess::READ}, VCMethod::EVENT_IS_FIRED};
             firedp->dtypeSetBit();
             AstVarRef* const refp = new AstVarRef{flp, m_vscp, VAccess::WRITE};
-            AstNodeExpr* const wordp
-                = new AstArraySel{flp, refp, static_cast<int>(wordIndex)};
-            AstNodeExpr* const trigLhsp
-                = new AstSel{flp, wordp, static_cast<int>(bitIndex), 1};
+            AstNodeExpr* const wordp = new AstArraySel{flp, refp, static_cast<int>(wordIndex)};
+            AstNodeExpr* const trigLhsp = new AstSel{flp, wordp, static_cast<int>(bitIndex), 1};
             AstNode* const setp = new AstAssign{flp, trigLhsp, firedp};
             if (AstNode* const nodep = m_compVecp->stmtsp()) {
                 setp->addNext(setp, nodep->unlinkFrBackWithNext());
@@ -613,8 +608,7 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
     // Set trigger bit
     AstVarRef* const refp = new AstVarRef{flp, m_vscp, VAccess::WRITE};
     AstNodeExpr* const wordp = new AstArraySel{flp, refp, static_cast<int>(wordIndex)};
-    AstNodeExpr* const trigLhsp
-        = new AstSel{flp, wordp, static_cast<int>(bitIndex), 1};
+    AstNodeExpr* const trigLhsp = new AstSel{flp, wordp, static_cast<int>(bitIndex), 1};
     AstNode* const setp = new AstAssign{flp, trigLhsp, neqp};
 
     // Chain: set trigger bit -> update prev
@@ -844,9 +838,8 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         if (schedulerIt != timingOnlySchedulers.end()) {
             AstNodeExpr* activep = nullptr;
             for (AstVarScope* const schedulerp : schedulerIt->second) {
-                AstCMethodHard* const emptyp
-                    = new AstCMethodHard{flp, new AstVarRef{flp, schedulerp, VAccess::READ},
-                                         VCMethod::SCHED_EMPTY};
+                AstCMethodHard* const emptyp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, schedulerp, VAccess::READ}, VCMethod::SCHED_EMPTY};
                 emptyp->dtypeSetBit();
                 AstNodeExpr* const waitingp = new AstLogNot{flp, emptyp};
                 activep = activep ? static_cast<AstNodeExpr*>(new AstLogOr{flp, activep, waitingp})
@@ -883,8 +876,8 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         }
         if (v3Global.opt.xInitialEdge()) {
             AstNodeExpr* const initialp = senExprBuilder.buildInitial(senItemp, true);
-            timingInitialTrigps.emplace_back(
-                initialp ? initialp : new AstConst{flp, AstConst::BitFalse{}});
+            timingInitialTrigps.emplace_back(initialp ? initialp
+                                                      : new AstConst{flp, AstConst::BitFalse{}});
         }
 
         // Add a debug statement for this trigger
@@ -947,9 +940,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             for (EventTrigger* const triggerp : registered) {
                 AstVarScope* const capturep = triggerp->m_capturep;
                 if (!captures.emplace(capturep).second) continue;
-                AstCMethodHard* const clearCallp = new AstCMethodHard{
-                    flp, new AstVarRef{flp, capturep, VAccess::WRITE},
-                    VCMethod::EVENT_CLEAR_FIRED};
+                AstCMethodHard* const clearCallp
+                    = new AstCMethodHard{flp, new AstVarRef{flp, capturep, VAccess::WRITE},
+                                         VCMethod::EVENT_CLEAR_FIRED};
                 clearCallp->dtypeSetVoid();
                 clearp->addThensp(clearCallp->makeStmt());
                 eventRegistrations.emplace_back(capturep, dirtyp);
@@ -960,8 +953,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             ++nRegisteredEventWords;
         }
         if (!fallback.empty()) {
-            eventTrigStmtsp
-                = AstNode::addNext(eventTrigStmtsp, makeAssignment(fallback));
+            eventTrigStmtsp = AstNode::addNext(eventTrigStmtsp, makeAssignment(fallback));
         }
     }
     V3Stats::addStat("Scheduling, '" + name + "' event triggers registered",
@@ -973,8 +965,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                 "Inconsistent number of initialization trigger expressions");
         kit.m_timingInitialsp = kit.newClearCall(kit.m_vscp);
         kit.m_timingInitialsp = AstNode::addNext(
-            kit.m_timingInitialsp,
-            createSenTrigVecAssignment(kit.m_vscp, timingInitialTrigps));
+            kit.m_timingInitialsp, createSenTrigVecAssignment(kit.m_vscp, timingInitialTrigps));
     }
 
     // Add a print for each of the extra triggers
@@ -1016,8 +1007,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     // expensive and unsafe for deeply nested VIP expressions.
     std::unordered_map<const AstVarScope*, UpdateGate> updateGates;
     const auto mergeUpdateGate = [&](const AstNodeExpr* const sourcep,
-                                     const AstSenItem* const senItemp,
-                                     const auto& keyBySource) {
+                                     const AstSenItem* const senItemp, const auto& keyBySource) {
         const auto keyIt = keyBySource.find(sourcep);
         if (keyIt == keyBySource.end() || !keyIt->second) return;
         UpdateGate& gate = updateGates[keyIt->second];
@@ -1037,8 +1027,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     for (const AstSenItem* const senItemp : senItemps) {
         if (!senItemp) continue;
         std::vector<const AstNodeExpr*> sources;
-        if (const AstFourstateExpr* const fourstatep
-            = VN_CAST(senItemp->sensp(), FourstateExpr)) {
+        if (const AstFourstateExpr* const fourstatep = VN_CAST(senItemp->sensp(), FourstateExpr)) {
             sources.push_back(fourstatep->valuep());
             sources.push_back(fourstatep->xzp());
         } else {
@@ -1053,9 +1042,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     // Add the SenExprBuilder init statements to the static initialization functino
     for (AstNodeStmt* const nodep : senResults.m_inits) initFuncp->addStmtsp(nodep);
     for (const auto& registration : eventRegistrations) {
-        AstCMethodHard* const callp = new AstCMethodHard{
-            flp, new AstVarRef{flp, registration.first, VAccess::WRITE},
-            VCMethod::EVENT_ADD_FIRED_FLAG};
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, registration.first, VAccess::WRITE},
+                                 VCMethod::EVENT_ADD_FIRED_FLAG};
         callp->dtypeSetVoid();
         callp->addPinsp(new AstVarRef{flp, registration.second, VAccess::WRITE});
         initFuncp->addStmtsp(callp->makeStmt());
@@ -1071,9 +1060,8 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         eventGenerationp
             = scopep->createTemp("__V" + name + "EventGeneration", netlistp->findUInt64DType());
         eventGenerationp->varp()->isInternal(true);
-        AstNodeExpr* const changedp
-            = new AstNeq{flp, newEventGenerationExpr(),
-                         new AstVarRef{flp, eventGenerationp, VAccess::READ}};
+        AstNodeExpr* const changedp = new AstNeq{
+            flp, newEventGenerationExpr(), new AstVarRef{flp, eventGenerationp, VAccess::READ}};
         eventIfp = new AstIf{flp, changedp, eventTrigStmtsp};
         eventIfp->branchPred(VBranchPred::BP_UNLIKELY);
     }
@@ -1097,18 +1085,15 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                 }
                 AstNodeExpr* activep = nullptr;
                 for (AstVarScope* const schedulerp : gateIt->second.m_schedulers) {
-                    AstCMethodHard* const emptyp
-                        = new AstCMethodHard{sourcep->fileline(),
-                                             new AstVarRef{sourcep->fileline(), schedulerp,
-                                                           VAccess::READ},
-                                             VCMethod::SCHED_EMPTY};
+                    AstCMethodHard* const emptyp = new AstCMethodHard{
+                        sourcep->fileline(),
+                        new AstVarRef{sourcep->fileline(), schedulerp, VAccess::READ},
+                        VCMethod::SCHED_EMPTY};
                     emptyp->dtypeSetBit();
-                    AstNodeExpr* const waitingp
-                        = new AstLogNot{sourcep->fileline(), emptyp};
-                    activep = activep
-                                  ? static_cast<AstNodeExpr*>(
-                                        new AstLogOr{sourcep->fileline(), activep, waitingp})
-                                  : waitingp;
+                    AstNodeExpr* const waitingp = new AstLogNot{sourcep->fileline(), emptyp};
+                    activep = activep ? static_cast<AstNodeExpr*>(
+                                            new AstLogOr{sourcep->fileline(), activep, waitingp})
+                                      : waitingp;
                 }
                 UASSERT_OBJ(activep, sourcep, "Gated trigger update has no scheduler");
                 fp->addStmtsp(new AstIf{sourcep->fileline(), activep, updatep});
@@ -1143,9 +1128,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             }
         }
         if (eventIfp) {
-            eventIfp->addThensp(new AstAssign{
-                flp, new AstVarRef{flp, eventGenerationp, VAccess::WRITE},
-                newEventGenerationExpr()});
+            eventIfp->addThensp(new AstAssign{flp,
+                                              new AstVarRef{flp, eventGenerationp, VAccess::WRITE},
+                                              newEventGenerationExpr()});
             fp->addStmtsp(eventIfp);
         }
         if (registeredEventClearStmtsp) fp->addStmtsp(registeredEventClearStmtsp);
@@ -1207,8 +1192,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
 //  shall be called before awaiting for a VCMethod::SCHED_TRIGGER) and add thier calls before
 //  proper CAwaits
 class AwaitBeforeTrigVisitor final : public VNVisitor {
-    using TriggersToSchedulers
-        = std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>>;
+    using TriggersToSchedulers = std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>>;
     static constexpr size_t SHARED_READY_THRESHOLD = 8;
 
     const VNUser1InUse m_user1InUse;
@@ -1383,16 +1367,17 @@ public:
 
                 FileLine* const flp = schedulers.front()->fileline();
                 AstCFunc* const funcp = util::makeSubFunction(
-                    m_netlistp,
-                    "__VbeforeTrigReady__" + cvtToStr(word) + "__" + cvtToStr(bit), false);
+                    m_netlistp, "__VbeforeTrigReady__" + cvtToStr(word) + "__" + cvtToStr(bit),
+                    false);
                 funcp->isSymsBridge(v3Global.opt.outputGroupsLibrary() > 0);
                 AstVarScope* const argVscp
                     = newArgument(funcp, m_netlistp->findBasicDType(VBasicDTypeKwd::CHARPTR),
                                   "__VeventDescription", VDirection::INPUT);
                 for (AstNodeExpr* const schedp : schedulers) {
-                    AstCMethodHard* const callp = new AstCMethodHard{
-                        flp, schedp->cloneTree(false), VCMethod::SCHED_READY};
-                    callp->dtypeSetVoid();                    m_readyCalls.push_back(callp);
+                    AstCMethodHard* const callp
+                        = new AstCMethodHard{flp, schedp->cloneTree(false), VCMethod::SCHED_READY};
+                    callp->dtypeSetVoid();
+                    m_readyCalls.push_back(callp);
                     callp->addPinsp(new AstVarRef{flp, argVscp, VAccess::READ});
                     funcp->addStmtsp(callp->makeStmt());
                 }
@@ -1416,17 +1401,17 @@ public:
             {
                 AstSenTree* const senTreep = funcToUsedTriggers.second;
                 std::map<size_t, AstNodeExpr*> triggerExprs;
-                const auto emplaceAt = [&triggerExprs, &usedTriggers](AstNodeExpr* const exprp,
-                                                                      const size_t pos) {
-                    const auto it = triggerExprs.find(pos);
-                    if (it != triggerExprs.end()) {
-                        it->second->deleteTree();
-                        it->second = exprp;
-                    } else {
-                        triggerExprs.emplace(pos, exprp);
-                        usedTriggers.insert(pos);
-                    }
-                };
+                const auto emplaceAt
+                    = [&triggerExprs, &usedTriggers](AstNodeExpr* const exprp, const size_t pos) {
+                          const auto it = triggerExprs.find(pos);
+                          if (it != triggerExprs.end()) {
+                              it->second->deleteTree();
+                              it->second = exprp;
+                          } else {
+                              triggerExprs.emplace(pos, exprp);
+                              usedTriggers.insert(pos);
+                          }
+                      };
 
                 // Find all trigger indexes of SenItems inside `senTreep`
                 // and add them to `trigps` and `usedTriggers`
@@ -1449,9 +1434,8 @@ public:
                 for (AstNodeStmt* const stmtsp : results.m_inits) funcp->addStmtsp(stmtsp);
                 for (AstNodeStmt* const stmtsp : results.m_preUpdates) funcp->addStmtsp(stmtsp);
                 for (const auto& idxExpr : triggerExprs) {
-                    AstVarScope* const triggerVscp
-                        = newLocal(funcp, m_netlistp->findBitDType(),
-                                   "__Vtrigger" + cvtToStr(idxExpr.first));
+                    AstVarScope* const triggerVscp = newLocal(
+                        funcp, m_netlistp->findBitDType(), "__Vtrigger" + cvtToStr(idxExpr.first));
                     triggerVscps.emplace(idxExpr.first, triggerVscp);
                     funcp->addStmtsp(new AstAssign{
                         flp, new AstVarRef{flp, triggerVscp, VAccess::WRITE}, idxExpr.second});
@@ -1476,8 +1460,8 @@ public:
                 const size_t bit = size_t{1} << (idx % TriggerKit::WORD_SIZE);
                 const auto& schedulers = triggersToSchedulers.at(word).at(bit);
 
-                AstIf* const ifp = new AstIf{
-                    flp, new AstVarRef{flp, triggerVscps.at(idx), VAccess::READ}};
+                AstIf* const ifp
+                    = new AstIf{flp, new AstVarRef{flp, triggerVscps.at(idx), VAccess::READ}};
 
                 AstCFunc* sharedFuncp = nullptr;
                 const auto sharedWordIt = sharedReadyFuncs.find(word);
@@ -1497,16 +1481,17 @@ public:
                     for (AstNodeExpr* const schedp : schedulers) {
                         AstCMethodHard* const callp = new AstCMethodHard{
                             flp, schedp->cloneTree(false), VCMethod::SCHED_READY};
-                        callp->dtypeSetVoid();                        m_readyCalls.push_back(callp);
+                        callp->dtypeSetVoid();
+                        m_readyCalls.push_back(callp);
                         callp->addPinsp(new AstVarRef{flp, argpVscp, VAccess::READ});
                         ifp->addThensp(callp->makeStmt());
                     }
                 }
                 AstVarScope* const vscAccp = m_trigKit.vscAccp();
-                ifp->addThensp(new AstAssign{
-                    flp, getIdx(vscAccp, VAccess::WRITE, word),
-                    new AstOr{flp, getIdx(vscAccp, VAccess::READ, word),
-                              new AstConst{flp, AstConst::Unsized64{}, bit}}});
+                ifp->addThensp(
+                    new AstAssign{flp, getIdx(vscAccp, VAccess::WRITE, word),
+                                  new AstOr{flp, getIdx(vscAccp, VAccess::READ, word),
+                                            new AstConst{flp, AstConst::Unsized64{}, bit}}});
                 funcp->addStmtsp(ifp);
             }
             usedTriggers.clear();
@@ -1514,17 +1499,17 @@ public:
         V3Stats::addStat("Scheduling, before-trigger shared ready functions",
                          sharedReadyFunctions);
         V3Stats::addStat("Scheduling, before-trigger shared ready calls", sharedReadyCalls);
-        V3Stats::addStat("Scheduling, before-trigger duplicate ready calls avoided",
-                         duplicatedReadyCalls > sharedReadyCalls
-                             ? duplicatedReadyCalls - sharedReadyCalls
-                             : 0);
+        V3Stats::addStat(
+            "Scheduling, before-trigger duplicate ready calls avoided",
+            duplicatedReadyCalls > sharedReadyCalls ? duplicatedReadyCalls - sharedReadyCalls : 0);
     }
     ~AwaitBeforeTrigVisitor() override = default;
     std::vector<AstCMethodHard*> takeReadyCalls() { return std::move(m_readyCalls); }
 };
 
-std::vector<AstCMethodHard*> beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
-                       const TriggerKit& trigKit) {
+std::vector<AstCMethodHard*> beforeTrigVisitor(AstNetlist* netlistp,
+                                               SenExprBuilder& senExprBuilder,
+                                               const TriggerKit& trigKit) {
     AwaitBeforeTrigVisitor visitor{netlistp, senExprBuilder, trigKit};
     return visitor.takeReadyCalls();
 }

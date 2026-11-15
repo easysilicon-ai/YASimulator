@@ -164,8 +164,8 @@ void VlWorkerThread::main() {
             const Clock::duration estimate = measured * kMaximumSpins / kCalibrationSpins;
             shortSleepLimit = std::max(
                 std::chrono::duration_cast<Clock::duration>(std::chrono::microseconds{50}),
-                std::min(std::chrono::duration_cast<Clock::duration>(
-                             std::chrono::milliseconds{1}), estimate));
+                std::min(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds{1}),
+                         estimate));
             calibrated = true;
         }
         const Clock::time_point sleepStarted = Clock::now();
@@ -179,7 +179,6 @@ void VlWorkerThread::main() {
         quickWaits = 0;
     }
 }
-
 
 void* VlWorkerThread::start(void* argp) {
     reinterpret_cast<VlWorkerThread*>(argp)->main();

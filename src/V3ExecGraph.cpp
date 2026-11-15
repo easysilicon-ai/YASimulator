@@ -902,16 +902,16 @@ void addMTaskCall(AstCFunc* const funcp, const ExecMTask* const mtaskp) {
     FileLine* const flp = funcp->fileline();
     AstScope* const scopep = v3Global.rootp()->topScopep()->scopep();
     if (v3Global.opt.profPgo()) {
-        funcp->addStmtsp(new AstCStmt{
-            flp, "vlSymsp->_vm_pgoProfiler.startCounter(" + std::to_string(mtaskp->id()) + ");"});
+        funcp->addStmtsp(new AstCStmt{flp, "vlSymsp->_vm_pgoProfiler.startCounter("
+                                               + std::to_string(mtaskp->id()) + ");"});
     }
     AstCCall* const callp = new AstCCall{flp, mtaskp->funcp()};
     callp->selfPointer(VSelfPointerText{VSelfPointerText::VlSyms{}, scopep->nameDotless()});
     callp->dtypeSetVoid();
     funcp->addStmtsp(callp->makeStmt());
     if (v3Global.opt.profPgo()) {
-        funcp->addStmtsp(new AstCStmt{
-            flp, "vlSymsp->_vm_pgoProfiler.stopCounter(" + std::to_string(mtaskp->id()) + ");"});
+        funcp->addStmtsp(new AstCStmt{flp, "vlSymsp->_vm_pgoProfiler.stopCounter("
+                                               + std::to_string(mtaskp->id()) + ");"});
     }
 }
 

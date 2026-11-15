@@ -35,8 +35,10 @@ static Word binary(Word lhs, Word rhs, char op) {
         const unsigned x = symbol(lhs, bit);
         const unsigned y = symbol(rhs, bit);
         unsigned z;
-        if (op == '^') z = (x >= 2 || y >= 2) ? 3 : x ^ y;
-        else z = (x == 0 || y == 0) ? 0 : (x >= 2 || y >= 2) ? 3 : 1;
+        if (op == '^')
+            z = (x >= 2 || y >= 2) ? 3 : x ^ y;
+        else
+            z = (x == 0 || y == 0) ? 0 : (x >= 2 || y >= 2) ? 3 : 1;
         result.value |= (z & 1U) << bit;
         result.xz |= (z >> 1U) << bit;
     }
@@ -66,30 +68,26 @@ int main(int argc, char** argv) {
     const std::unique_ptr<VerilatedContext> contextp{new VerilatedContext};
     contextp->commandArgs(argc, argv);
     const std::unique_ptr<VM_PREFIX> modelp{new VM_PREFIX{contextp.get()}};
-    const std::array<CData*, 8> clocks{
-        &modelp->clk0, &modelp->clk1, &modelp->clk2, &modelp->clk3,
-        &modelp->clk4, &modelp->clk5, &modelp->clk6, &modelp->clk7};
-    const std::array<CData*, 8> clockXz{
-        &modelp->clk0__Vxz, &modelp->clk1__Vxz, &modelp->clk2__Vxz, &modelp->clk3__Vxz,
-        &modelp->clk4__Vxz, &modelp->clk5__Vxz, &modelp->clk6__Vxz, &modelp->clk7__Vxz};
-    const std::array<IData*, 8> a{
-        &modelp->a0, &modelp->a1, &modelp->a2, &modelp->a3,
-        &modelp->a4, &modelp->a5, &modelp->a6, &modelp->a7};
-    const std::array<IData*, 8> aXz{
-        &modelp->a0__Vxz, &modelp->a1__Vxz, &modelp->a2__Vxz, &modelp->a3__Vxz,
-        &modelp->a4__Vxz, &modelp->a5__Vxz, &modelp->a6__Vxz, &modelp->a7__Vxz};
-    const std::array<IData*, 8> b{
-        &modelp->b0, &modelp->b1, &modelp->b2, &modelp->b3,
-        &modelp->b4, &modelp->b5, &modelp->b6, &modelp->b7};
-    const std::array<IData*, 8> bXz{
-        &modelp->b0__Vxz, &modelp->b1__Vxz, &modelp->b2__Vxz, &modelp->b3__Vxz,
-        &modelp->b4__Vxz, &modelp->b5__Vxz, &modelp->b6__Vxz, &modelp->b7__Vxz};
-    const std::array<IData*, 8> q{
-        &modelp->q0, &modelp->q1, &modelp->q2, &modelp->q3,
-        &modelp->q4, &modelp->q5, &modelp->q6, &modelp->q7};
-    const std::array<IData*, 8> qXz{
-        &modelp->q0__Vxz, &modelp->q1__Vxz, &modelp->q2__Vxz, &modelp->q3__Vxz,
-        &modelp->q4__Vxz, &modelp->q5__Vxz, &modelp->q6__Vxz, &modelp->q7__Vxz};
+    const std::array<CData*, 8> clocks{&modelp->clk0, &modelp->clk1, &modelp->clk2, &modelp->clk3,
+                                       &modelp->clk4, &modelp->clk5, &modelp->clk6, &modelp->clk7};
+    const std::array<CData*, 8> clockXz{&modelp->clk0__Vxz, &modelp->clk1__Vxz, &modelp->clk2__Vxz,
+                                        &modelp->clk3__Vxz, &modelp->clk4__Vxz, &modelp->clk5__Vxz,
+                                        &modelp->clk6__Vxz, &modelp->clk7__Vxz};
+    const std::array<IData*, 8> a{&modelp->a0, &modelp->a1, &modelp->a2, &modelp->a3,
+                                  &modelp->a4, &modelp->a5, &modelp->a6, &modelp->a7};
+    const std::array<IData*, 8> aXz{&modelp->a0__Vxz, &modelp->a1__Vxz, &modelp->a2__Vxz,
+                                    &modelp->a3__Vxz, &modelp->a4__Vxz, &modelp->a5__Vxz,
+                                    &modelp->a6__Vxz, &modelp->a7__Vxz};
+    const std::array<IData*, 8> b{&modelp->b0, &modelp->b1, &modelp->b2, &modelp->b3,
+                                  &modelp->b4, &modelp->b5, &modelp->b6, &modelp->b7};
+    const std::array<IData*, 8> bXz{&modelp->b0__Vxz, &modelp->b1__Vxz, &modelp->b2__Vxz,
+                                    &modelp->b3__Vxz, &modelp->b4__Vxz, &modelp->b5__Vxz,
+                                    &modelp->b6__Vxz, &modelp->b7__Vxz};
+    const std::array<IData*, 8> q{&modelp->q0, &modelp->q1, &modelp->q2, &modelp->q3,
+                                  &modelp->q4, &modelp->q5, &modelp->q6, &modelp->q7};
+    const std::array<IData*, 8> qXz{&modelp->q0__Vxz, &modelp->q1__Vxz, &modelp->q2__Vxz,
+                                    &modelp->q3__Vxz, &modelp->q4__Vxz, &modelp->q5__Vxz,
+                                    &modelp->q6__Vxz, &modelp->q7__Vxz};
     std::array<Word, 8> expected{};
     uint32_t state = 0x12345678U;
     const auto random = [&state]() {

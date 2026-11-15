@@ -3327,12 +3327,12 @@ class ConstVisitor final : public VNVisitor {
                 AstNodeExpr* const indexp = nodep->bitp()->unlinkFrBack();
                 AstArraySel* const thenp = new AstArraySel{
                     nodep->fileline(), condp->thenp()->unlinkFrBack(), indexp->cloneTree(false)};
-                AstArraySel* const elsep = new AstArraySel{
-                    nodep->fileline(), condp->elsep()->unlinkFrBack(), indexp};
+                AstArraySel* const elsep
+                    = new AstArraySel{nodep->fileline(), condp->elsep()->unlinkFrBack(), indexp};
                 thenp->dtypeFrom(nodep);
                 elsep->dtypeFrom(nodep);
-                AstCond* const newp = new AstCond{
-                    nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
+                AstCond* const newp
+                    = new AstCond{nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
                 nodep->replaceWithKeepDType(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 m_selp = nullptr;
@@ -3350,7 +3350,8 @@ class ConstVisitor final : public VNVisitor {
                 }
                 // A sparse default with no overrides is uniform. No unselected array
                 // member or index side effect may be discarded when projecting it.
-                if (valuep && !initp->exists([](AstNode* const itemp) { return !itemp->isPure(); })) {
+                if (valuep
+                    && !initp->exists([](AstNode* const itemp) { return !itemp->isPure(); })) {
                     AstNodeExpr* const newp = valuep->cloneTree(false);
                     nodep->replaceWithKeepDType(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -3409,8 +3410,8 @@ class ConstVisitor final : public VNVisitor {
                     nodep->fileline(), condp->elsep()->unlinkFrBack(), nodep->name()};
                 thenp->dtypeFrom(nodep);
                 elsep->dtypeFrom(nodep);
-                AstCond* const newp = new AstCond{
-                    nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
+                AstCond* const newp
+                    = new AstCond{nodep->fileline(), condp->condp()->unlinkFrBack(), thenp, elsep};
                 nodep->replaceWithKeepDType(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 ++m_statStructSelectConditional;

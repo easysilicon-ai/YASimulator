@@ -12,8 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=[
-    '--binary', '--fourstate', '-Wno-FUTURE',
-    '--output-groups', '4', '--output-groups-library', '1', '--output-groups-stable'
+    '--binary', '--fourstate', '-Wno-FUTURE', '--output-groups', '4', '--output-groups-library',
+    '1', '--output-groups-stable'
 ])
 
 test.execute()

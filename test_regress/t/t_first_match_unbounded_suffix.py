@@ -11,8 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=['--assert', '--binary', '--coverage-user', '--timing',
-                               '-Wno-SIDEEFFECT'])
+test.compile(
+    verilator_flags2=['--assert', '--binary', '--coverage-user', '--timing', '-Wno-SIDEEFFECT'])
 test.execute()
 
 test.file_grep_count(test.run_log_filename, r'^UNBOUNDED_SUFFIX_FALLBACK$', 1)

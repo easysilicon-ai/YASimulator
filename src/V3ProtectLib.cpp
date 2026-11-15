@@ -427,8 +427,8 @@ class ProtectVisitor final : public VNVisitor {
                                        basicp->nrange(), basicp->widthMin()};
             v3Global.rootp()->typeTablep()->addTypesp(dtypep);
         } else {
-            dtypep = v3Global.rootp()->typeTablep()->findBasicDType(valuep->fileline(),
-                                                                    originalKwd);
+            dtypep
+                = v3Global.rootp()->typeTablep()->findBasicDType(valuep->fileline(), originalKwd);
         }
         AstVar* const publicp = valuep->cloneTree(false);
         publicp->dtypep(dtypep);

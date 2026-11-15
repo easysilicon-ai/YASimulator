@@ -663,10 +663,10 @@ string V3Number::displayed(FileLine* fl, const string& vformat,
             const bool xz = bitIs1(bit + valueWidth);
             unpacked.setBit(bit, !xz ? static_cast<char>(value) : value ? 'x' : 'z');
         }
-        return unpacked.displayed(
-            fl, vformat,
-            formatAttr == VFormatAttr::FOURSTATE_SIGNED ? VFormatAttr::SIGNED
-                                                        : VFormatAttr::UNSIGNED);
+        return unpacked.displayed(fl, vformat,
+                                  formatAttr == VFormatAttr::FOURSTATE_SIGNED
+                                      ? VFormatAttr::SIGNED
+                                      : VFormatAttr::UNSIGNED);
     }
     auto pos = vformat.cbegin();
     UASSERT(pos != vformat.cend() && pos[0] == '%',
@@ -962,8 +962,8 @@ string V3Number::emitC() const VL_MT_STABLE {
             result += "std::numeric_limits<double>::infinity()";
         } else if (std::isnan(dnum)) {
             // Preserve the sign, signaling bit and payload observed by $realtobits.
-            const uint64_t bits = (static_cast<uint64_t>(m_data.num()[1].m_value) << 32)
-                                  | m_data.num()[0].m_value;
+            const uint64_t bits
+                = (static_cast<uint64_t>(m_data.num()[1].m_value) << 32) | m_data.num()[0].m_value;
             (void)VL_SNPRINTF(sbuf, bufsize, "VL_CVT_D_Q(0x%016" PRIx64 "ULL)", bits);
             return sbuf;
         } else {

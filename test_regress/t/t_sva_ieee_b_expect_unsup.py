@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import vltest_bootstrap
+
 test.scenarios('vlt')
 test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing'])
 test.execute()

@@ -11,9 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt', 'vltmt')
 
-test.compile(verilator_flags2=["--binary", "--output-split-cfuncs", "32",
-                               "--comp-limit-blocks", "8"],
-             threads=2 if test.vltmt else 1)
+test.compile(
+    verilator_flags2=["--binary", "--output-split-cfuncs", "32", "--comp-limit-blocks", "8"],
+    threads=2 if test.vltmt else 1)
 
 test.execute(all_run_flags=['+verilator+mtasks+serial'] if test.vltmt else [])
 

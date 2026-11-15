@@ -8,12 +8,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't_sva_fourstate_ports.v'
 
-test.compile(
-    verilator_flags2=[
-        '--assert', '--binary', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE',
-        '--fno-inline'
-    ],
-)
+test.compile(verilator_flags2=[
+    '--assert', '--binary', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE',
+    '--fno-inline'
+], )
 test.execute()
 
 test.passes()

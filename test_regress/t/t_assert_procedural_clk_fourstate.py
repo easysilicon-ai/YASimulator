@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't_assert_procedural_clk_bad.v'
 
-test.compile(verilator_flags2=['--assert', '--fourstate', '--timing', '--x-assign', '1',
-                               '-Wno-FUTURE', '+define+TEST_FOURSTATE'])
+test.compile(verilator_flags2=[
+    '--assert', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE',
+    '+define+TEST_FOURSTATE'
+])
 test.execute()
 
 test.passes()

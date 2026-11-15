@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=['--binary', '--timing', '--fourstate', '-fno-inline-funcs',
-                               '-Wno-FUTURE', '-Wno-IMPURE'])
+test.compile(verilator_flags2=[
+    '--binary', '--timing', '--fourstate', '-fno-inline-funcs', '-Wno-FUTURE', '-Wno-IMPURE'
+])
 
 test.execute()
 

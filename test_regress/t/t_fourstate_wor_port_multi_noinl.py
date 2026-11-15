@@ -12,8 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't_fourstate_wor_port_multi.v'
 
-test.compile(verilator_flags2=['--binary', '--fourstate', '--timing', '-fno-inline',
-                               '-Wno-FUTURE', '-Wno-MULTIDRIVEN'])
+test.compile(verilator_flags2=[
+    '--binary', '--fourstate', '--timing', '-fno-inline', '-Wno-FUTURE', '-Wno-MULTIDRIVEN'
+])
 
 test.execute()
 

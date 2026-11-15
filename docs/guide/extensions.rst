@@ -11,10 +11,10 @@ on top of standard Verilog code. Using these features outside of comments
 or "`ifdef`"'s may break other tools.
 
 Associative arrays in ``inside`` expressions
----------------------------------------------
+--------------------------------------------
 
 For compatibility with VCS, an associative array may be used as an item in
-an ``inside`` expression.  The values of the existing array entries form the
+an ``inside`` expression. The values of the existing array entries form the
 membership set; the array indices and default value are not members.
 
 .. option:: """ [string] """

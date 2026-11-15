@@ -39,14 +39,13 @@ fake_ar.write_text(
     'Path(archive).touch()\n',
     encoding='utf8')
 
-(root / 'fixture.mk').write_text(
-    'VERILATOR_ROOT := ' + str(verilator_root) + '\n'
-    'VM_PARALLEL_BUILDS := 1\n'
-    'VM_PREFIX := Vretry\n'
-    'VM_DEFAULT_RULES := 0\n'
-    'include $(VERILATOR_ROOT)/include/verilated.mk\n'
-    'fixture.a: a.o b.o\n',
-    encoding='utf8')
+(root / 'fixture.mk').write_text('VERILATOR_ROOT := ' + str(verilator_root) + '\n'
+                                 'VM_PARALLEL_BUILDS := 1\n'
+                                 'VM_PREFIX := Vretry\n'
+                                 'VM_DEFAULT_RULES := 0\n'
+                                 'include $(VERILATOR_ROOT)/include/verilated.mk\n'
+                                 'fixture.a: a.o b.o\n',
+                                 encoding='utf8')
 for name in ['a.o', 'b.o']:
     (root / name).write_text(name + '\n', encoding='utf8')
 
@@ -54,8 +53,7 @@ for name in ['a.o', 'b.o']:
 def run_retry(tag):
     (root / 'fixture.a').unlink(missing_ok=True)
     (root / 'ar_members.log').unlink(missing_ok=True)
-    (root / 'fixture.a.verilator_deplist.tmp').write_text(
-        'a.o\nb.o\na.o\nb.o\n', encoding='utf8')
+    (root / 'fixture.a.verilator_deplist.tmp').write_text('a.o\nb.o\na.o\nb.o\n', encoding='utf8')
     test.run(cmd=[
         'cd',
         str(root), '&&', make, '-f', 'fixture.mk', 'fixture.a',
@@ -76,22 +74,21 @@ run_retry('second')
 # Also exercise the configured real archiver.  The fake archiver above proves
 # the argument list was de-duplicated; this verifies the resulting archive.
 (root / 'fixture.a').unlink(missing_ok=True)
-(root / 'fixture.a.verilator_deplist.tmp').write_text(
-    'a.o\nb.o\na.o\nb.o\n', encoding='utf8')
+(root / 'fixture.a.verilator_deplist.tmp').write_text('a.o\nb.o\na.o\nb.o\n', encoding='utf8')
 test.run(cmd=['cd', str(root), '&&', make, '-f', 'fixture.mk', 'fixture.a'],
          logfile=str(root / 'make_real.log'),
          tee=False)
 archive_list = root / 'ar_real.log'
-test.run(cmd=['cd', str(root), '&&', ar, 't', 'fixture.a'],
-         logfile=str(archive_list),
-         tee=False)
+test.run(cmd=['cd', str(root), '&&', ar, 't', 'fixture.a'], logfile=str(archive_list), tee=False)
 if archive_list.read_text(encoding='utf8').splitlines() != ['a.o', 'b.o']:
     test.error('Real archive contains duplicate or missing members')
 
 # Thin outputs must retain references to the original members after temporary
 # extraction directories are removed. Normal outputs must also accept thin inputs.
-help_output = subprocess.run([ar, '--help'], stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, check=False).stdout
+help_output = subprocess.run([ar, '--help'],
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT,
+                             check=False).stdout
 if b'--thin' in help_output:
     for thin_input in [False, True]:
         for thin_output in [False, True]:
@@ -105,13 +102,19 @@ if b'--thin' in help_output:
                 'VM_PREFIX := Vmerge\n'
                 'VM_DEFAULT_RULES := 0\n'
                 'include $(VERILATOR_ROOT)/include/verilated.mk\n'
-                'merged.a: b.o input.a\n', encoding='utf8')
-            test.run(cmd=['cd', str(directory), '&&', ar]
-                     + (['--thin'] if thin_input else []) + ['-rcs', 'input.a', 'a.o'],
-                     logfile=str(directory / 'input.log'), tee=False)
-            test.run(cmd=['cd', str(directory), '&&', make, '-f', 'fixture.mk', 'merged.a',
-                          "AR='" + ar + (' --thin' if thin_output else '') + "'"],
-                     logfile=str(directory / 'merge.log'), tee=False)
+                'merged.a: b.o input.a\n',
+                encoding='utf8')
+            test.run(cmd=['cd', str(directory), '&&', ar] + (['--thin'] if thin_input else []) +
+                     ['-rcs', 'input.a', 'a.o'],
+                     logfile=str(directory / 'input.log'),
+                     tee=False)
+            test.run(cmd=[
+                'cd',
+                str(directory), '&&', make, '-f', 'fixture.mk', 'merged.a',
+                "AR='" + ar + (' --thin' if thin_output else '') + "'"
+            ],
+                     logfile=str(directory / 'merge.log'),
+                     tee=False)
             expected_magic = b'!<thin>\n' if thin_output else b'!<arch>\n'
             if (directory / 'merged.a').read_bytes()[:8] != expected_magic:
                 test.error('Merged archive has the wrong format')
@@ -120,7 +123,8 @@ if b'--thin' in help_output:
             for member in ['a.o', 'b.o']:
                 contents = directory / (member + '.contents')
                 test.run(cmd=['cd', str(directory), '&&', ar, '-p', 'merged.a', member],
-                         logfile=str(contents), tee=False)
+                         logfile=str(contents),
+                         tee=False)
                 if contents.read_bytes() != (directory / member).read_bytes():
                     test.error('Merged archive lost member contents: ' + member)
 

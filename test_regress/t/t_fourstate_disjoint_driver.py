@@ -17,8 +17,8 @@ for filename in test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*.cpp"):
     with open(filename, encoding='utf-8') as fileh:
         wide_temp_decls += fileh.read().count('VlWide<16>/*511:0*/ __Vtemp_')
 if wide_temp_decls > 256:
-    test.error("Disjoint packed-select drivers generated too many wide temporaries: "
-               + str(wide_temp_decls))
+    test.error("Disjoint packed-select drivers generated too many wide temporaries: " +
+               str(wide_temp_decls))
 
 test.execute()
 test.passes()

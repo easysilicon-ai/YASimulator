@@ -11,8 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(timing_loop=True,
-             verilator_flags2=['--assert', '--timing', '--no-stop-fail'])
+test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing', '--no-stop-fail'])
 test.execute()
 
 test.file_grep_count(test.run_log_filename, r'^UNBOUNDED_PASS ', 3)

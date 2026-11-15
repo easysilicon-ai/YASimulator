@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=['--assert', '--binary', '--coverage-user', '--timing',
-                               '-Wno-NEVERMATCH', '-Wno-TICKCOUNT'])
+test.compile(verilator_flags2=[
+    '--assert', '--binary', '--coverage-user', '--timing', '-Wno-NEVERMATCH', '-Wno-TICKCOUNT'
+])
 test.execute()
 
 test.passes()

@@ -49,10 +49,10 @@ long_message = alias_order()
 reverse_triggers = trigger_order()
 
 if long_message != short_message:
-    test.error("Virtual-interface scheduling depends on unrelated AST allocation: "
-               + str(short_message) + " != " + str(long_message))
+    test.error("Virtual-interface scheduling depends on unrelated AST allocation: " +
+               str(short_message) + " != " + str(long_message))
 if reverse_triggers != forward_triggers:
-    test.error("Virtual-interface trigger order depends on AST allocation order: "
-               + str(forward_triggers) + " != " + str(reverse_triggers))
+    test.error("Virtual-interface trigger order depends on AST allocation order: " +
+               str(forward_triggers) + " != " + str(reverse_triggers))
 
 test.passes()

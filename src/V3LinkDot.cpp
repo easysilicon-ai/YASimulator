@@ -2557,7 +2557,7 @@ class LinkDotParamVisitor final : public VNVisitor {
             AstVar* const varp = foundp ? VN_CAST(foundp->nodep(), Var) : nullptr;
             if (!varp || !varp->isGParam()) {
                 nodep->v3error("In defparam, parameter " << nodep->prettyNameQ()
-                                                          << " never declared");
+                                                         << " never declared");
             } else {
                 AstNodeExpr* const exprp = nodep->rhsp()->unlinkFrBack();
                 if (varp->valuep()) varp->valuep()->unlinkFrBack()->deleteTree();
@@ -5580,8 +5580,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // which may find std::randomize and overwrite classOrPackagep
                 return;
             }
-            VSymEnt* foundp
-                = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first);
+            VSymEnt* foundp = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first);
             // A task or function call may use an upward name reference.  Module-instance
             // symbol tables deliberately fall back only to $unit, so ordinary identifiers
             // cannot leak in from the instantiating module.  If an unqualified call was not
@@ -6353,8 +6352,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else if (AstDot* const dotp = VN_CAST(cpackagep, Dot)) {
                 std::vector<AstClassOrPackageRef*> refs;
                 const auto collectRefs = [&](auto& self, AstNode* scopep) -> bool {
-                    if (AstClassOrPackageRef* const refp
-                        = VN_CAST(scopep, ClassOrPackageRef)) {
+                    if (AstClassOrPackageRef* const refp = VN_CAST(scopep, ClassOrPackageRef)) {
                         refs.push_back(refp);
                         return true;
                     }
@@ -6367,13 +6365,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 for (size_t i = 0; resolved && i < refs.size(); ++i) {
                     AstClassOrPackageRef* const refp = refs[i];
                     if (refp->paramsp()) {
-                        refp->v3warn(E_UNSUPPORTED,
-                                     "Unsupported: Parameterized class in multiple '::' reference");
+                        refp->v3warn(
+                            E_UNSUPPORTED,
+                            "Unsupported: Parameterized class in multiple '::' reference");
                         resolved = false;
                         break;
                     }
-                    lookSymp = m_statep->resolveClassOrPackage(
-                        lookSymp, refp, i == 0, false, "class/package reference");
+                    lookSymp = m_statep->resolveClassOrPackage(lookSymp, refp, i == 0, false,
+                                                               "class/package reference");
                     if (!lookSymp) {
                         resolved = false;
                         break;

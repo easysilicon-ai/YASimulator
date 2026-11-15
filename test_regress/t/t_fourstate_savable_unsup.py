@@ -11,8 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 test.top_filename = 't/t_fourstate_option_unsup.v'
-test.compile(
-    verilator_flags2=['--cc', '--no-timing', '--fourstate', '--savable', '-Wno-FUTURE'],
-    fails=True,
-    expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--cc', '--no-timing', '--fourstate', '--savable', '-Wno-FUTURE'],
+             fails=True,
+             expect_filename=test.golden_filename)
 test.passes()

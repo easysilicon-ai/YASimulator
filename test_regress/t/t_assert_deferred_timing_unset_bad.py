@@ -12,7 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_assert_deferred_timing_bad.v'
 
-test.compile(expect_filename=test.golden_filename,
-             verilator_flags2=['--assert'], fails=True)
+test.compile(expect_filename=test.golden_filename, verilator_flags2=['--assert'], fails=True)
 
 test.passes()

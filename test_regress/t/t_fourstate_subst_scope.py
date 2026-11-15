@@ -7,9 +7,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(
-    verilator_flags2=['--assert', '--binary', '--fourstate', '--timing', '-Wno-FUTURE'],
-)
+test.compile(verilator_flags2=['--assert', '--binary', '--fourstate', '--timing', '-Wno-FUTURE'], )
 test.execute()
 
 test.passes()

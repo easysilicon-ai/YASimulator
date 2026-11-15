@@ -24,8 +24,8 @@ test.file_grep(test.run_log_filename, r'All Finished')
 
 # Startup probe, priority-preserving batched soft selection, primary model, and
 # diversity attempts.  A linear soft scan takes over thirty-five checks here.
-solver_queries = len(re.findall(r'^  \(check-sat(?:-assuming)?',
-                                test.file_contents(solver_log), re.MULTILINE))
+solver_queries = len(
+    re.findall(r'^  \(check-sat(?:-assuming)?', test.file_contents(solver_log), re.MULTILINE))
 if solver_queries > 18:
     test.error("Too many solver queries for soft relaxation: " + str(solver_queries))
 

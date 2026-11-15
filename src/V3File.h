@@ -219,8 +219,7 @@ public:
     }
 
 private:
-    static bool filesIdentical(const std::string& lhFilename,
-                               const std::string& rhFilename);
+    static bool filesIdentical(const std::string& lhFilename, const std::string& rhFilename);
     void commitFile();
     void writeBlock() {
         if (VL_LIKELY(m_usedBytes > 0)) {

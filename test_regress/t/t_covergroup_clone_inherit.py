@@ -12,6 +12,12 @@ import coverage_covergroup_common
 test.scenarios('vlt')
 
 for flags in ([], ['--fourstate', '-Wno-FUTURE']):
-    coverage_covergroup_common.run(test, verilator_flags2=[
-        '--output-groups-stable', '--output-split', '1000', '--output-groups', '32', *flags,
-    ])
+    coverage_covergroup_common.run(test,
+                                   verilator_flags2=[
+                                       '--output-groups-stable',
+                                       '--output-split',
+                                       '1000',
+                                       '--output-groups',
+                                       '32',
+                                       *flags,
+                                   ])

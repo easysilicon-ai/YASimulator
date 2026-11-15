@@ -12,8 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 
 test.compile(verilator_flags2=[
-    '--assert', '--binary', '--coverage', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE',
-    '-Wno-CASEWITHX', '-Wno-CASEX', '-Wno-SIDEEFFECT', '-Wno-WIDTHEXPAND', '-Wno-WIDTHTRUNC'
+    '--assert', '--binary', '--coverage', '--fourstate', '--timing', '--x-assign', '1',
+    '-Wno-FUTURE', '-Wno-CASEWITHX', '-Wno-CASEX', '-Wno-SIDEEFFECT', '-Wno-WIDTHEXPAND',
+    '-Wno-WIDTHTRUNC'
 ])
 test.execute()
 

@@ -6,12 +6,12 @@
 
 #include "verilated.h"
 
+#include "TestCheck.h"
+
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <thread>
-
-#include "TestCheck.h"
 #include VM_PREFIX_INCLUDE
 
 int errors = 0;
@@ -78,8 +78,8 @@ int main(int argc, char** argv) {
                     if (!reset) {
                         nextFirst[lane] = first[lane] * 1664525U
                                           + (stimulus ^ (0x9e3779b9U * lane)) + 1013904223U;
-                        nextSecond[lane] = second[lane] * 1664525U
-                                           + first[lane] + first[(lane + 1) % 8] + 1013904223U;
+                        nextSecond[lane] = second[lane] * 1664525U + first[lane]
+                                           + first[(lane + 1) % 8] + 1013904223U;
                         nextThird[lane] = third[lane] * 1664525U
                                           + (second[lane] ^ second[(lane + 3) % 8]) + 1013904223U;
                     }

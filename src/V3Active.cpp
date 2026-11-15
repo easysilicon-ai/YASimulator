@@ -564,9 +564,7 @@ class ActiveVisitor final : public VNVisitor {
         nodep->staticEvent(m_staticSensitivity);
         if (const AstNodeDType* const dtypep = nodep->sensp()->dtypep()) {
             if (const AstBasicDType* const basicp = dtypep->basicp()) {
-                if (basicp->isEvent()) {
-                    nodep->edgeType(VEdgeType::ET_EVENT);
-                }
+                if (basicp->isEvent()) { nodep->edgeType(VEdgeType::ET_EVENT); }
             }
         }
         // A named event is not a value whose sensitivity can be inferred from the body.  In

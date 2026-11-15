@@ -10,7 +10,6 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.compile(verilator_flags2=['--binary', '--fourstate', '-Wno-FUTURE',
-                               '-Wno-UNUSEDSIGNAL'])
+test.compile(verilator_flags2=['--binary', '--fourstate', '-Wno-FUTURE', '-Wno-UNUSEDSIGNAL'])
 test.execute()
 test.passes()

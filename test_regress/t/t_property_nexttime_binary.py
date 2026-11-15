@@ -11,8 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(timing_loop=True,
-             verilator_flags2=['--assert', '--no-stop-fail', '--timing'])
+test.compile(timing_loop=True, verilator_flags2=['--assert', '--no-stop-fail', '--timing'])
 test.execute()
 test.file_grep_count(test.run_log_filename, r'EOS_STRONG_NEXTTIME_OR_FAIL', 1)
 test.file_grep_count(test.run_log_filename, r'EOS_WEAK_NEXTTIME_OR_PASS', 1)

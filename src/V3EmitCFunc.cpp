@@ -633,9 +633,8 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         // while a typed PORT (for example, "output logic") is a variable.  Four-state nets start
         // undriven (Z), so their value plane must reset to zero; variables start unknown (X), so
         // both planes reset to one.
-        const bool fourstateNet
-            = varp->varType().isNet()
-              || (varp->varType() == VVarType::PORT && !varp->isDeclTyped());
+        const bool fourstateNet = varp->varType().isNet()
+                                  || (varp->varType() == VVarType::PORT && !varp->isDeclTyped());
         const bool zeroit
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
                || varp->isFuncLocal()  // Randomization too slow
@@ -658,8 +657,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                 }
             } else if (v3Global.opt.fourstate()
                        && (varp->isFourstateComplement() || varp->fourstateComplementp())) {
-                if (!varp->isTopLevelPort()
-                    && (varp->isFourstateComplement() || !fourstateNet)) {
+                if (!varp->isTopLevelPort() && (varp->isFourstateComplement() || !fourstateNet)) {
                     out += "VL_ALLONES_W(";  // This is a temporary solution - interleaved signals
                                              // will change this
                 } else {
@@ -700,8 +698,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
             } else if (v3Global.opt.fourstate()
                        && (varp->fourstateComplementp() || varp->isFourstateComplement())) {
                 V3Number xNum{varp->fileline(), varp->width(), 0};
-                if (!varp->isTopLevelPort()
-                    && (varp->isFourstateComplement() || !fourstateNet)) {
+                if (!varp->isTopLevelPort() && (varp->isFourstateComplement() || !fourstateNet)) {
                     xNum.setAllBits1();
                 }
                 out += " = ";

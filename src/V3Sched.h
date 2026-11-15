@@ -21,7 +21,6 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
-
 #include "V3SchedCallTree.h"
 
 #include <functional>
@@ -432,8 +431,7 @@ public:
     AstCCall* createReady(AstNetlist* const netlistp) VL_MT_DISABLED;
 
     TimingKit() = default;
-    TimingKit(LogicByScope&& lbs, AstNodeStmt* postUpdates,
-              Domains&& externalDomains)
+    TimingKit(LogicByScope&& lbs, AstNodeStmt* postUpdates, Domains&& externalDomains)
         : m_externalDomains{std::move(externalDomains)}
         , m_lbs{std::move(lbs)}
         , m_postUpdates{postUpdates} {}
@@ -515,8 +513,8 @@ void splitCheck(AstCFunc* ofuncp);
 AstIf* createIfFromSenTree(AstSenTree* senTreep);
 }  // namespace util
 
-std::vector<AstCMethodHard*> beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
-                       const TriggerKit& trigKit);
+std::vector<AstCMethodHard*>
+beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder, const TriggerKit& trigKit);
 
 }  // namespace V3Sched
 

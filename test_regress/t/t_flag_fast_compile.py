@@ -38,8 +38,7 @@ test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__stats.txt",
 
 # Fast compilation must not change module inlining or assignment reordering.  Check the current
 # makefile rather than stale generated files that an earlier invocation may have left in obj_dir.
-test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_classes.mk",
-                   test.vm_prefix + r'_sub')
+test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_classes.mk", test.vm_prefix + r'_sub')
 files = (test.glob_some(test.obj_dir + "/" + test.vm_prefix + "___024root*.h") +
          test.glob_some(test.obj_dir + "/" + test.vm_prefix + "___024root*.cpp"))
 for filename in files:

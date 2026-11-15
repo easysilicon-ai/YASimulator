@@ -66,7 +66,7 @@ def object_snapshot(directory=None):
             continue
         file_stat = os.stat(filename)
         snapshots[os.path.basename(filename)] = (file_stat.st_mtime_ns, file_stat.st_size,
-                                                  hash_file(filename))
+                                                 hash_file(filename))
     return snapshots
 
 
@@ -142,8 +142,9 @@ clean_dir = incremental_dir + "_clean"
 test.mkdir_ok(clean_dir)
 test.obj_dir = clean_dir
 test.main_filename = clean_dir + "/" + test.vm_prefix + "__main.cpp"
-clean_verilator_flags = ["-cc", "-Mdir", clean_dir, "--fdedup", "--debug-check",
-                         "--comp-limit-members", "10"]
+clean_verilator_flags = [
+    "-cc", "-Mdir", clean_dir, "--fdedup", "--debug-check", "--comp-limit-members", "10"
+]
 compile_version(["CHANGE_NOINLINE", "CHANGE_INLINE", "CHANGE_LAYOUT"],
                 verilator_flags=clean_verilator_flags)
 clean_result = execute_version(3, clean_dir)

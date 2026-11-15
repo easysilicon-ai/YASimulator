@@ -9,9 +9,9 @@ import vltest_bootstrap
 test.scenarios('vltmt')
 test.top_filename = 't/t_threads_serial_mode.v'
 test.pli_filename = 't/t_threads_serial_mode.cpp'
-test.compile(make_main=False,
-             threads=2,
-             verilator_flags2=['--exe', test.pli_filename, '--no-threads-coarsen',
-                               '--threads-dpi', 'all'])
+test.compile(
+    make_main=False,
+    threads=2,
+    verilator_flags2=['--exe', test.pli_filename, '--no-threads-coarsen', '--threads-dpi', 'all'])
 test.execute(all_run_flags=['+verilator+mtasks+serial'])
 test.passes()

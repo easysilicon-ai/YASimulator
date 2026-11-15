@@ -166,18 +166,17 @@ static bool isFourstateContainerSliceMethod(VCMethod method) {
 }
 
 static bool isFourstateContainerSliceAssignMethod(VCMethod method) {
-    return method == VCMethod::DYN_SLICE_ASSIGN
-           || method == VCMethod::DYN_SLICE_ASSIGN_BACK_BACK
+    return method == VCMethod::DYN_SLICE_ASSIGN || method == VCMethod::DYN_SLICE_ASSIGN_BACK_BACK
            || method == VCMethod::DYN_SLICE_ASSIGN_FRONT_BACK;
 }
 
 static bool isFourstateContainerMutationMethod(VCMethod method) {
     return isFourstateContainerPushMethod(method) || isFourstateContainerPopMethod(method)
-           || isFourstateContainerSliceAssignMethod(method)
-           || method == VCMethod::DYN_CLEAR || method == VCMethod::DYN_ERASE
-           || method == VCMethod::DYN_INSERT || method == VCMethod::DYN_RENEW
-           || method == VCMethod::DYN_RENEW_COPY || method == VCMethod::DYN_RESIZE
-           || method == VCMethod::ASSOC_CLEAR || method == VCMethod::ASSOC_ERASE;
+           || isFourstateContainerSliceAssignMethod(method) || method == VCMethod::DYN_CLEAR
+           || method == VCMethod::DYN_ERASE || method == VCMethod::DYN_INSERT
+           || method == VCMethod::DYN_RENEW || method == VCMethod::DYN_RENEW_COPY
+           || method == VCMethod::DYN_RESIZE || method == VCMethod::ASSOC_CLEAR
+           || method == VCMethod::ASSOC_ERASE;
 }
 
 static bool isFourstateContainerFilterMethod(VCMethod method) {
@@ -500,8 +499,7 @@ class FourstateLogicTypePropagator final : public VNVisitor {
     void visit(AstNodeVarRef* const nodep) override {
         // A genvar is an elaboration-time integer. Some hierarchical references retain the
         // AstVarXRef after generate expansion, but it can never carry X/Z at runtime.
-        setFourstate(nodep,
-                     !nodep->varp()->isGenVar() && needsSplitting(nodep->varp()->dtypep()),
+        setFourstate(nodep, !nodep->varp()->isGenVar() && needsSplitting(nodep->varp()->dtypep()),
                      m_fourstateInSubtree);
         m_fourstateInSubtree |= isFourstate(nodep);
     }
@@ -1117,8 +1115,8 @@ class FourstateVisitor final : public VNVisitor {
     };
 
     static AstNodeVarRef* packedLhsBaseRefp(AstNodeExpr* exprp, uint32_t* const lsbp = nullptr,
-                                             uint32_t* const widthp = nullptr,
-                                             bool* const selectedp = nullptr) {
+                                            uint32_t* const widthp = nullptr,
+                                            bool* const selectedp = nullptr) {
         uint32_t lsb = 0;
         const uint32_t width = static_cast<uint32_t>(exprp->width());
         bool selected = false;
@@ -1138,9 +1136,10 @@ class FourstateVisitor final : public VNVisitor {
     }
 
     template <typename Reducer_T>
-    static bool reduceScopedPackedAssignWs(
-        const std::vector<std::pair<AstAssignW*, AstAssignW*>>& assignps, Reducer_T&& reducer,
-        const bool strengthAware, uint32_t* const scopedDriverNump) {
+    static bool
+    reduceScopedPackedAssignWs(const std::vector<std::pair<AstAssignW*, AstAssignW*>>& assignps,
+                               Reducer_T&& reducer, const bool strengthAware,
+                               uint32_t* const scopedDriverNump) {
         bool hasSelected = false;
         std::vector<PackedDriver> drivers;
         drivers.reserve(assignps.size());
@@ -1156,8 +1155,8 @@ class FourstateVisitor final : public VNVisitor {
             uint32_t xzWidth = 0;
             bool valueSelected = false;
             bool xzSelected = false;
-            AstNodeVarRef* const currentValueBasep = packedLhsBaseRefp(
-                assignp.first->lhsp(), &valueLsb, &valueWidth, &valueSelected);
+            AstNodeVarRef* const currentValueBasep
+                = packedLhsBaseRefp(assignp.first->lhsp(), &valueLsb, &valueWidth, &valueSelected);
             AstNodeVarRef* const currentXzBasep
                 = packedLhsBaseRefp(assignp.second->lhsp(), &xzLsb, &xzWidth, &xzSelected);
             if (!currentValueBasep || !currentXzBasep) return false;
@@ -1210,8 +1209,7 @@ class FourstateVisitor final : public VNVisitor {
             }
             UASSERT_OBJ(driverScopep, driver.valuep,
                         "Scoped packed four-state driver has no enclosing scope");
-            const string baseName
-                = "__VfourstateScopedDriver" + cvtToStr((*scopedDriverNump)++);
+            const string baseName = "__VfourstateScopedDriver" + cvtToStr((*scopedDriverNump)++);
             driver.valueDriverp
                 = driverScopep->createTemp(baseName + "__Vvalue", driver.valuep->lhsp()->dtypep());
             driver.xzDriverp
@@ -1237,15 +1235,13 @@ class FourstateVisitor final : public VNVisitor {
             std::vector<std::pair<VStrength, VStrength>> strengths;
             for (const PackedDriver& driver : drivers) {
                 if (driver.lsb > begin || driver.lsb + driver.width < end) continue;
-                AstNodeExpr* valuep
-                    = new AstVarRef{flp, driver.valueDriverp, VAccess::READ};
+                AstNodeExpr* valuep = new AstVarRef{flp, driver.valueDriverp, VAccess::READ};
                 AstNodeExpr* xzp = new AstVarRef{flp, driver.xzDriverp, VAccess::READ};
                 const uint32_t offset = begin - driver.lsb;
                 if (offset || width != driver.width) {
                     valuep = new AstSel{flp, valuep, static_cast<int>(offset),
                                         static_cast<int>(width)};
-                    xzp = new AstSel{flp, xzp, static_cast<int>(offset),
-                                     static_cast<int>(width)};
+                    xzp = new AstSel{flp, xzp, static_cast<int>(offset), static_cast<int>(width)};
                 }
                 refs.push_back({valuep, xzp});
                 strengths.emplace_back(driver.valuep->fourstateStrength0(),
@@ -1270,11 +1266,10 @@ class FourstateVisitor final : public VNVisitor {
             if (begin || width != baseWidth) {
                 valueTargetp = new AstSel{flp, valueTargetp, static_cast<int>(begin),
                                           static_cast<int>(width)};
-                xzTargetp = new AstSel{flp, xzTargetp, static_cast<int>(begin),
-                                       static_cast<int>(width)};
+                xzTargetp
+                    = new AstSel{flp, xzTargetp, static_cast<int>(begin), static_cast<int>(width)};
             }
-            AstAssignW* const valueResolverp
-                = new AstAssignW{flp, valueTargetp, result.valuep};
+            AstAssignW* const valueResolverp = new AstAssignW{flp, valueTargetp, result.valuep};
             AstAssignW* const xzResolverp = new AstAssignW{flp, xzTargetp, result.xzp};
             valueResolverp->addNextHere(xzResolverp);
             insertAfterp->addNextHere(valueResolverp);
@@ -1412,8 +1407,7 @@ class FourstateVisitor final : public VNVisitor {
                                ScopedDriverStats* const scopedStatsp = nullptr) {
         if (assignps.size() < 2) return;
         if (scoped
-            && reduceScopedPackedAssignWs(assignps, reducer, strengthAware,
-                                           scopedDriverNump)) {
+            && reduceScopedPackedAssignWs(assignps, reducer, strengthAware, scopedDriverNump)) {
             return;
         }
         const bool disjointPackedDrivers = packedDriverRangesDisjoint(assignps);
@@ -1999,20 +1993,19 @@ class FourstateVisitor final : public VNVisitor {
             AstNode* const coverp = unwrapConditionalCoverage(armp);
 
             AstVar* const reachVarp = createTmp(condp->condp());
-            AstConst* const selectedValuep
-                = thenBranch ? new AstConst{flp, AstConst::BitFalse{}}
-                             : new AstConst{flp, AstConst::BitTrue{}};
-            AstNodeExpr* reachablep = new AstNeqCase{
-                flp, condp->condp()->cloneTree(false), selectedValuep};
+            AstConst* const selectedValuep = thenBranch ? new AstConst{flp, AstConst::BitFalse{}}
+                                                        : new AstConst{flp, AstConst::BitTrue{}};
+            AstNodeExpr* reachablep
+                = new AstNeqCase{flp, condp->condp()->cloneTree(false), selectedValuep};
             if (parentReachVarp) {
-                reachablep = new AstLogAnd{
-                    flp, new AstVarRef{flp, parentReachVarp, VAccess::READ}, reachablep};
+                reachablep = new AstLogAnd{flp, new AstVarRef{flp, parentReachVarp, VAccess::READ},
+                                           reachablep};
             }
             addPrecalculation(
                 new AstAssign{flp, new AstVarRef{flp, reachVarp, VAccess::WRITE}, reachablep});
             if (coverp) {
-                addPrecalculation(new AstIf{
-                    flp, new AstVarRef{flp, reachVarp, VAccess::READ}, coverp});
+                addPrecalculation(
+                    new AstIf{flp, new AstVarRef{flp, reachVarp, VAccess::READ}, coverp});
             }
             extractConditionalCoverage(armp, reachVarp);
         }
@@ -2153,8 +2146,7 @@ class FourstateVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(indexp, Const);
         if (constp && !constp->num().isAnyXZ() && constp->toSInt() >= 0
             && constp->toSInt() < elements) {
-            AstArraySel* const selectedp
-                = new AstArraySel{flp, arrayp, indexp->cloneTree(false)};
+            AstArraySel* const selectedp = new AstArraySel{flp, arrayp, indexp->cloneTree(false)};
             selectedp->dtypep(twoStatePlaneDType(selp->dtypep()));
             return selectedp;
         }
@@ -2198,8 +2190,8 @@ class FourstateVisitor final : public VNVisitor {
             return selectedp;
         }
         // Construct the default in the selected A/B plane's normalized type.
-        AstCond* const resultp
-            = new AstCond{flp, invalidp, newArraySelectDefault(selectedp, !defaultsToZero), selectedp};
+        AstCond* const resultp = new AstCond{
+            flp, invalidp, newArraySelectDefault(selectedp, !defaultsToZero), selectedp};
         resultp->dtypeFrom(selectedp);
         return resultp;
     }
@@ -2250,8 +2242,7 @@ class FourstateVisitor final : public VNVisitor {
         return selectedp;
     }
 
-    AstNodeExpr* getFourstateContainerReceiver(AstNodeExpr* const receiverp,
-                                                 const bool xzPlane) {
+    AstNodeExpr* getFourstateContainerReceiver(AstNodeExpr* const receiverp, const bool xzPlane) {
         VL_RESTORER(m_deferAggregateDefault);
         m_deferAggregateDefault = true;
         return xzPlane ? getFourstateExpressionXZ(receiverp, false)
@@ -2295,8 +2286,7 @@ class FourstateVisitor final : public VNVisitor {
                 AstLambdaArgRef* const valuep
                     = new AstLambdaArgRef{flp, "__Vfourstate_unique_value", false};
                 valuep->dtypep(methodp->fromp()->dtypep()->subDTypep());
-                AstWith* const withp
-                    = new AstWith{flp, indexp, valuep, valuep->cloneTree(false)};
+                AstWith* const withp = new AstWith{flp, indexp, valuep, valuep->cloneTree(false)};
                 withp->dtypep(valuep->dtypep());
                 indicesp->withp(withp);
             }
@@ -2319,9 +2309,9 @@ class FourstateVisitor final : public VNVisitor {
                 if (isFourstate(predicatep)) {
                     AstNodeExpr* const loweredp
                         = methodp->method() == VCMethod::ARRAY_UNIQUE
-                              ? static_cast<AstNodeExpr*>(new AstConcat{
-                                    flp, getFourstateExpressionXZ(predicatep, false),
-                                    getFourstateExpressionValue(predicatep, false)})
+                              ? static_cast<AstNodeExpr*>(
+                                    new AstConcat{flp, getFourstateExpressionXZ(predicatep, false),
+                                                  getFourstateExpressionValue(predicatep, false)})
                               : getTruthExpr(predicatep);
                     FourstateLogicTypePropagator{loweredp};
                     predicatep->replaceWith(loweredp);
@@ -2333,8 +2323,7 @@ class FourstateVisitor final : public VNVisitor {
                 if (precalculationsp) {
                     AstNodeExpr* const resultp
                         = VN_AS(indicesp->withp()->exprp()->unlinkFrBack(), NodeExpr);
-                    indicesp->withp()->addExprp(
-                        new AstExprStmt{flp, precalculationsp, resultp});
+                    indicesp->withp()->addExprp(new AstExprStmt{flp, precalculationsp, resultp});
                 }
             }
             indicesp->withp()->valueArgRefp()->dtypep(
@@ -2354,8 +2343,7 @@ class FourstateVisitor final : public VNVisitor {
         mapValuep->dtypep(pair.first->second->dtypep()->subDTypep());
 
         AstNodeExpr* const selectedp = newFourstateContainerIndexSelect(
-            flp,
-            getFourstateContainerReceiver(methodp->fromp(), xzPlane),
+            flp, getFourstateContainerReceiver(methodp->fromp(), xzPlane),
             mapValuep->cloneTree(false), twoStatePlaneDType(methodp->dtypep()->subDTypep()));
 
         AstWith* const mapWithp = new AstWith{flp, mapIndexp, mapValuep, selectedp};
@@ -2567,8 +2555,8 @@ class FourstateVisitor final : public VNVisitor {
                                        || VN_IS(nodep, CMethodHard);
                     if (const AstMemberSel* const memberp = VN_CAST(nodep, MemberSel)) {
                         const AstNodeDType* const fromp = memberp->fromp()->dtypep()->skipRefp();
-                        m_requiresBranch |= VN_IS(fromp, ClassRefDType)
-                                            || VN_IS(fromp, IfaceRefDType);
+                        m_requiresBranch
+                            |= VN_IS(fromp, ClassRefDType) || VN_IS(fromp, IfaceRefDType);
                     }
                     iterateChildren(nodep);
                     requiresBranch = m_requiresBranch;
@@ -2582,18 +2570,16 @@ class FourstateVisitor final : public VNVisitor {
             bool requiresBranch() const { return m_requiresBranch; }
         };
 
-        void lowerConditionalArm(AstNodeExpr* const armp, AstIf* const ifp,
-                                 AstVar* const valuep, AstVar* const xzp) {
+        void lowerConditionalArm(AstNodeExpr* const armp, AstIf* const ifp, AstVar* const valuep,
+                                 AstVar* const xzp) {
             FileLine* const flp = armp->fileline();
             StatementPlaceHolder placeholder{m_fourstateVisitor, flp};
             ifp->addThensp(placeholder.stmtp());
             TmpVarsReleaser releaser{m_fourstateVisitor};
-            addPrecalculation(new AstAssign{
-                flp, new AstVarRef{flp, valuep, VAccess::WRITE},
-                getFourstateExpressionValue(armp, false)});
-            addPrecalculation(new AstAssign{
-                flp, new AstVarRef{flp, xzp, VAccess::WRITE},
-                getFourstateExpressionXZ(armp, false)});
+            addPrecalculation(new AstAssign{flp, new AstVarRef{flp, valuep, VAccess::WRITE},
+                                            getFourstateExpressionValue(armp, false)});
+            addPrecalculation(new AstAssign{flp, new AstVarRef{flp, xzp, VAccess::WRITE},
+                                            getFourstateExpressionXZ(armp, false)});
         }
 
         void lowerBranchLocalConditional(AstCond* const condp) {
@@ -2610,15 +2596,14 @@ class FourstateVisitor final : public VNVisitor {
             AstVar* const resultValuep = m_fourstateVisitor.createTmp(condp);
             AstVar* const resultXZp = m_fourstateVisitor.createTmp(condp);
             AstVar* const differentp = m_fourstateVisitor.createTmp(condp);
-            addPrecalculation(new AstAssign{
-                flp, new AstVarRef{flp, conditionValuep, VAccess::WRITE},
-                getFourstateExpressionValue(condp->condp(), false)});
-            addPrecalculation(new AstAssign{
-                flp, new AstVarRef{flp, conditionXZp, VAccess::WRITE},
-                getFourstateExpressionXZ(condp->condp(), false)});
-            AstIf* const thenp = new AstIf{
-                flp, new AstLogOr{flp, new AstVarRef{flp, conditionXZp, VAccess::READ},
-                                 new AstVarRef{flp, conditionValuep, VAccess::READ}}};
+            addPrecalculation(new AstAssign{flp,
+                                            new AstVarRef{flp, conditionValuep, VAccess::WRITE},
+                                            getFourstateExpressionValue(condp->condp(), false)});
+            addPrecalculation(new AstAssign{flp, new AstVarRef{flp, conditionXZp, VAccess::WRITE},
+                                            getFourstateExpressionXZ(condp->condp(), false)});
+            AstIf* const thenp
+                = new AstIf{flp, new AstLogOr{flp, new AstVarRef{flp, conditionXZp, VAccess::READ},
+                                              new AstVarRef{flp, conditionValuep, VAccess::READ}}};
             lowerConditionalArm(condp->thenp(), thenp, thenValuep, thenXZp);
             addPrecalculation(thenp);
             AstIf* const elsep = new AstIf{
@@ -2627,8 +2612,7 @@ class FourstateVisitor final : public VNVisitor {
                          new AstLogNot{flp, new AstVarRef{flp, conditionValuep, VAccess::READ}}}};
             lowerConditionalArm(condp->elsep(), elsep, elseValuep, elseXZp);
             addPrecalculation(elsep);
-            AstIf* const mergep
-                = new AstIf{flp, new AstVarRef{flp, conditionXZp, VAccess::READ}};
+            AstIf* const mergep = new AstIf{flp, new AstVarRef{flp, conditionXZp, VAccess::READ}};
             mergep->addThensp(new AstAssign{
                 flp, new AstVarRef{flp, differentp, VAccess::WRITE},
                 new AstOr{flp,
@@ -2636,28 +2620,24 @@ class FourstateVisitor final : public VNVisitor {
                                      new AstVarRef{flp, elseValuep, VAccess::READ}},
                           new AstXor{flp, new AstVarRef{flp, thenXZp, VAccess::READ},
                                      new AstVarRef{flp, elseXZp, VAccess::READ}}}});
-            mergep->addThensp(new AstAssign{
-                flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
-                new AstOr{flp, new AstVarRef{flp, thenValuep, VAccess::READ},
-                          new AstVarRef{flp, differentp, VAccess::READ}}});
-            mergep->addThensp(new AstAssign{
-                flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
-                new AstOr{flp, new AstVarRef{flp, thenXZp, VAccess::READ},
-                          new AstVarRef{flp, differentp, VAccess::READ}}});
+            mergep->addThensp(
+                new AstAssign{flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
+                              new AstOr{flp, new AstVarRef{flp, thenValuep, VAccess::READ},
+                                        new AstVarRef{flp, differentp, VAccess::READ}}});
+            mergep->addThensp(
+                new AstAssign{flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
+                              new AstOr{flp, new AstVarRef{flp, thenXZp, VAccess::READ},
+                                        new AstVarRef{flp, differentp, VAccess::READ}}});
             AstIf* const selectp
                 = new AstIf{flp, new AstVarRef{flp, conditionValuep, VAccess::READ}};
-            selectp->addThensp(new AstAssign{
-                flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
-                new AstVarRef{flp, thenValuep, VAccess::READ}});
-            selectp->addThensp(new AstAssign{
-                flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
-                new AstVarRef{flp, thenXZp, VAccess::READ}});
-            selectp->addElsesp(new AstAssign{
-                flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
-                new AstVarRef{flp, elseValuep, VAccess::READ}});
-            selectp->addElsesp(new AstAssign{
-                flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
-                new AstVarRef{flp, elseXZp, VAccess::READ}});
+            selectp->addThensp(new AstAssign{flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
+                                             new AstVarRef{flp, thenValuep, VAccess::READ}});
+            selectp->addThensp(new AstAssign{flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
+                                             new AstVarRef{flp, thenXZp, VAccess::READ}});
+            selectp->addElsesp(new AstAssign{flp, new AstVarRef{flp, resultValuep, VAccess::WRITE},
+                                             new AstVarRef{flp, elseValuep, VAccess::READ}});
+            selectp->addElsesp(new AstAssign{flp, new AstVarRef{flp, resultXZp, VAccess::WRITE},
+                                             new AstVarRef{flp, elseXZp, VAccess::READ}});
             mergep->addElsesp(selectp);
             addPrecalculation(mergep);
             AstVarRef* const resultValueRefp = new AstVarRef{flp, resultValuep, VAccess::READ};
@@ -2694,9 +2674,9 @@ class FourstateVisitor final : public VNVisitor {
             // always block for every tri-state enable. Impure conditionals retain the statement
             // lowering below, which evaluates the condition and selected arm exactly once.
             const bool pure = condp->isPure();
-            const bool branchLocal
-                = pure && (BranchSafetyVisitor{condp->thenp()}.requiresBranch()
-                           || BranchSafetyVisitor{condp->elsep()}.requiresBranch());
+            const bool branchLocal = pure
+                                     && (BranchSafetyVisitor{condp->thenp()}.requiresBranch()
+                                         || BranchSafetyVisitor{condp->elsep()}.requiresBranch());
             if (!isFourstate(condp->condp()) && pure && !branchLocal) {
                 AstNodeExpr* const resultValuep
                     = new AstCond{flp, condp->condp()->cloneTree(false),
@@ -2991,17 +2971,15 @@ class FourstateVisitor final : public VNVisitor {
             resultp->dtypep(twoStatePlaneDType(consp->dtypep()));
             return resultp;
         }
-        AstNodeExpr* fourstateExpressionConsDynArray(AstConsDynArray* const consp,
-                                                     const bool xz) {
+        AstNodeExpr* fourstateExpressionConsDynArray(AstConsDynArray* const consp, const bool xz) {
             const auto planeExprp = [this, xz](AstNodeExpr* const exprp) -> AstNodeExpr* {
                 if (!exprp) return nullptr;
                 return xz ? getFourstateExpressionXZ(exprp, false)
                           : getFourstateExpressionValue(exprp, false);
             };
-            AstConsDynArray* const resultp
-                = new AstConsDynArray{consp->fileline(), consp->lhsIsValue(),
-                                      planeExprp(consp->lhsp()), consp->rhsIsValue(),
-                                      planeExprp(consp->rhsp())};
+            AstConsDynArray* const resultp = new AstConsDynArray{
+                consp->fileline(), consp->lhsIsValue(), planeExprp(consp->lhsp()),
+                consp->rhsIsValue(), planeExprp(consp->rhsp())};
             resultp->dtypep(twoStatePlaneDType(consp->dtypep()));
             return resultp;
         }
@@ -3011,10 +2989,9 @@ class FourstateVisitor final : public VNVisitor {
                 return xz ? getFourstateExpressionXZ(exprp, false)
                           : getFourstateExpressionValue(exprp, false);
             };
-            AstConsQueue* const resultp
-                = new AstConsQueue{consp->fileline(), consp->lhsIsValue(),
-                                   planeExprp(consp->lhsp()), consp->rhsIsValue(),
-                                   planeExprp(consp->rhsp())};
+            AstConsQueue* const resultp = new AstConsQueue{
+                consp->fileline(), consp->lhsIsValue(), planeExprp(consp->lhsp()),
+                consp->rhsIsValue(), planeExprp(consp->rhsp())};
             resultp->dtypep(twoStatePlaneDType(consp->dtypep()));
             return resultp;
         }
@@ -3337,10 +3314,9 @@ class FourstateVisitor final : public VNVisitor {
         }
         void visit(AstSliceSel* const selp) override {
             noTmp();
-            AstSliceSel* const newp
-                = new AstSliceSel{selp->fileline(),
-                                  getFourstateExpressionValue(selp->fromp(), false),
-                                  selp->declRange()};
+            AstSliceSel* const newp = new AstSliceSel{
+                selp->fileline(), getFourstateExpressionValue(selp->fromp(), false),
+                selp->declRange()};
             newp->dtypeFrom(selp);
             setTwostate(newp);
             m_resultp = newp;
@@ -4548,9 +4524,9 @@ class FourstateVisitor final : public VNVisitor {
         // semantics. Let lowerDynamicFourstateLvalue split that outer selection directly.
         if (lhsp != selp && VN_IS(selp->bitp(), Const)) {
             if (const AstSel* const outerSelp = VN_CAST(lhsp, Sel)) {
-                V3Number maxLsb{outerSelp->fileline(), 32,
-                                static_cast<uint32_t>(outerSelp->fromp()->width()
-                                                      - outerSelp->width())};
+                V3Number maxLsb{
+                    outerSelp->fileline(), 32,
+                    static_cast<uint32_t>(outerSelp->fromp()->width() - outerSelp->width())};
                 if (isFourstate(outerSelp->lsbp())
                     || !V3Unknown::isStaticlyGte(maxLsb, outerSelp->lsbp())) {
                     return false;
@@ -4567,8 +4543,8 @@ class FourstateVisitor final : public VNVisitor {
         AstNodeExpr* packedLsbValuep = nullptr;
         AstNodeExpr* packedInvalidp = nullptr;
         if (const AstSel* const outerSelp = VN_CAST(lhsp, Sel)) {
-            V3Number maxLsb{flp, 32, static_cast<uint32_t>(outerSelp->fromp()->width()
-                                                          - outerSelp->width())};
+            V3Number maxLsb{
+                flp, 32, static_cast<uint32_t>(outerSelp->fromp()->width() - outerSelp->width())};
             if (isFourstate(outerSelp->lsbp())) {
                 packedLsbValuep = getFourstateExpressionValue(outerSelp->lsbp(), true);
                 packedInvalidp
@@ -4578,19 +4554,19 @@ class FourstateVisitor final : public VNVisitor {
                     packedLsbValuep = outerSelp->lsbp()->cloneTree(false);
                 } else {
                     AstVar* const lsbVarp = createTmp(outerSelp->lsbp());
-                    addPrecalculation(new AstAssign{
-                        flp, new AstVarRef{flp, lsbVarp, VAccess::WRITE},
-                        outerSelp->lsbp()->cloneTree(false)});
+                    addPrecalculation(new AstAssign{flp,
+                                                    new AstVarRef{flp, lsbVarp, VAccess::WRITE},
+                                                    outerSelp->lsbp()->cloneTree(false)});
                     packedLsbValuep = new AstVarRef{flp, lsbVarp, VAccess::READ};
                 }
             }
             if (packedLsbValuep) {
-                AstNodeExpr* const outOfRangep = newIndexOutOfRange(
-                    flp, maxLsb.toUInt(), packedLsbValuep->cloneTree(false));
-                packedInvalidp = packedInvalidp
-                                     ? static_cast<AstNodeExpr*>(
-                                           new AstOr{flp, packedInvalidp, outOfRangep})
-                                     : outOfRangep;
+                AstNodeExpr* const outOfRangep
+                    = newIndexOutOfRange(flp, maxLsb.toUInt(), packedLsbValuep->cloneTree(false));
+                packedInvalidp
+                    = packedInvalidp
+                          ? static_cast<AstNodeExpr*>(new AstOr{flp, packedInvalidp, outOfRangep})
+                          : outOfRangep;
             }
         }
         AstNodeAssign* const valueAssignp = nodep->cloneTree(false);
@@ -4608,9 +4584,9 @@ class FourstateVisitor final : public VNVisitor {
         AstNodeExpr* invalidp = newArraySelInvalid(selp, indexValuep);
         if (packedInvalidp) invalidp = new AstOr{flp, invalidp, packedInvalidp};
         AstNodeExpr* const xzLhsp
-            = lhsp == selp ? newDynamicLvaluePlaneArraySel(selp, indexValuep, true)
-                           : newDynamicLvaluePlaneSelection(lhsp, selp, indexValuep, true,
-                                                           packedLsbValuep);
+            = lhsp == selp
+                  ? newDynamicLvaluePlaneArraySel(selp, indexValuep, true)
+                  : newDynamicLvaluePlaneSelection(lhsp, selp, indexValuep, true, packedLsbValuep);
         if (packedLsbValuep) pushDeletep(packedLsbValuep);
         valueAssignp->lhsp(valueLhsp);
         valueAssignp->rhsp(getFourstateExpressionValue(nodep->rhsp()));
@@ -4646,7 +4622,7 @@ class FourstateVisitor final : public VNVisitor {
         }
         if (!(VN_IS(basep, NodeVarRef) || VN_IS(basep, MemberSel))) return false;
         AstVar* const baseVarp = VN_IS(basep, NodeVarRef) ? VN_AS(basep, NodeVarRef)->varp()
-                                                         : VN_AS(basep, MemberSel)->varp();
+                                                          : VN_AS(basep, MemberSel)->varp();
         if (!getValuePartVarp(baseVarp)) return false;
 
         FileLine* const flp = nodep->fileline();
@@ -4813,12 +4789,11 @@ class FourstateVisitor final : public VNVisitor {
                 AstArraySel* const selp = *it;
                 if (needsSplitting(selp->fromp()->dtypep())) return false;
                 if (isArraySelpHandled(selp) || !isFourstate(selp->bitp())) continue;
-                AstNodeExpr* const indexValuep
-                    = getFourstateExpressionValue(selp->bitp(), true);
+                AstNodeExpr* const indexValuep = getFourstateExpressionValue(selp->bitp(), true);
                 AstNodeExpr* const thisInvalidp = newArraySelInvalid(selp, indexValuep);
-                invalidp = invalidp ? static_cast<AstNodeExpr*>(
-                                        new AstOr{flp, invalidp, thisInvalidp})
-                                    : thisInvalidp;
+                invalidp = invalidp
+                               ? static_cast<AstNodeExpr*>(new AstOr{flp, invalidp, thisInvalidp})
+                               : thisInvalidp;
                 pushDeletep(selp->bitp()->unlinkFrBack());
                 selp->bitp(indexValuep);
                 setArraySelpHandled(selp);
@@ -4888,9 +4863,7 @@ class FourstateVisitor final : public VNVisitor {
         if (lowerDynamicFourstateContainerLvalue(nodep)) return true;
         if (lowerDynamicFourstateArrayLvalue(nodep)) return true;
         AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
-        if (!selp || !simpleFourstateLvalueVarp(selp->fromp())) {
-            return false;
-        }
+        if (!selp || !simpleFourstateLvalueVarp(selp->fromp())) { return false; }
 
         FileLine* const flp = nodep->fileline();
         AstNodeExpr* lsbValuep = nullptr;
@@ -4960,11 +4933,11 @@ class FourstateVisitor final : public VNVisitor {
             if (AstMemberSel* const memberp = dynamicMemberLvaluep(nodep->lhsp())) {
                 AstNodeExpr* const receiverp = memberp->fromp()->unlinkFrBack();
                 AstVar* const receiverVarp = createTypedTmp(receiverp);
-                memberp->fromp(
-                    new AstVarRef{receiverp->fileline(), receiverVarp, VAccess::READ});
+                memberp->fromp(new AstVarRef{receiverp->fileline(), receiverVarp, VAccess::READ});
                 addPrecalculation(new AstAssign{
                     receiverp->fileline(),
-                    new AstVarRef{receiverp->fileline(), receiverVarp, VAccess::WRITE}, receiverp});
+                    new AstVarRef{receiverp->fileline(), receiverVarp, VAccess::WRITE},
+                    receiverp});
             }
         }
         if (lowerDynamicAssocLvalue(nodep)) return;
@@ -5161,8 +5134,7 @@ class FourstateVisitor final : public VNVisitor {
     void visit(AstCMethodHard* const nodep) override {
         if (isFourstate(nodep)) return;
         if (AstArraySel* const selp = VN_CAST(nodep->fromp(), ArraySel);
-            selp && isFourstate(selp->bitp())
-            && VN_IS(nodep->dtypep()->skipRefp(), BasicDType)) {
+            selp && isFourstate(selp->bitp()) && VN_IS(nodep->dtypep()->skipRefp(), BasicDType)) {
             // Scalar-returning methods such as pop_front and size must not touch an arbitrary
             // container when the fixed-array index contains X/Z. AstCond preserves lazy
             // evaluation, while the valid path performs only the normal method call.
@@ -5181,8 +5153,8 @@ class FourstateVisitor final : public VNVisitor {
             }
             VNRelinker relinker;
             nodep->unlinkFrBack(&relinker);
-            AstCond* const condp = new AstCond{nodep->fileline(), invalidp,
-                                               createZeroOrOnesp(nodep), nodep};
+            AstCond* const condp
+                = new AstCond{nodep->fileline(), invalidp, createZeroOrOnesp(nodep), nodep};
             FourstateLogicTypePropagator{condp};
             relinker.relink(condp);
             iterate(condp);
@@ -5202,9 +5174,8 @@ class FourstateVisitor final : public VNVisitor {
                 m_filterPredicateWithp = nodep->withp();
                 AstNodeExpr* const predicatep = VN_AS(nodep->withp()->exprp(), NodeExpr);
                 const AstWith* const fourstateWithp
-                    = nodep->fromp() && needsSplitting(nodep->fromp()->dtypep())
-                          ? nodep->withp()
-                          : nullptr;
+                    = nodep->fromp() && needsSplitting(nodep->fromp()->dtypep()) ? nodep->withp()
+                                                                                 : nullptr;
                 FourstateLogicTypePropagator{predicatep, fourstateWithp};
                 if (isFourstate(predicatep)) {
                     AstNodeExpr* const loweredp = getTruthExpr(predicatep);
@@ -5249,8 +5220,7 @@ class FourstateVisitor final : public VNVisitor {
             } else {
                 // $random(seed) updates its seed argument. Pass the writable value plane and
                 // clear the X/Z plane before the call so the updated seed remains known.
-                addPrecalculation(new AstAssign{seedp->fileline(),
-                                                getFourstateExpressionXZ(seedp),
+                addPrecalculation(new AstAssign{seedp->fileline(), getFourstateExpressionXZ(seedp),
                                                 createZeroOrOnesp(seedp)});
                 AstNodeExpr* const newp = getFourstateExpressionValue(seedp);
                 pushDeletep(seedp->unlinkFrBack());
@@ -5922,15 +5892,14 @@ class FourstateVisitor final : public VNVisitor {
                             // planes through a paired temporary so V3Inst's later A assignment
                             // and this B assignment remain one electrical driver when scoped
                             // wired-net resolution runs.
-                            AstAssignW* const valueOutp = new AstAssignW{
-                                flp, getFourstateExpressionValue(oldp),
-                                new AstVarRef{flp, valueTmpp, VAccess::READ}};
-                            AstAssignW* const xzOutp = new AstAssignW{
-                                flp, getFourstateExpressionXZ(oldp),
-                                new AstVarRef{flp, xzTmpp, VAccess::READ}};
+                            AstAssignW* const valueOutp
+                                = new AstAssignW{flp, getFourstateExpressionValue(oldp),
+                                                 new AstVarRef{flp, valueTmpp, VAccess::READ}};
+                            AstAssignW* const xzOutp
+                                = new AstAssignW{flp, getFourstateExpressionXZ(oldp),
+                                                 new AstVarRef{flp, xzTmpp, VAccess::READ}};
                             AstAssignW* const xzZerop
-                                = new AstAssignW{flp,
-                                                 new AstVarRef{flp, xzTmpp, VAccess::WRITE},
+                                = new AstAssignW{flp, new AstVarRef{flp, xzTmpp, VAccess::WRITE},
                                                  createZeroOrOnesp(oldp)};
                             AstAlways* const valueAlwaysp = new AstAlways{valueOutp};
                             AstAlways* const xzAlwaysp = new AstAlways{xzOutp};
@@ -5941,8 +5910,7 @@ class FourstateVisitor final : public VNVisitor {
                             FourstateLogicTypePropagator{valueAlwaysp};
                             FourstateLogicTypePropagator{xzAlwaysp};
                             FourstateLogicTypePropagator{zeroAlwaysp};
-                            nodep->exprp(
-                                new AstVarRef{flp, valueTmpp, VAccess::WRITE});
+                            nodep->exprp(new AstVarRef{flp, valueTmpp, VAccess::WRITE});
                             pushDeletep(oldp);
                         } else {
                             exprp->v3warn(E_UNSUPPORTED, "Unsupported: Four-state non variable "
@@ -5978,8 +5946,7 @@ class FourstateVisitor final : public VNVisitor {
                 ++currentArgIdx;
                 const bool copiesOut = varp->direction() == VDirection::OUTPUT
                                        || varp->direction() == VDirection::INOUT;
-                if (copiesOut
-                    && (VN_IS(argp->exprp(), Sel) || VN_IS(argp->exprp(), ArraySel))) {
+                if (copiesOut && (VN_IS(argp->exprp(), Sel) || VN_IS(argp->exprp(), ArraySel))) {
                     // Keep a dynamic packed or unpacked output selection as an lvalue.  Lowering
                     // it as an ordinary read would make a conditional rvalue, which V3Task
                     // cannot use for its copy-out assignment.  The explicit temporary also lets
@@ -6351,9 +6318,9 @@ class FourstateVisitor final : public VNVisitor {
                     "This shall be reached only by two-state expressions");
         if (isFourstate(nodep->condp())) {
             const AstNodeDType* const resultDTypep = nodep->dtypep()->skipRefp();
-            const bool twostateFixedArray
-                = VN_IS(resultDTypep, UnpackArrayDType) && !isFourstate(nodep->thenp())
-                  && !isFourstate(nodep->elsep());
+            const bool twostateFixedArray = VN_IS(resultDTypep, UnpackArrayDType)
+                                            && !isFourstate(nodep->thenp())
+                                            && !isFourstate(nodep->elsep());
             if (resultDTypep->isDouble() || resultDTypep->isString()
                 || VN_IS(resultDTypep, ClassRefDType) || twostateFixedArray) {
                 // IEEE 1800-2023 11.4.11: An ambiguous condition with unequal nonintegral
@@ -6401,19 +6368,17 @@ class FourstateVisitor final : public VNVisitor {
                                        new AstVarRef{flp, elseVarp, VAccess::READ}};
                     defaultp = new AstConst{flp, AstConst::Null{}};
                 }
-                saveElsep->addNextHere(
-                    new AstIf{flp, equalp,
-                              new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
-                                            new AstVarRef{flp, thenVarp, VAccess::READ}},
-                              new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
-                                            defaultp}});
+                saveElsep->addNextHere(new AstIf{
+                    flp, equalp,
+                    new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
+                                  new AstVarRef{flp, thenVarp, VAccess::READ}},
+                    new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE}, defaultp}});
 
-                AstIf* const knownCondp
-                    = new AstIf{flp, getFourstateExpressionValue(conditionp),
-                                new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
-                                              thenKnownp},
-                                new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
-                                              elseKnownp}};
+                AstIf* const knownCondp = new AstIf{
+                    flp, getFourstateExpressionValue(conditionp),
+                    new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE}, thenKnownp},
+                    new AstAssign{flp, new AstVarRef{flp, resultVarp, VAccess::WRITE},
+                                  elseKnownp}};
                 addPrecalculation(
                     new AstIf{flp, getFourstateExpressionXZ(conditionp), saveThenp, knownCondp});
                 pushDeletep(conditionp);
@@ -6780,11 +6745,10 @@ public:
                 std::map<AstVarScope*, std::vector<DriverPair>, VarScopeNameLess> targets;
                 uint64_t candidatePairs = 0;
                 for (const auto& driver : pairs) {
-                    candidatePairs
-                        += driver.second.xzps.empty()
-                               ? driver.second.valueps.size()
-                               : (static_cast<uint64_t>(driver.second.valueps.size())
-                                  * driver.second.xzps.size());
+                    candidatePairs += driver.second.xzps.empty()
+                                          ? driver.second.valueps.size()
+                                          : (static_cast<uint64_t>(driver.second.valueps.size())
+                                             * driver.second.xzps.size());
                     for (AstAssignW* const valuep : driver.second.valueps) {
                         AstVarRef* const valueRefp = packedBaseRefp(valuep->lhsp());
                         if (!valueRefp || !valueRefp->varScopep()) continue;
@@ -6799,9 +6763,8 @@ public:
                                         "Known four-state net driver has an invalid X/Z target");
                             xzRefp->varScopep(xzIt->second);
                             xzRefp->varp(xzIt->second->varp());
-                            AstConst* const zerop
-                                = new AstConst{valuep->fileline(), AstConst::WidthedValue{},
-                                               xzLhsp->width(), 0};
+                            AstConst* const zerop = new AstConst{
+                                valuep->fileline(), AstConst::WidthedValue{}, xzLhsp->width(), 0};
                             AstAssignW* const xzp
                                 = new AstAssignW{valuep->fileline(), xzLhsp, zerop};
                             xzp->dtypeFrom(xzLhsp);
@@ -6837,9 +6800,8 @@ public:
                     const size_t driverCount = target.second.size();
                     maxTargetDrivers = std::max(maxTargetDrivers, driverCount);
                     if (driverCount > 1) {
-                        quadraticRangeChecks += (static_cast<uint64_t>(driverCount)
-                                                 * (driverCount - 1))
-                                                / 2;
+                        quadraticRangeChecks
+                            += (static_cast<uint64_t>(driverCount) * (driverCount - 1)) / 2;
                     }
                     AstVar* const varp = target.first->varp();
                     switch (varp->varType()) {
@@ -6946,7 +6908,7 @@ class FourstateLateNetDriverVisitor final : public VNVisitor {
     uint64_t m_taggedDrivers = 0;
 
     static AstNodeVarRef* packedBaseRefp(AstNodeExpr* exprp, uint32_t& lsb, uint32_t& width,
-                                          bool& selected) {
+                                         bool& selected) {
         lsb = 0;
         width = static_cast<uint32_t>(exprp->width());
         selected = false;
@@ -7003,9 +6965,9 @@ class FourstateLateNetDriverVisitor final : public VNVisitor {
             return;
         }
         if (!lhs.first || !rhs.first || lhs.second != rhs.second || !lhs.first->isNet()) return;
-        DriverPlanes& planes = m_drivers[{refKey(lhsRefp, lhs.first, lhsLsb, lhsWidth, lhsSelected),
-                                          refKey(rhsRefp, rhs.first, rhsLsb, rhsWidth,
-                                                 rhsSelected)}];
+        DriverPlanes& planes
+            = m_drivers[{refKey(lhsRefp, lhs.first, lhsLsb, lhsWidth, lhsSelected),
+                         refKey(rhsRefp, rhs.first, rhsLsb, rhsWidth, rhsSelected)}];
         (lhs.second == 1 ? planes.valueps : planes.xzps).push_back(nodep);
     }
     void visit(AstNode* const nodep) override { iterateChildren(nodep); }

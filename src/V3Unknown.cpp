@@ -1897,9 +1897,8 @@ class FourStatePreTristateVisitor final : public VNVisitor {
         AstExprStmt* const holderp = VN_CAST(oldCondp, ExprStmt);
         const AstNodeExpr* const valuep = holderp ? holderp->resultp() : oldCondp;
         if ((!valuep->dtypep() || !valuep->dtypep()->isFourstate())
-            && !valuep->exists([](const AstConst* const constp) {
-                   return constp->num().isFourState();
-               })) {
+            && !valuep->exists(
+                [](const AstConst* const constp) { return constp->num().isFourState(); })) {
             iterateAndNextNull(nodep->thensp());
             iterateAndNextNull(nodep->elsesp());
             return;
@@ -2518,16 +2517,11 @@ class UnknownVisitor final : public VNVisitor {
             FourStateTruth rhs = fourStateTruth(andp->rhsp());
             AstNodeExpr* const lhsFalseForUnknownp = lhs.knownFalsep->cloneTreePure(false);
             AstNodeExpr* const rhsFalseForUnknownp = rhs.knownFalsep->cloneTreePure(false);
-            AstNodeExpr* const knownTruep
-                = new AstLogAnd{flp, lhs.knownTruep, rhs.knownTruep};
-            AstNodeExpr* const knownFalsep
-                = new AstLogOr{flp, lhs.knownFalsep, rhs.knownFalsep};
+            AstNodeExpr* const knownTruep = new AstLogAnd{flp, lhs.knownTruep, rhs.knownTruep};
+            AstNodeExpr* const knownFalsep = new AstLogOr{flp, lhs.knownFalsep, rhs.knownFalsep};
             AstNodeExpr* const unknownp = new AstLogOr{
-                flp,
-                new AstLogAnd{flp, lhs.unknownp,
-                              new AstLogNot{flp, rhsFalseForUnknownp}},
-                new AstLogAnd{flp, rhs.unknownp,
-                              new AstLogNot{flp, lhsFalseForUnknownp}}};
+                flp, new AstLogAnd{flp, lhs.unknownp, new AstLogNot{flp, rhsFalseForUnknownp}},
+                new AstLogAnd{flp, rhs.unknownp, new AstLogNot{flp, lhsFalseForUnknownp}}};
             return {knownTruep, knownFalsep, unknownp};
         }
         if (const AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
@@ -2535,13 +2529,10 @@ class UnknownVisitor final : public VNVisitor {
             FourStateTruth rhs = fourStateTruth(orp->rhsp());
             AstNodeExpr* const lhsTrueForUnknownp = lhs.knownTruep->cloneTreePure(false);
             AstNodeExpr* const rhsTrueForUnknownp = rhs.knownTruep->cloneTreePure(false);
-            AstNodeExpr* const knownTruep
-                = new AstLogOr{flp, lhs.knownTruep, rhs.knownTruep};
-            AstNodeExpr* const knownFalsep
-                = new AstLogAnd{flp, lhs.knownFalsep, rhs.knownFalsep};
+            AstNodeExpr* const knownTruep = new AstLogOr{flp, lhs.knownTruep, rhs.knownTruep};
+            AstNodeExpr* const knownFalsep = new AstLogAnd{flp, lhs.knownFalsep, rhs.knownFalsep};
             AstNodeExpr* const unknownp = new AstLogOr{
-                flp,
-                new AstLogAnd{flp, lhs.unknownp, new AstLogNot{flp, rhsTrueForUnknownp}},
+                flp, new AstLogAnd{flp, lhs.unknownp, new AstLogNot{flp, rhsTrueForUnknownp}},
                 new AstLogAnd{flp, rhs.unknownp, new AstLogNot{flp, lhsTrueForUnknownp}}};
             return {knownTruep, knownFalsep, unknownp};
         }
@@ -2552,12 +2543,11 @@ class UnknownVisitor final : public VNVisitor {
         AstNodeExpr* const knownOnep = new AstRedOr{
             flp, new AstAnd{flp, const_cast<AstNodeExpr*>(exprp)->cloneTreePure(false),
                             new AstNot{flp, unknownForTruep}}};
-        AstNodeExpr* const knownFalsep = new AstLogAnd{
-            flp, new AstLogNot{flp, new AstRedOr{flp, unknownForFalsep}},
-            new AstLogNot{flp, knownOnep->cloneTreePure(false)}};
-        AstNodeExpr* const truthUnknownp
-            = new AstLogAnd{flp, new AstRedOr{flp, unknownp},
+        AstNodeExpr* const knownFalsep
+            = new AstLogAnd{flp, new AstLogNot{flp, new AstRedOr{flp, unknownForFalsep}},
                             new AstLogNot{flp, knownOnep->cloneTreePure(false)}};
+        AstNodeExpr* const truthUnknownp = new AstLogAnd{
+            flp, new AstRedOr{flp, unknownp}, new AstLogNot{flp, knownOnep->cloneTreePure(false)}};
         return {knownOnep, knownFalsep, truthUnknownp};
     }
 
@@ -3073,8 +3063,8 @@ class UnknownVisitor final : public VNVisitor {
         // empty/default receiver and applies the same pure method to that value.
         AstCMethodHard* const defaultMethodp = nodep->cloneTree(false);
         pushDeletep(defaultMethodp->fromp()->unlinkFrBack());
-        defaultMethodp->fromp(V3Unknown::newArrayDefault(nodep->fileline(),
-                                                         nodep->fromp()->dtypep()));
+        defaultMethodp->fromp(
+            V3Unknown::newArrayDefault(nodep->fileline(), nodep->fromp()->dtypep()));
         VNRelinker relinker;
         nodep->unlinkFrBack(&relinker);
         AstCond* const resultp = new AstCond{nodep->fileline(), validp, nodep, defaultMethodp};
@@ -3570,18 +3560,15 @@ AstNodeExpr* V3Unknown::newArrayDefault(FileLine* const flp, AstNodeDType* dtype
         AstConsPackMember* membersp = nullptr;
         for (AstMemberDType* memp = structp->membersp(); memp;
              memp = VN_AS(memp->nextp(), MemberDType)) {
-            AstNodeExpr* const valuep
-                = memp->valuep()
-                      ? VN_AS(memp->valuep()->cloneTree(false), NodeExpr)
-                      : newArrayDefault(flp, memp->subDTypep(), kind);
-            membersp = AstNode::addNextNull(
-                membersp, new AstConsPackMember{flp, memp, valuep});
+            AstNodeExpr* const valuep = memp->valuep()
+                                            ? VN_AS(memp->valuep()->cloneTree(false), NodeExpr)
+                                            : newArrayDefault(flp, memp->subDTypep(), kind);
+            membersp = AstNode::addNextNull(membersp, new AstConsPackMember{flp, memp, valuep});
             if (VN_IS(structp, UnionDType)) break;
         }
         resultp = new AstConsPackUOrStruct{flp, structp, membersp};
     } else if (AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
-        resultp = new AstInitArray{flp, dtypep,
-                                  newArrayDefault(flp, arrayp->subDTypep(), kind)};
+        resultp = new AstInitArray{flp, dtypep, newArrayDefault(flp, arrayp->subDTypep(), kind)};
     } else if (VN_IS(dtypep, DynArrayDType)) {
         resultp = new AstConsDynArray{flp};
     } else if (VN_IS(dtypep, QueueDType)) {
@@ -3604,11 +3591,14 @@ AstNodeExpr* V3Unknown::newArrayDefault(FileLine* const flp, AstNodeDType* dtype
             resultp = new AstConst{flp, AstConst::Null{}};
         } else {
             V3Number number{flp, dtypep->width(), 0};
-            if (kind == DefaultKind::ONES) number.setAllBits1();
-            else if (kind == DefaultKind::STANDARD && dtypep->isFourstate()) number.setAllBitsX();
+            if (kind == DefaultKind::ONES)
+                number.setAllBits1();
+            else if (kind == DefaultKind::STANDARD && dtypep->isFourstate())
+                number.setAllBitsX();
             resultp = new AstConst{flp, number};
             if (kind != DefaultKind::STANDARD) {
-                resultp->dtypeSetBitUnsized(dtypep->width(), dtypep->widthMin(), dtypep->numeric());
+                resultp->dtypeSetBitUnsized(dtypep->width(), dtypep->widthMin(),
+                                            dtypep->numeric());
                 return resultp;
             }
         }
@@ -3620,9 +3610,7 @@ AstNodeExpr* V3Unknown::newArrayDefault(FileLine* const flp, AstNodeDType* dtype
 void V3Unknown::unknownAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     FourStateShadowMap fourStateShadows;
-    if (v3Global.opt.fourstate()) {
-        FourStateShadowPrepVisitor{nodep, fourStateShadows, false};
-    }
+    if (v3Global.opt.fourstate()) { FourStateShadowPrepVisitor{nodep, fourStateShadows, false}; }
     { UnknownVisitor{nodep, fourStateShadows}; }  // Destruct before checking
     if (v3Global.opt.fourstate()) FourStateTristateLinkClearVisitor{nodep};
     V3Global::dumpCheckGlobalTree("unknown", 0, dumpTreeEitherLevel() >= 3);

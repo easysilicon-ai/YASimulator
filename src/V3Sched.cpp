@@ -71,8 +71,9 @@ std::vector<const AstSenTree*> getSenTreesUsedBy(const std::vector<const LogicBy
     return result;
 }
 
-TriggerKit::SenItemSchedulerMap getTimingOnlySchedulers(
-    const std::vector<const AstSenTree*>& staticTreeps, const LogicByScope& timingLbs) {
+TriggerKit::SenItemSchedulerMap
+getTimingOnlySchedulers(const std::vector<const AstSenTree*>& staticTreeps,
+                        const LogicByScope& timingLbs) {
     std::unordered_set<VNRef<const AstSenItem>> staticItems;
     for (const AstSenTree* const senTreep : staticTreeps) {
         for (const AstSenItem* senItemp = senTreep->sensesp(); senItemp;
@@ -121,18 +122,18 @@ void invertAndMergeSenTreeMap(
 // explicit member-read edges carry payload changes through addIfaceMemberDomains.
 // Adding every payload trigger to a binding read makes unrelated members wake it.
 std::vector<AstSenTree*> findTriggeredIface(const AstVarScope* const vscp,
-                                         const VirtIfaceTriggers::VscpSensMap& vscpToSens) {
+                                            const VirtIfaceTriggers::VscpSensMap& vscpToSens) {
     std::vector<AstSenTree*> result;
     const auto it = vscpToSens.find(vscp);
     if (it != vscpToSens.end()) result.push_back(it->second);
     return result;
 }
 
-using IfaceMemberDomains = std::map<V3Order::VirtIfaceMember, std::vector<AstSenTree*>,
-                                    V3Order::VirtIfaceMemberLess>;
+using IfaceMemberDomains
+    = std::map<V3Order::VirtIfaceMember, std::vector<AstSenTree*>, V3Order::VirtIfaceMemberLess>;
 
 IfaceMemberDomains makeIfaceMemberDomains(const VirtIfaceTriggers::VscpSensMap& sensitivities,
-                                         const VirtIfaceTriggers& triggers) {
+                                          const VirtIfaceTriggers& triggers) {
     IfaceMemberDomains result;
     for (const auto& entry : triggers.m_triggers) {
         const auto it = sensitivities.find(entry.m_vscp);
@@ -143,7 +144,7 @@ IfaceMemberDomains makeIfaceMemberDomains(const VirtIfaceTriggers::VscpSensMap& 
 }
 
 void addIfaceMemberDomains(const V3Order::VirtIfaceMemberReads& reads,
-                          const IfaceMemberDomains& domains, std::vector<AstSenTree*>& out) {
+                           const IfaceMemberDomains& domains, std::vector<AstSenTree*>& out) {
     for (const auto& read : reads) {
         const auto it = domains.find(read);
         if (it != domains.end()) out.insert(out.end(), it->second.begin(), it->second.end());
@@ -160,8 +161,7 @@ public:
         if (!m_types.emplace(dtypep, false).second) return m_types.at(dtypep);
         bool covered = false;
         if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
-            covered = basicp->keyword().isIntNumeric() || basicp->isDouble()
-                      || basicp->isString();
+            covered = basicp->keyword().isIntNumeric() || basicp->isDouble() || basicp->isString();
         } else if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, DynArrayDType)
                    || VN_IS(dtypep, QueueDType)) {
             covered = covers(dtypep->subDTypep());
@@ -183,9 +183,10 @@ public:
 };
 
 // Bound comparison/copy cost while observing concrete coroutine-written module state.
-std::vector<AstVarScope*> findCoroutineModuleValues(
-    const std::vector<const LogicByScope*>& lbsps, ValueChangeCoverage& coverage,
-    const std::set<const AstVarScope*>& alreadyCovered) {
+std::vector<AstVarScope*>
+findCoroutineModuleValues(const std::vector<const LogicByScope*>& lbsps,
+                          ValueChangeCoverage& coverage,
+                          const std::set<const AstVarScope*>& alreadyCovered) {
     static constexpr int kMaxValueBits = 128;
     std::vector<AstVarScope*> result;
     std::unordered_set<const AstVarScope*> seen;
@@ -198,15 +199,15 @@ std::vector<AstVarScope*> findCoroutineModuleValues(
                 AstVarScope* const vscp = refp->varScopep();
                 AstVar* const varp = vscp->varp();
                 if (!varp->isWrittenBySuspendable() || varp->isFuncLocal()
-                    || !VN_IS(vscp->scopep()->modp(), Module)
-                    || alreadyCovered.count(vscp)) return;
+                    || !VN_IS(vscp->scopep()->modp(), Module) || alreadyCovered.count(vscp))
+                    return;
                 const AstNodeDType* const dtypep = vscp->dtypep()->skipRefp();
                 const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
                 const bool isReal = basicp && basicp->isDouble();
                 if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
-                    || VN_IS(dtypep, QueueDType)
-                    || (!dtypep->isIntegralOrPacked() && !isReal)
-                    || dtypep->width() > kMaxValueBits || !coverage.covers(dtypep)) return;
+                    || VN_IS(dtypep, QueueDType) || (!dtypep->isIntegralOrPacked() && !isReal)
+                    || dtypep->width() > kMaxValueBits || !coverage.covers(dtypep))
+                    return;
                 // Lookup-only deduplication preserves first AST encounter order in output.
                 if (seen.emplace(vscp).second) result.push_back(vscp);
             });
@@ -215,13 +216,13 @@ std::vector<AstVarScope*> findCoroutineModuleValues(
     return result;
 }
 
-std::map<const AstVarScope*, AstSenTree*> makeCoroutineValueDomains(
-    const std::vector<AstVarScope*>& vscps, const TriggerKit& trigKit,
-    uint32_t firstIndex, AstVarScope* const trigVscp) {
+std::map<const AstVarScope*, AstSenTree*>
+makeCoroutineValueDomains(const std::vector<AstVarScope*>& vscps, const TriggerKit& trigKit,
+                          uint32_t firstIndex, AstVarScope* const trigVscp) {
     std::map<const AstVarScope*, AstSenTree*> result;
     for (size_t index = 0; index < vscps.size(); ++index) {
         result.emplace(vscps[index], trigKit.newExtraTriggerSenTree(
-                                       trigVscp, firstIndex + static_cast<uint32_t>(index)));
+                                         trigVscp, firstIndex + static_cast<uint32_t>(index)));
     }
     return result;
 }
@@ -633,8 +634,7 @@ void normalizeRealValueTrigger(const TriggerKit& trigKit, AstVarScope* const vsc
     AstNodeExpr* const lhsp = comparep->lhsp()->unlinkFrBack();
     AstNodeExpr* const rhsp = comparep->rhsp()->unlinkFrBack();
     FileLine* const flp = samplep->fileline();
-    samplep->rhsp(new AstNeq{flp, new AstRealToBits{flp, lhsp},
-                             new AstRealToBits{flp, rhsp}});
+    samplep->rhsp(new AstNeq{flp, new AstRealToBits{flp, lhsp}, new AstRealToBits{flp, rhsp}});
     VNDeleter deleter;
     deleter.pushDeletep(comparep);
 }
@@ -651,8 +651,7 @@ class ModuleValueWrites final : public VNVisitor {
     std::unordered_map<const AstVarScope*, std::vector<AstAssign*>> m_writers;
     std::unordered_set<const AstVarScope*> m_unsupported;
     std::unordered_set<const AstAssign*> m_seen;
-    using IfaceMemberNames
-        = std::unordered_map<const AstIface*, std::unordered_set<std::string>>;
+    using IfaceMemberNames = std::unordered_map<const AstIface*, std::unordered_set<std::string>>;
     IfaceMemberNames m_sourceNames;
     IfaceMemberNames m_indirectNames;
     std::unordered_set<const AstAssign*> m_conditionalWrites;
@@ -735,8 +734,7 @@ class ModuleValueWrites final : public VNVisitor {
     void visit(AstNode* const nodep) override { iterateChildren(nodep); }
 
 public:
-    ModuleValueWrites(const std::vector<AstVarScope*>& sources,
-                      const std::vector<AstNode*>& roots)
+    ModuleValueWrites(const std::vector<AstVarScope*>& sources, const std::vector<AstNode*>& roots)
         : m_stdContentp{v3Global.rootp()->stdPackagep()
                             ? v3Global.rootp()->stdPackagep()->fileline()->contentp()
                             : nullptr} {
@@ -786,8 +784,8 @@ public:
             // or complex RHS calculations, or read storage whose reset was suppressed.
             // An old-value read in combinational or NBA post logic would add feedback
             // ordering edges. Only coroutine writers can use the conditional form.
-            if (m_conditionalWrites.count(assignp)
-                && !sourcep->varp()->noReset() && !sourcep->varp()->noCReset()
+            if (m_conditionalWrites.count(assignp) && !sourcep->varp()->noReset()
+                && !sourcep->varp()->noCReset()
                 && (VN_IS(assignp->rhsp(), Const) || VN_IS(assignp->rhsp(), VarRef))) {
                 AstNodeExpr* oldp = new AstVarRef{assignp->fileline(), sourcep, VAccess::READ};
                 AstNodeExpr* valuep = assignp->rhsp()->cloneTree(false);
@@ -799,7 +797,7 @@ public:
                     }
                 }
                 markp = new AstIf{assignp->fileline(),
-                    new AstNeq{assignp->fileline(), oldp, valuep}, markp};
+                                  new AstNeq{assignp->fileline(), oldp, valuep}, markp};
                 assignp->addHereThisAsNext(markp);
             } else {
                 assignp->addNextHere(markp);
@@ -813,8 +811,7 @@ public:
 // All comparisons precede previous-value updates, which read disjoint snapshots.
 void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targetp,
                                  const std::vector<AstAssign*>& samples, bool accumulate,
-                                 AstVarScope* const accumulateVscp,
-                                 AstCFunc* const initp,
+                                 AstVarScope* const accumulateVscp, AstCFunc* const initp,
                                  const std::vector<AstNode*>& writerRoots) {
     if (samples.empty()) return;
     struct WordValues final {
@@ -860,9 +857,8 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
         updatep->unlinkFrBack();
         ++guardedCopies;
         UASSERT_OBJ(!values.bits[bit], samplep, "Duplicate module value trigger");
-        values.bits[bit] = accumulate
-            ? VN_AS(samplep->rhsp(), Or)->rhsp()->unlinkFrBack()
-            : samplep->rhsp()->unlinkFrBack();
+        values.bits[bit] = accumulate ? VN_AS(samplep->rhsp(), Or)->rhsp()->unlinkFrBack()
+                                      : samplep->rhsp()->unlinkFrBack();
         values.mask |= uint64_t{1} << bit;
         samplep->unlinkFrBack();
         deleter.pushDeletep(samplep);
@@ -873,7 +869,8 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
     }
     V3Stats::addStat("Scheduling, Module snapshot guarded copies", guardedCopies);
     V3Stats::addStat("Scheduling, Module snapshot compact names", guardedCopies);
-    V3Stats::addStat("Scheduling, Module snapshot guarded words", guardedCopies ? words.size() : 0);
+    V3Stats::addStat("Scheduling, Module snapshot guarded words",
+                     guardedCopies ? words.size() : 0);
     std::vector<AstVarScope*> sources;
     std::unordered_map<const AstVarScope*, size_t> sourceUses;
     for (const auto& entry : words) {
@@ -904,14 +901,14 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
             if (accumulateVscp) {
                 // Before resumption replace only the owned bits. After resumption retain
                 // pending bits, including changes already observed at the earlier sample.
-                AstNodeExpr* const retainedp = new AstAnd{
-                    flp, pendingp->cloneTreePure(false),
-                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
+                AstNodeExpr* const retainedp
+                    = new AstAnd{flp, pendingp->cloneTreePure(false),
+                                 new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
                 pendingp = new AstCond{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ},
                                        pendingp, retainedp};
             } else if (!accumulate) {
                 pendingp = new AstAnd{flp, pendingp,
-                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
+                                      new AstConst{flp, AstConst::Unsized64{}, ~values.mask}};
             }
             packedp->rhsp(new AstOr{flp, pendingp, packedp->rhsp()->unlinkFrBack()});
         }
@@ -919,48 +916,49 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
         // Comparisons still run at every original sampling point. Zero owned
         // bits prove each private snapshot already has its current SV value.
         // Pending post-resume bits can only cause additional harmless copies.
-        AstNodeExpr* changedp = new AstArraySel{
-            flp, new AstVarRef{flp, targetp, VAccess::READ}, static_cast<int>(word)};
+        AstNodeExpr* changedp = new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::READ},
+                                                static_cast<int>(word)};
         if (values.mask != ~uint64_t{0}) {
-            changedp = new AstAnd{flp, changedp,
-                new AstConst{flp, AstConst::Unsized64{}, values.mask}};
+            changedp
+                = new AstAnd{flp, changedp, new AstConst{flp, AstConst::Unsized64{}, values.mask}};
         }
         AstNode* copiesp = nullptr;
         for (AstAssign* const updatep : values.updates) {
             copiesp = AstNode::addNextNull(copiesp, updatep);
         }
-        wordStmtsp = AstNode::addNextNull(wordStmtsp,
-            new AstIf{flp,
-                new AstNeq{flp, changedp, new AstConst{flp, AstConst::Unsized64{}, 0}},
-                copiesp});
+        wordStmtsp = AstNode::addNextNull(
+            wordStmtsp,
+            new AstIf{flp, new AstNeq{flp, changedp, new AstConst{flp, AstConst::Unsized64{}, 0}},
+                      copiesp});
         // A large word can amortize the flag reads; leave small words on the direct path.
         static constexpr size_t kMinimumDirtyWordSources = 8;
-        const bool trackWrites = accumulateVscp
-            && values.sources.size() >= kMinimumDirtyWordSources
-            && std::all_of(values.sources.begin(), values.sources.end(),
-                [&](const AstVarScope* const sourcep) {
-                    return sourceUses.at(sourcep) == 1 && writers.canTrack(sourcep);
-                });
+        const bool trackWrites
+            = accumulateVscp && values.sources.size() >= kMinimumDirtyWordSources
+              && std::all_of(values.sources.begin(), values.sources.end(),
+                             [&](const AstVarScope* const sourcep) {
+                                 return sourceUses.at(sourcep) == 1 && writers.canTrack(sourcep);
+                             });
         if (trackWrites) {
             AstNodeExpr* dirtyp = nullptr;
             for (AstVarScope* const sourcep : values.sources) {
                 AstVarScope* const flagp = writers.track(
                     sourcep, initp, "__VmoduleSampleDirty" + cvtToStr(dirtySources++));
                 AstNodeExpr* const refp = new AstVarRef{flp, flagp, VAccess::READ};
-                dirtyp = dirtyp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, dirtyp, refp})
-                               : refp;
+                dirtyp
+                    = dirtyp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, dirtyp, refp}) : refp;
                 wordStmtsp = AstNode::addNextNull(wordStmtsp, util::setVar(flagp, 0));
             }
             AstNode* idleStmtsp = nullptr;
             AstNodeExpr* const oldp = new AstArraySel{
                 flp, new AstVarRef{flp, targetp, VAccess::READ}, static_cast<int>(word)};
             AstNodeStmt* const clearp = new AstAssign{
-                flp, new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE},
-                                     static_cast<int>(word)},
-                new AstAnd{flp, oldp,
-                    new AstConst{flp, AstConst::Unsized64{}, ~values.mask}}};
-            idleStmtsp = new AstIf{flp,
-                new AstLogNot{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ}}, clearp};
+                flp,
+                new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE},
+                                static_cast<int>(word)},
+                new AstAnd{flp, oldp, new AstConst{flp, AstConst::Unsized64{}, ~values.mask}}};
+            idleStmtsp = new AstIf{
+                flp, new AstLogNot{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ}},
+                clearp};
             wordStmtsp = new AstIf{flp, dirtyp, wordStmtsp, idleStmtsp};
             ++dirtyWords;
         }
@@ -977,8 +975,8 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
 void shareModuleValueTriggers(AstNetlist* const netlistp, AstCFunc* const beforep,
                               AstCFunc* const afterp, AstVarScope* const targetp,
                               const std::vector<AstAssign*>& samples,
-                              const std::vector<AstAssign*>& lateSamples,
-                              AstCFunc* const initp, const std::vector<AstNode*>& writerRoots) {
+                              const std::vector<AstAssign*>& lateSamples, AstCFunc* const initp,
+                              const std::vector<AstNode*>& writerRoots) {
     UASSERT_OBJ(afterp && samples.size() == lateSamples.size(), beforep,
                 "Shared module samples require both sampling points");
     VNDeleter deleter;
@@ -995,13 +993,12 @@ void shareModuleValueTriggers(AstNetlist* const netlistp, AstCFunc* const before
         latep->unlinkFrBack();
         deleter.pushDeletep(latep);
     }
-    AstCFunc* const sharedp
-        = util::makeTopFunction(netlistp, "_eval_module_value_samples", false);
+    AstCFunc* const sharedp = util::makeTopFunction(netlistp, "_eval_module_value_samples", false);
     sharedp->dontCombine(true);
     sharedp->noLife(true);
     FileLine* const flp = sharedp->fileline();
-    AstVar* const argp = new AstVar{flp, VVarType::BLOCKTEMP, "__Vaccumulate",
-                                   netlistp->findBitDType()};
+    AstVar* const argp
+        = new AstVar{flp, VVarType::BLOCKTEMP, "__Vaccumulate", netlistp->findBitDType()};
     argp->funcLocal(true);
     argp->direction(VDirection::INPUT);
     sharedp->addArgsp(argp);
@@ -1013,9 +1010,9 @@ void shareModuleValueTriggers(AstNetlist* const netlistp, AstCFunc* const before
         AstCCall* const callp = new AstCCall{flp, sharedp};
         callp->dtypeSetVoid();
         callp->addArgsp(accumulate ? new AstConst{flp, AstConst::BitTrue{}}
-                                  : new AstConst{flp, AstConst::BitFalse{}});
-        AstNode* const restp = callerp->stmtsp()
-                                  ? callerp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+                                   : new AstConst{flp, AstConst::BitFalse{}});
+        AstNode* const restp
+            = callerp->stmtsp() ? callerp->stmtsp()->unlinkFrBackWithNext() : nullptr;
         callerp->addStmtsp(callp->makeStmt());
         if (restp) callerp->addStmtsp(restp);
     };
@@ -1047,7 +1044,8 @@ AstAssign* addPostResumeValueAssignment(const TriggerKit& trigKit, AstCFunc* con
 void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
                                     const VirtIfaceTriggers& virtIfaceTriggers,
                                     uint32_t firstIndex, const TriggerKit& trigKit,
-                                    bool clearEvents, AstCFunc* const postResumeValueFuncp = nullptr,
+                                    bool clearEvents,
+                                    AstCFunc* const postResumeValueFuncp = nullptr,
                                     const std::set<const AstVarScope*>* coveredp = nullptr) {
     uint32_t index = firstIndex;
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
@@ -1069,8 +1067,7 @@ void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
             if (!dtypep || !dtypep->isEvent()) continue;
             FileLine* const flp = entry.m_vscp->fileline();
             AstCMethodHard* const clearp
-                = new AstCMethodHard{flp,
-                                     new AstVarRef{flp, entry.m_vscp, VAccess::WRITE},
+                = new AstCMethodHard{flp, new AstVarRef{flp, entry.m_vscp, VAccess::WRITE},
                                      VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
             trigKit.compBasep()->addStmtsp(clearp->makeStmt());
@@ -1097,8 +1094,8 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
 
     // Gather the relevant sensitivity expressions and create the trigger kit
     const auto& senTreeps = getSenTreesUsedBy({&comb, &hybrid});
-    const TriggerKit trigKit = TriggerKit::create(netlistp, initFuncp, senExprBulider, {},
-                                                  senTreeps, {}, "stl", extraTriggers, true, false);
+    const TriggerKit trigKit = TriggerKit::create(
+        netlistp, initFuncp, senExprBulider, {}, senTreeps, {}, "stl", extraTriggers, true, false);
 
     // Remap sensitivities (comb has none, so only do the hybrid)
     remapSensitivities(hybrid, trigKit.mapVec());
@@ -1221,9 +1218,9 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
     // Gather the relevant sensitivity expressions and create the trigger kit
     std::vector<const AstSenTree*> senTreeps = getSenTreesUsedBy({&logic});
     senTreeps.insert(senTreeps.end(), icoChangeSenTreeps.begin(), icoChangeSenTreeps.end());
-    const TriggerKit trigKit = TriggerKit::create(netlistp, initFuncp, senExprBuilder, {},
-                                                  senTreeps, {}, "ico", extraTriggers, false,
-                                                  false);
+    const TriggerKit trigKit
+        = TriggerKit::create(netlistp, initFuncp, senExprBuilder, {}, senTreeps, {}, "ico",
+                             extraTriggers, false, false);
     std::ignore = senExprBuilder.getAndClearResults();
 
     if (dpiExportTriggerVscp) {
@@ -1248,9 +1245,8 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
         = dpiExportTriggerVscp
               ? trigKit.newExtraTriggerSenTree(trigKit.vscp(), dpiExportTriggerIndex)
               : nullptr;
-    const auto& vifVscpToSensIco
-        = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
-                                                        trigKit.vscp());
+    const auto& vifVscpToSensIco = referencedVirtIfaceTriggers.makeVscpToSensMap(
+        trigKit, firstVifTriggerIndex, trigKit.vscp());
 
     const IfaceMemberDomains memberDomainsIco
         = makeIfaceMemberDomains(vifVscpToSensIco, referencedVirtIfaceTriggers);
@@ -1274,11 +1270,11 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
             // Add other triggers
             if (varp->isWrittenByDpi()) out.push_back(dpiExportTriggered);
             if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
-                const auto& ifaceTriggered
-                    = findTriggeredIface(vscp, vifVscpToSensIco);
+                const auto& ifaceTriggered = findTriggeredIface(vscp, vifVscpToSensIco);
                 out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
             }
-        }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+        },
+        [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
             addIfaceMemberDomains(reads, memberDomainsIco, out);
         });
     util::splitCheck(icoFuncp);
@@ -1420,8 +1416,8 @@ void createEval(AstNetlist* netlistp,  //
             // Resumed processes can write after the initial trigger sample. Update
             // exact value domains before Active logic, and preserve them for NBA.
             if (postResumeValueFuncp) {
-                triggeredWorkp = AstNode::addNext(
-                    triggeredWorkp, util::callVoidFunc(postResumeValueFuncp));
+                triggeredWorkp
+                    = AstNode::addNext(triggeredWorkp, util::callVoidFunc(postResumeValueFuncp));
                 triggeredWorkp = AstNode::addNext(
                     triggeredWorkp, trigKit.newOrIntoCall(nbaKit.m_vscp, actKit.m_vscp));
             }
@@ -1437,13 +1433,13 @@ void createEval(AstNetlist* netlistp,  //
                 // process::resume(). The Active loop condition already accounts for this case.
                 AstNodeStmt* untriggeredWorkp = createProcessResume();
                 if (postResumeValueFuncp) {
-                    untriggeredWorkp = AstNode::addNext(
-                        untriggeredWorkp, util::callVoidFunc(postResumeValueFuncp));
+                    untriggeredWorkp = AstNode::addNext(untriggeredWorkp,
+                                                        util::callVoidFunc(postResumeValueFuncp));
                     untriggeredWorkp = AstNode::addNext(
                         untriggeredWorkp, trigKit.newOrIntoCall(nbaKit.m_vscp, actKit.m_vscp));
                     if (actKit.m_funcp) {
-                        untriggeredWorkp = AstNode::addNext(
-                            untriggeredWorkp, util::callVoidFunc(actKit.m_funcp));
+                        untriggeredWorkp = AstNode::addNext(untriggeredWorkp,
+                                                            util::callVoidFunc(actKit.m_funcp));
                     }
                 }
                 ifp->addElsesp(untriggeredWorkp);
@@ -1821,8 +1817,8 @@ void schedule(AstNetlist* netlistp) {
 
     const VirtIfaceTriggers referencedVirtIfaceTriggers = virtIfaceTriggers.referencedBy(
         {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
-         &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba,
-         &logicReplicas.m_obs, &logicReplicas.m_react, &timingKit.m_lbs},
+         &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba, &logicReplicas.m_obs,
+         &logicReplicas.m_react, &timingKit.m_lbs},
         "act");
 
     ValueChangeCoverage valueChangeCoverage;
@@ -1839,9 +1835,9 @@ void schedule(AstNetlist* netlistp) {
                          - valueChangeCoveredVscps.size());
 
     const std::vector<AstVarScope*> coroutineValueVscps = findCoroutineModuleValues(
-        {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
-         &logicRegions.m_obs, &logicRegions.m_react, &logicReplicas.m_act,
-         &logicReplicas.m_nba, &logicReplicas.m_obs, &logicReplicas.m_react},
+        {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
+         &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba, &logicReplicas.m_obs,
+         &logicReplicas.m_react},
         valueChangeCoverage, valueChangeCoveredVscps);
     for (AstVarScope* const vscp : coroutineValueVscps) valueChangeCoveredVscps.emplace(vscp);
     V3Stats::addStat("Scheduling, 'act' coroutine module value-change domains",
@@ -1875,10 +1871,9 @@ void schedule(AstNetlist* netlistp) {
     allStaticSenTreeps.insert(allStaticSenTreeps.end(), preTreeps.begin(), preTreeps.end());
     const TriggerKit::SenItemSchedulerMap timingOnlySchedulers
         = getTimingOnlySchedulers(allStaticSenTreeps, timingKit.m_lbs);
-    const TriggerKit trigKit
-        = TriggerKit::create(netlistp, staticp, senExprBuilder, preTreeps, senTreeps,
-                             timingOnlySchedulers, "act", extraTriggers, false,
-                             v3Global.usesTiming());
+    const TriggerKit trigKit = TriggerKit::create(netlistp, staticp, senExprBuilder, preTreeps,
+                                                  senTreeps, timingOnlySchedulers, "act",
+                                                  extraTriggers, false, v3Global.usesTiming());
 
     // Add post updates from the timing kit
     if (timingKit.m_postUpdates) trigKit.compBasep()->addStmtsp(timingKit.m_postUpdates);
@@ -1886,17 +1881,19 @@ void schedule(AstNetlist* netlistp) {
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
     }
-    AstCFunc* const postResumeValueFuncp = valueChangeCoveredVscps.empty()
-        ? nullptr : util::makeTopFunction(netlistp, "_eval_triggers_post_resume", false);
+    AstCFunc* const postResumeValueFuncp
+        = valueChangeCoveredVscps.empty()
+              ? nullptr
+              : util::makeTopFunction(netlistp, "_eval_triggers_post_resume", false);
     addVirtIfaceTriggerAssignments(netlistp, staticp, referencedVirtIfaceTriggers,
-                                   firstVifTriggerIndex, trigKit, true,
-                                   postResumeValueFuncp, &valueChangeCoveredVscps);
+                                   firstVifTriggerIndex, trigKit, true, postResumeValueFuncp,
+                                   &valueChangeCoveredVscps);
     std::vector<AstAssign*> moduleSamples;
     std::vector<AstAssign*> modulePostSamples;
     for (size_t index = 0; index < coroutineValueVscps.size(); ++index) {
-        trigKit.addValueChangeTriggerAssignment(
-            netlistp, staticp, coroutineValueVscps[index],
-            firstCoroutineValueIndex + static_cast<uint32_t>(index));
+        trigKit.addValueChangeTriggerAssignment(netlistp, staticp, coroutineValueVscps[index],
+                                                firstCoroutineValueIndex
+                                                    + static_cast<uint32_t>(index));
         normalizeRealValueTrigger(trigKit, coroutineValueVscps[index]);
         moduleSamples.push_back(VN_AS(trigKit.compBasep()->stmtsp(), Assign));
         modulePostSamples.push_back(addPostResumeValueAssignment(trigKit, postResumeValueFuncp));
@@ -1904,17 +1901,18 @@ void schedule(AstNetlist* netlistp) {
     if (!moduleSamples.empty()) {
         std::vector<AstNode*> writerRoots{netlistp};
         std::unordered_set<AstNode*> seenRoots{netlistp};
-        for (const LogicByScope* const lbsp : {
-                 &logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
-                 &logicRegions.m_obs, &logicRegions.m_react, &logicReplicas.m_act,
-                 &logicReplicas.m_nba, &logicReplicas.m_obs, &logicReplicas.m_react,
-                 &timingKit.m_lbs, &logicClasses.m_postponed}) {
+        for (const LogicByScope* const lbsp :
+             {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
+              &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba,
+              &logicReplicas.m_obs, &logicReplicas.m_react, &timingKit.m_lbs,
+              &logicClasses.m_postponed}) {
             for (const auto& entry : *lbsp) {
                 if (seenRoots.emplace(entry.second).second) writerRoots.push_back(entry.second);
             }
         }
         shareModuleValueTriggers(netlistp, trigKit.compBasep(), postResumeValueFuncp,
-                                 trigKit.vscp(), moduleSamples, modulePostSamples, staticp, writerRoots);
+                                 trigKit.vscp(), moduleSamples, modulePostSamples, staticp,
+                                 writerRoots);
     }
     if (postResumeValueFuncp) util::splitCheck(postResumeValueFuncp);
     util::splitCheck(trigKit.compBasep());
@@ -1933,8 +1931,7 @@ void schedule(AstNetlist* netlistp) {
     remapSensitivities(logicReplicas.m_act, trigKit.mapVec());
     remapSensitivities(timingKit.m_lbs, trigKit.mapVec());
     timingKit.createRegistry(netlistp, staticp, trigKit.vscp());
-    const TimingKit::RemappedDomains actTimingDomains
-        = timingKit.remapDomains(trigKit.mapVec());
+    const TimingKit::RemappedDomains actTimingDomains = timingKit.remapDomains(trigKit.mapVec());
 
     // Create the inverse map from trigger ref AstSenTree to original AstSenTree
     V3Order::TrigToSenMap trigToSenAct;
@@ -1947,9 +1944,8 @@ void schedule(AstNetlist* netlistp) {
               ? trigKit.newExtraTriggerSenTree(trigKit.vscp(), dpiExportTriggerIndex)
               : nullptr;
 
-    const auto& vifVscpToSensAct
-        = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
-                                                        trigKit.vscp());
+    const auto& vifVscpToSensAct = referencedVirtIfaceTriggers.makeVscpToSensMap(
+        trigKit, firstVifTriggerIndex, trigKit.vscp());
 
     const auto coroutineValueDomainsAct = makeCoroutineValueDomains(
         coroutineValueVscps, trigKit, firstCoroutineValueIndex, trigKit.vscp());
@@ -1957,21 +1953,20 @@ void schedule(AstNetlist* netlistp) {
         = makeIfaceMemberDomains(vifVscpToSensAct, referencedVirtIfaceTriggers);
     AstCFunc* const actFuncp = V3Order::order(
         netlistp, {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigToSenAct,
-        "act", false, false, [&](const AstVarScope* vscp, std::vector<AstSenTree*>& out) {
+        "act", false, false,
+        [&](const AstVarScope* vscp, std::vector<AstSenTree*>& out) {
             // Complete value-storage comparisons cover every coroutine write.
             // Retain object mutation, event and opaque-storage timing domains.
-            if (!valueChangeCoveredVscps.count(vscp)) {
-                out = actTimingDomains.get(vscp);
-            }
+            if (!valueChangeCoveredVscps.count(vscp)) { out = actTimingDomains.get(vscp); }
             const auto valueIt = coroutineValueDomainsAct.find(vscp);
             if (valueIt != coroutineValueDomainsAct.end()) out.push_back(valueIt->second);
             if (vscp->varp()->isWrittenByDpi()) out.push_back(dpiExportTriggeredAct);
             if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
-                const auto& ifaceTriggered
-                    = findTriggeredIface(vscp, vifVscpToSensAct);
+                const auto& ifaceTriggered = findTriggeredIface(vscp, vifVscpToSensAct);
                 out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
             }
-        }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+        },
+        [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
             addIfaceMemberDomains(reads, memberDomainsAct, out);
         });
     util::splitCheck(actFuncp);
@@ -1996,9 +1991,8 @@ void schedule(AstNetlist* netlistp) {
             = dpiExportTriggerVscp
                   ? trigKit.newExtraTriggerSenTree(trigVscp, dpiExportTriggerIndex)
                   : nullptr;
-        const auto& vifVscpToSens
-            = referencedVirtIfaceTriggers.makeVscpToSensMap(trigKit, firstVifTriggerIndex,
-                                                            trigVscp);
+        const auto& vifVscpToSens = referencedVirtIfaceTriggers.makeVscpToSensMap(
+            trigKit, firstVifTriggerIndex, trigVscp);
 
         const auto coroutineValueDomains = makeCoroutineValueDomains(
             coroutineValueVscps, trigKit, firstCoroutineValueIndex, trigVscp);
@@ -2010,20 +2004,18 @@ void schedule(AstNetlist* netlistp) {
             [&](const AstVarScope* vscp, std::vector<AstSenTree*>& out) {
                 // Complete value-storage comparisons cover every coroutine write.
                 // Retain object mutation, event and opaque-storage timing domains.
-                if (!valueChangeCoveredVscps.count(vscp)) {
-                    out = timingDomains.get(vscp);
-                }
+                if (!valueChangeCoveredVscps.count(vscp)) { out = timingDomains.get(vscp); }
                 const auto valueIt = coroutineValueDomains.find(vscp);
                 if (valueIt != coroutineValueDomains.end()) out.push_back(valueIt->second);
                 if (vscp->varp()->isWrittenByDpi()) out.push_back(dpiExportTriggered);
                 if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
-                    const auto& ifaceTriggered
-                        = findTriggeredIface(vscp, vifVscpToSens);
+                    const auto& ifaceTriggered = findTriggeredIface(vscp, vifVscpToSens);
                     out.insert(out.end(), ifaceTriggered.begin(), ifaceTriggered.end());
                 }
-            }, [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
-            addIfaceMemberDomains(reads, memberDomains, out);
-        });
+            },
+            [&](const V3Order::VirtIfaceMemberReads& reads, std::vector<AstSenTree*>& out) {
+                addIfaceMemberDomains(reads, memberDomains, out);
+            });
 
         return {trigVscp, funcp};
     };

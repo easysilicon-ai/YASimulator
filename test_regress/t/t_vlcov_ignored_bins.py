@@ -24,8 +24,8 @@ def point(name, line, kind=''):
     filename = 'excluded_bins.sv' if kind else source
     hier = 'tb.excluded_' + kind if kind else 'tb.cg'
     return (f'\001f\002{filename}\001l\002{line}\001t\002covergroup'
-            f'\001page\002v_covergroup/demo\001h\002{hier}\001bin\002{name}'
-            + (f'\001bin_type\002{kind}' if kind else ''))
+            f'\001page\002v_covergroup/demo\001h\002{hier}\001bin\002{name}' +
+            (f'\001bin_type\002{kind}' if kind else ''))
 
 
 counts = {
@@ -52,7 +52,8 @@ log = test.obj_dir + '/vlcov.log'
 init_log(log)
 context = vlcov_run_context(test, log, test.obj_dir + '/vlcov.tmp')
 run_vlcov(context, 'summary before merge', args=['--report', 'summary', first])
-run_vlcov(context, 'summary and hierarchy after merge',
+run_vlcov(context,
+          'summary and hierarchy after merge',
           args=['--report', 'summary,hier', '--write', merged, first, second])
 run_vlcov(context, 'rank ignores diagnostic bins', args=['--rank', first, second])
 test.files_identical(log, test.golden_filename)
@@ -68,15 +69,20 @@ with open(merged, encoding='utf8') as stream:
 if actual != counts:
     test.error('Merged database lost or changed excluded-bin counters')
 
-test.run(cmd=[os.environ['VERILATOR_ROOT'] + '/bin/verilator_coverage',
-              '--write-info', test.obj_dir + '/coverage.info', merged], verilator_run=True)
+test.run(cmd=[
+    os.environ['VERILATOR_ROOT'] + '/bin/verilator_coverage', '--write-info',
+    test.obj_dir + '/coverage.info', merged
+],
+         verilator_run=True)
 with open(test.obj_dir + '/coverage.info', encoding='utf8') as stream:
     if 'excluded_bins.sv' in stream.read():
         test.error('Excluded covergroup bins leaked into LCOV coverage')
 
 # An excluded bin's source file need not exist for source annotation.
-test.run(cmd=[os.environ['VERILATOR_ROOT'] + '/bin/verilator_coverage',
-              '--annotate', test.obj_dir + '/annotated', '--annotate-points', merged],
+test.run(cmd=[
+    os.environ['VERILATOR_ROOT'] + '/bin/verilator_coverage', '--annotate',
+    test.obj_dir + '/annotated', '--annotate-points', merged
+],
          verilator_run=True)
 test.file_grep(test.obj_dir + '/annotated/coverage_source.sv', 'Second bin')
 

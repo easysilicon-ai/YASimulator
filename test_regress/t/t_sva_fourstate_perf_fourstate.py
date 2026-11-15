@@ -15,8 +15,7 @@ test.top_filename = 't/t_sva_fourstate_perf.v'
 test.compile(
     make_main=False,
     verilator_flags2=[
-        '--fourstate', '--exe', 't/t_sva_fourstate_perf.cpp', '-CFLAGS',
-        '-DVL_FOURSTATE_BENCH',
+        '--fourstate', '--exe', 't/t_sva_fourstate_perf.cpp', '-CFLAGS', '-DVL_FOURSTATE_BENCH',
         '-Wno-FUTURE'
     ],
 )

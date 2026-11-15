@@ -517,12 +517,12 @@ class DynScopeVisitor final : public VNVisitor {
                 // IEEE forbids this because the variable may outlive the procedure.  The
                 // dynamic frame above gives it a safe lifetime, so accept the extension used
                 // by commercial simulators while retaining a suppressible standards warning.
-                nodep->v3warn(
-                    NONSTD, "Writing to an "
-                                << nodep->varp()->verilogKwd() << " automatic variable of a "
-                                << (m_inFunc ? "function" : "task")
-                                << " after a timing control is non-standard "
-                                   "(IEEE 1800-2023 13.2.2)");
+                nodep->v3warn(NONSTD, "Writing to an "
+                                          << nodep->varp()->verilogKwd()
+                                          << " automatic variable of a "
+                                          << (m_inFunc ? "function" : "task")
+                                          << " after a timing control is non-standard "
+                                             "(IEEE 1800-2023 13.2.2)");
             }
             if (!framep->instance().initialized()) framep->createInstancePrototype();
             framep->captureVarInsert(nodep->varp());

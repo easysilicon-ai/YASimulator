@@ -50,8 +50,7 @@ class SampledVisitor final : public VNVisitor {
         if (const AstNullCheck* const nullp = VN_CAST(fromp, NullCheck)) fromp = nullp->lhsp();
         const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
         if (!refp) return false;
-        const AstClassRefDType* const dtypep
-            = VN_CAST(refp->dtypep()->skipRefp(), ClassRefDType);
+        const AstClassRefDType* const dtypep = VN_CAST(refp->dtypep()->skipRefp(), ClassRefDType);
         return dtypep && dtypep->classp()
                && dtypep->classp()->name().find("__VDynScope_") != string::npos;
     }

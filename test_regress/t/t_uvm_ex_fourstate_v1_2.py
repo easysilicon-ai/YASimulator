@@ -32,17 +32,22 @@ uvm_example.run_examples(test, [
     E("fourstate_factory",
       "simple/factory", ["packet_pkg.sv", "gen_pkg.sv", "env_pkg.sv", "test.sv"],
       vflags=FOURSTATE),
-    E("fourstate_sequence_brw", "simple/sequence/basic_read_write_sequence", ["top.sv"],
+    E("fourstate_sequence_brw",
+      "simple/sequence/basic_read_write_sequence", ["top.sv"],
       vflags=FOURSTATE),
     E("fourstate_tlm1_fifo", "simple/tlm1/fifo", ["test.sv"], vflags=FOURSTATE),
     E("fourstate_reg_model_coverage",
       "simple/registers/models/coverage", ["tb_run.sv"],
-      incdirs=[COMMON], vflags=FOURSTATE + ["--coverage-user"], coverage=True),
+      incdirs=[COMMON],
+      vflags=FOURSTATE + ["--coverage-user"],
+      coverage=True),
     E("fourstate_integrated_ubus",
       "integrated/ubus/examples", ["ubus_tb_top.sv"],
       incdirs=[os.path.join(EXROOT, "integrated", "ubus", "sv")],
       runsets=["+UVM_TESTNAME=test_2m_4s"],
-      defines=["+define+UVM_USE_RESOURCE_CONVERTER"], vflags=FOURSTATE),
-], use_dpi=False)
+      defines=["+define+UVM_USE_RESOURCE_CONVERTER"],
+      vflags=FOURSTATE),
+],
+                         use_dpi=False)
 
 test.passes()

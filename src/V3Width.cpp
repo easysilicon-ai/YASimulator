@@ -1383,8 +1383,8 @@ class WidthVisitor final : public VNVisitor {
                     AstNodeDType* const indexDTypep = nodep->findBitOrLogicDType(
                         minIndexWidth, minIndexWidth, nodep->bitp()->dtypep()->numeric(),
                         nodep->bitp()->dtypep()->isFourstate());
-                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), indexDTypep,
-                                    EXTEND_EXP, false /*NOWARN*/);
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), indexDTypep, EXTEND_EXP,
+                                    false /*NOWARN*/);
                 }
             }
         }
@@ -2739,7 +2739,8 @@ class WidthVisitor final : public VNVisitor {
                     AstArraySel* const selp
                         = new AstArraySel{flp, nodep->lhsp()->cloneTreePure(false), i};
                     AstNodeExpr* const countp = new AstCountOnes{flp, selp};
-                    sump = sump ? static_cast<AstNodeExpr*>(new AstAdd{flp, sump, countp}) : countp;
+                    sump
+                        = sump ? static_cast<AstNodeExpr*>(new AstAdd{flp, sump, countp}) : countp;
                 }
                 UASSERT_OBJ(sump, nodep, "Unpacked array has no elements");
                 nodep->replaceWith(sump);
@@ -7218,9 +7219,7 @@ class WidthVisitor final : public VNVisitor {
             }
         }
 
-        if (nodep->hasDType() && nodep->dtypep()->isEvent()) {
-            v3Global.setAssignsEvents();
-        }
+        if (nodep->hasDType() && nodep->dtypep()->isEvent()) { v3Global.setAssignsEvents(); }
     }
 
     void visit(AstRSRule* nodep) override {

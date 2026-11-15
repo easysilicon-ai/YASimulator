@@ -40,16 +40,16 @@ generalizations do not block the higher-value work ahead of them:
    per-attempt locals and match items, implication/repetition endpoint
    multiplicity, `disable iff`, abort controls, and strong end-of-simulation
    outcomes.
-2. Close common sampled-value and four-state behavior, then validate the exact
+1. Close common sampled-value and four-state behavior, then validate the exact
    assertion and cover constructs used by the downloaded RTL/UVM projects.
-3. Finish less common property composition, procedural activation, recursive
+1. Finish less common property composition, procedural activation, recursive
    forms, `expect`, and external assertion APIs where project or differential
    tests demonstrate demand.
-4. General nonlinear multi-clock composition comes late. The already-supported
+1. General nonlinear multi-clock composition comes late. The already-supported
    linear `##0`/`##1` clock handoffs and destination-clock sampling remain
    mandatory regressions, but arbitrary clock flow through nonlinear operands
    is not a near-term blocker.
-5. Remaining sequence endpoint-method generalization comes last. Existing
+1. Remaining sequence endpoint-method generalization comes last. Existing
    `.triggered`/`.matched` behavior remains tested; nonlinear/multi-clock method
    composition and uncommon activation contexts are deferred until the more
    widely used semantics above are complete.
@@ -70,7 +70,7 @@ generalizations do not block the higher-value work ahead of them:
 Priority rule: finish common single-clock assertion semantics and the shapes
 used by the downloaded RTL/UVM projects before long-tail language combinations.
 During development, keep not-yet-lowered legal shapes on explicit, tested
-`Unsupported` diagnostics rather than silently approximating them.  Those
+`Unsupported` diagnostics rather than silently approximating them. Those
 diagnostics are interim containment, not the completion state: legal IEEE
 forms in the Stage 2/3 scope must ultimately execute with the specified
 semantics.
@@ -129,31 +129,31 @@ high implementation cost. The already supported common linear cross-clock and
 ### Four-state residual issues tracked by SVA development
 
 The passing focused four-state regressions prove only the documented whitelist.
-They do not yet make `--fourstate` a complete SystemVerilog four-state model.  The
+They do not yet make `--fourstate` a complete SystemVerilog four-state model. The
 following issues remain explicit acceptance blockers or deferred boundaries:
 
 - **Representative-design performance:** the known-value four-state Fastfwd
   model is about 7.8 times slower than its two-state model, above the frozen
-  five-times single-workload gate.  The smaller P11 workload measures 1.44 times
+  five-times single-workload gate. The smaller P11 workload measures 1.44 times
   simulation time, 1.90 times generated model source, an 80-byte final executable
-  increase, and no measurable runtime RSS increase.  Correctness is accepted for
+  increase, and no measurable runtime RSS increase. Correctness is accepted for
   this checkpoint; representative performance is not.
 - **Benchmark coverage:** the P11 B0/B1/B2/B3 checkpoint is only one workload.
   The wider benchmark matrix and a fresh latest-compiler Fastfwd measurement are
   still required before accepting the performance architecture.
 - **Container coverage:** one-dimensional dynamic arrays, queues, associative
-  arrays, and packed aggregate elements are covered.  Nested dynamically sized
+  arrays, and packed aggregate elements are covered. Nested dynamically sized
   containers and other nested unpacked container shapes remain outside the
   verified contract.
-- **Net and primitive semantics:** same-strength resolution is covered.  Unequal
+- **Net and primitive semantics:** same-strength resolution is covered. Unequal
   drive strength, complex tristate expressions, `tran`/`rtran`, MOS primitives,
   `trireg`, and UDP behavior remain unsupported or unverified.
 - **External X/Z transport:** VPI and supported DPI-C/hierarchical interfaces
-  preserve X versus Z.  Top-level non-VPI X/Z injection, DPI open arrays, and
+  preserve X versus Z. Top-level non-VPI X/Z injection, DPI open arrays, and
   dynamically sized compound DPI shapes remain open.
 - **Tool integrations:** SystemC, save/restore, SAIF, SDF/`specify`, and automatic
   toggle/expression/FSM four-state coverage combinations are not in the accepted
-  whitelist.  Automatic line coverage is supported.
+  whitelist. Automatic line coverage is supported.
 - **Language breadth:** operators and storage shapes not named in the Stage 3
   whitelist, including four-state `case matches`, require either executable
   semantics or an early clean Unsupported diagnostic; they must never silently
@@ -162,17 +162,17 @@ following issues remain explicit acceptance blockers or deferred boundaries:
   suite with exact assert/cover action counts and EOS outcomes is still open.
 - **Project revalidation:** Fastfwd and AXI4 AVIP passed earlier project gates, but
   all downloaded projects have not yet been rerun after the latest four-state
-  changes.  A passing repository regression is necessary but does not replace
+  changes. A passing repository regression is necessary but does not replace
   those external-project gates.
 
 The latest complete repository regression after these changes passed 6948 tests,
-failed 0, and skipped 148 in 65 minutes 53 seconds.  This closes the outstanding
+failed 0, and skipped 148 in 65 minutes 53 seconds. This closes the outstanding
 two-state compatibility regression checkpoint, but not the four-state acceptance
 items above.
 
 ### Remaining common-use SVA priorities
 
-This list is intentionally narrower than every legal IEEE composition.  It ranks
+This list is intentionally narrower than every legal IEEE composition. It ranks
 the remaining gaps by expected use in RTL and verification environments; general
 nonlinear multi-clock composition and uncommon sequence-method contexts remain last.
 
@@ -188,7 +188,7 @@ nonlinear multi-clock composition and uncommon sequence-method contexts remain l
    single-endpoint implication tree and preserves child-property payload and
    vacuity. Local clocks, nonlinear named sequences, multi-endpoint nested
    implications, and placement inside general property operators remain open.
-2. **Temporal operands of bounded `always`/`s_always`:** fixed-linear, direct
+1. **Temporal operands of bounded `always`/`s_always`:** fixed-linear, direct
    finite materializable sequence, finite sequence-`or`/`and`/`intersect`/`within`, and
    single-outcome implication forms are supported, as are direct supported `until`, `eventually`,
    and `nexttime`
@@ -196,26 +196,26 @@ nonlinear multi-clock composition and uncommon sequence-method contexts remain l
    outcomes. Exact repetition, finite ranged paths, sequence-`or` branches, both parallel
    operands, and every legal `within` placement clone attempt-local payload before ordered match
    items. General nonlinear property trees and other multi-endpoint compositions remain open.
-3. **Nonlinear `first_match` with match items:** finite linear and several ranged
-   forms work.  Match-item payload on an unbounded or arbitrarily nested operand is
-   still unsupported.  This matters for dynamic-delay/repeat SVA idioms that capture
+1. **Nonlinear `first_match` with match items:** finite linear and several ranged
+   forms work. Match-item payload on an unbounded or arbitrarily nested operand is
+   still unsupported. This matters for dynamic-delay/repeat SVA idioms that capture
    a counter in a local variable.
-4. **Local payload through unbounded composition:** common finite `within`,
+1. **Local payload through unbounded composition:** common finite `within`,
    `and`, `intersect`, repetition, implication, and followed-by paths are covered.
    Unbounded nested `within`/branch/repetition combinations can still reject a legal
    property rather than carrying one payload record per endpoint.
-5. **General sequence operands of `eventually`/`s_eventually`:** fixed delay,
+1. **General sequence operands of `eventually`/`s_eventually`:** fixed delay,
    finite range, sequence `or`, finite repetition, and their common implication
-   forms execute.  Arbitrary unbounded nonlinear operands remain open.  Direct
+   forms execute. Arbitrary unbounded nonlinear operands remain open. Direct
    delayed-sequence eventually cancellation is now a focused regression: a killed
    attempt must not publish a phantom strong failure, weak success, or cover hit at
    end of simulation.
-6. **Nonlinear `expect`:** linear, finite-ranged, repetition, sequence `or`/`and`,
+1. **Nonlinear `expect`:** linear, finite-ranged, repetition, sequence `or`/`and`,
    finite `within`/`intersect`, and common clock handoffs block and resume correctly.
-   Unbounded nonlinear expressions remain unsupported.  `expect` is useful in
+   Unbounded nonlinear expressions remain unsupported. `expect` is useful in
    procedural testbenches but less common than concurrent assertions.
-7. **Exact lifecycle for static-NFA assertions through Assertion VPI:** object
-   discovery, metrics, control, and process-backed exact attempts work.  Static-NFA
+1. **Exact lifecycle for static-NFA assertions through Assertion VPI:** object
+   discovery, metrics, control, and process-backed exact attempts work. Static-NFA
    lifecycle/step callbacks still reject exact-attempt registration because the
    compact state representation merges attempt identity.
 
@@ -261,17 +261,17 @@ During development, run the directly affected SVA tests first. Before declaring
 a stage complete:
 
 1. Run all SVA/property/sequence/assertion regressions.
-2. Run formatting and static checks required by `AGENTS.md`.
-3. Run the full `make test` regression.
-4. Run AXI4 AVIP `axi4_back_to_back_write_read_test` with 130 transactions; the
+1. Run formatting and static checks required by `AGENTS.md`.
+1. Run the full `make test` regression.
+1. Run AXI4 AVIP `axi4_back_to_back_write_read_test` with 130 transactions; the
    Verilator simulation time must remain below 270 seconds on the established
    benchmark setup.
-5. Differentially run new semantics on VCS where available and record action
+1. Differentially run new semantics on VCS where available and record action
    counts and end-of-simulation behavior, not only process exit status.
-6. Compile and simulate the real `assert`/`cover` assets in the downloaded
+1. Compile and simulate the real `assert`/`cover` assets in the downloaded
    fastfwd, AXI/UVM, Pulpino SPI, I3C, AXI Matrix, and OpenTitan candidates that
    actually contain SVA.
-7. Implement and pass the clause-mapped self-checking suite derived from the
+1. Implement and pass the clause-mapped self-checking suite derived from the
    official IEEE/Accellera material. The matrix must contain at least 100
    distinct semantic test points; parser-only acceptance does not count as a
    passing semantic test.
@@ -286,6 +286,7 @@ a stage complete:
   windows, branch-local payload, implication vacuity, exhaustion, asynchronous
   cancellation, declaration initialization, one strong EOS action per root
   attempt, and dedicated endpoint-expansion limit diagnostics.
+
 - 2026-09-06: Added finite sequence-`and` operands to process-owned bounded
   `always`/`s_always`, both directly and below a single-cycle implication. Each
   bounded-window child starts an independent parallel endpoint schedule; the two
@@ -294,6 +295,7 @@ a stage complete:
   children, property declaration initialization, implication vacuity, asynchronous
   cancellation, one strong EOS failure per root attempt, and a dedicated Cartesian
   endpoint expansion-limit diagnostic.
+
 - 2026-09-06: Extended the independently disabled named-property sequence-`or`
   producer with direct unbounded ranged leaves. Every endpoint from the open
   branch starts its own consequence alongside fixed or finitely expanded
@@ -302,6 +304,7 @@ a stage complete:
   outcomes, direct and implication-wrapped property calls, cancellation before
   and after an endpoint, assertion kill, and an open producer at EOS. The open
   producer publishes no fabricated aggregate outcome when it has not completed.
+
 - 2026-09-06: Enabled a finite sequence-`or` antecedent whose fixed-linear or
   finitely endpoint-expanded branches live inside an independently disabled
   named property. The existing branch endpoint producer now owns each
@@ -314,6 +317,7 @@ a stage complete:
   initially disabled initialization, direct and implication-wrapped property
   calls, and assertion kill. Other open nonlinear endpoint producers remain a
   clean Unsupported boundary.
+
 - 2026-09-06: Extended independently disabled named properties to direct
   unbounded ranged antecedents. The existing endpoint producer now remains
   owned by the nested activation race, clones property locals for every match,
@@ -326,6 +330,7 @@ a stage complete:
   finite-to-unbounded nesting, initial disable, active cancellation, assertion
   kill, and EOS with no endpoint. Sequence-`or` and other nonlinear unbounded
   antecedents remain clean Unsupported boundaries.
+
 - 2026-09-06: Added finite ranged-antecedent implications inside independently
   disabled named properties. Each matching endpoint now owns a clone of every
   property, nested-property, and named-sequence local before starting its child
@@ -337,6 +342,7 @@ a stage complete:
   cancellation after a child has started, and initially-disabled initializer
   suppression. The later unbounded implementation reuses the same endpoint
   frames while retaining an open producer until cancellation or EOS.
+
 - 2026-09-06: Extended independently disabled named-property activation from a
   fixed single outcome to a finite ranged sequence outcome. The range searches
   its candidates inside the nested activation frame, succeeds at the first
@@ -348,6 +354,7 @@ a stage complete:
   cancellation, direct and implication use, property `or`/`not`, and cover
   actions. Unbounded ranges remain separate work because their EOS rules are
   different.
+
 - 2026-09-06: Extended an independently disabled nested property's body from a
   fixed sequence to a fixed single-endpoint implication tree. The implication
   lowering now starts recursively instantiated child properties at the actual
@@ -357,6 +364,7 @@ a stage complete:
   initializer suppression have exact action counts. The later finite
   ranged-antecedent implementation extends this activation model without
   collapsing endpoint multiplicity.
+
 - 2026-09-06: Added fixed-linear named-sequence calls below an independently
   disabled nested property. Sequence local variables now join the explicit
   property activation frame instead of the ambient substitution vector, while
@@ -369,6 +377,7 @@ a stage complete:
   ranged named sequence remained a generated Unsupported case and no longer
   left a stale reference
   that triggers a post-diagnostic internal error.
+
 - 2026-09-06: Generalized nested named-property activation through a fixed-linear
   wrapper with its own property-local state. Property calls are now instantiated
   recursively after their actuals are specialized: each call site contributes
@@ -380,6 +389,7 @@ a stage complete:
   asynchronous cancellation, and suppression of every initializer when the
   wrapper starts disabled. Local clocks and multi-endpoint nested implications
   remain explicit boundaries.
+
 - 2026-09-06: Extended an implication consequence that calls a named property
   with its own `disable iff`. Each nested activation now allocates an automatic
   frame for property-local variables and `local input` formals, runs declaration
@@ -391,6 +401,7 @@ a stage complete:
   outcome. The executable regression uses adjacent overlapping starts to prove
   independent payloads, checks initializer suppression, ordinary failure and
   cover actions, wrapper forwarding, cancellation, and strong/weak EOS counts.
+
 - 2026-09-06: Added finite sequence-`or` operands to process-owned bounded
   `always[m:n]`/`s_always[m:n]`, both directly, as a per-window implication consequence,
   and with the bounded always itself below a single-cycle implication.
@@ -400,6 +411,7 @@ a stage complete:
   branches across adjacent offsets, branch-local match-item values, ordinary rejection, sibling
   cancellation, and one strong EOS action despite several pending child processes. Endpoint
   expansion over `--assert-unroll-limit` has a dedicated clean diagnostic.
+
 - 2026-09-06: Extended process-owned bounded `always[m:n]`/`s_always[m:n]`
   operands to direct finite sequence materialization. Exact consecutive repetition
   and finite ranged paths now run in an independent automatic payload frame for
@@ -407,6 +419,7 @@ a stage complete:
   sibling cancellation, declaration initialization, and ordered match-item state
   have exact executable checks. Unbounded, goto/nonconsecutive, multiclock, and
   general nonlinear operands remain explicit boundaries.
+
 - 2026-09-06: Added process-owned bounded `always[m:n]`/`s_always[m:n]` operands
   for direct supported `until`, `eventually`, and `nexttime` properties. Every
   window offset launches an independent coroutine under one root attempt; the
@@ -419,6 +432,7 @@ a stage complete:
   preserve these temporal nodes for AssertPre rather than embedding an `AstPExpr`
   below `AstPropAlways`. General nonlinear/multi-endpoint window operands remain
   the explicit Unsupported boundary.
+
 - 2026-09-05: Added a process-owned lowering for match-item/property-local payload
   flowing from a single-cycle implication antecedent into a direct
   `nexttime[n]`/`s_nexttime[n]` consequence. A 64-bit automatic wait counter keeps
@@ -432,6 +446,7 @@ a stage complete:
   scan and execution of all 28 regression drivers whose source or driver names four-state
   behavior also passes, including hierarchy diagnostics, containers, DPI, functions,
   ports/nets, VPI/force, wide values, sampled history, and exact X/Z system functions.
+
 - 2026-09-05: Added a process-owned lowering for match-item/property-local payload
   flowing from a single-cycle implication antecedent into a finite Boolean
   `always`/`s_always` consequence. The first prototype exposed shared nested-fork
@@ -444,6 +459,7 @@ a stage complete:
   `$assertkill`, abort, the Werror compiler build, and warning-message coverage pass.
   A fresh 28-driver four-state focused gate also passes; the option remains
   experimental until its wider Stage 3 acceptance gates are complete.
+
 - 2026-09-05: Extended the exact four-state storage path to packed struct,
   packed union, and packed-array elements inside dynamic arrays, queues, and
   associative arrays. The mask container keeps one packed mask value per
@@ -456,6 +472,7 @@ a stage complete:
   round trip now also proves the IEEE-legal single-bit `logic` import/export
   function return, packed struct/union arguments, and multidimensional fixed
   unpacked arguments in both C-to-SV and SV-to-C directions.
+
 - 2026-09-05: Added an exact four-state DPI-C bridge for imports and exports.
   External signatures remain standard `svLogic`/`svLogicVecVal`; hidden internal
   unknown/Z arguments never leak into the C ABI. Scalar logic, narrow and wide
@@ -466,35 +483,39 @@ a stage complete:
   and packed logical equality correctly lets a known mismatch dominate unrelated
   X/Z bits. The compiler Werror build, the DPI round trip, and the focused wide,
   dynamic, and unpacked four-state regressions pass.
+
 - 2026-09-05: Extended the experimental four-state mask path through packed net
   outputs, inout pins, ordinary tri nets, and interface/modport contributions.
   Same-strength resolution now retains active X contributions, ignores Z-only
-  drivers, and produces X for known-zero/known-one conflicts.  A self-checking
+  drivers, and produces X for known-zero/known-one conflicts. A self-checking
   port regression covers parent-to-child and child-to-parent transport, child
   readback, known-plus-Z, X-plus-Z, conflicting known drivers, fully undriven Z,
-  and equivalent interface resolution.  All 85 tristate/four-state drivers and
-  all 21 sampled-value drivers pass.  Fresh project gates also pass without
+  and equivalent interface resolution. All 85 tristate/four-state drivers and
+  all 21 sampled-value drivers pass. Fresh project gates also pass without
   source compatibility edits: Fastfwd builds in 36.12 s and runs `tc001`/
   `tc0f1` in 0.74/0.46 s, AXI Matrix produces `{{19,22},{43,50}}`, and both
-  OpenTitan TL-UL extractions pass.  AXI4 AVIP builds in 21.27 s and completes
+  OpenTitan TL-UL extractions pass. AXI4 AVIP builds in 21.27 s and completes
   the 65-write/65-read back-to-back test with 130/130 transactions passing in
   220.12 s (91.88 CPU seconds), below the 270 s gate.
+
 - 2026-09-05: Removed the remaining module-expression restriction on packed
-  four-state function returns.  A function call used in a continuous
+  four-state function returns. A function call used in a continuous
   assignment or module input connection now yields one atomic value/X-mask/
-  Z-mask snapshot at its exact expression position.  The same expression-local
+  Z-mask snapshot at its exact expression position. The same expression-local
   lowering handles side-effecting `$onehot`, `$onehot0`, `$countones`, and
   `$countbits` arguments in instance pins without executing an index, source,
-  or control expression twice.  The new executable regression checks exact X/Z
+  or control expression twice. The new executable regression checks exact X/Z
   transport through a child module, dynamic X/Z function inputs, concurrent
-  covers, and once-only side effects.  All 18 focused four-state drivers, all
+  covers, and once-only side effects. All 18 focused four-state drivers, all
   43 IEEE A/B drivers, and the diagnostic coverage test pass.
+
 - 2026-09-05: Completed call-site specialization for untyped property and
-  sequence formals.  Each use is width/type checked against its own actuals
+  sequence formals. Each use is width/type checked against its own actuals
   after parameter and interface elaboration; nested property-to-sequence and
   sequence-to-sequence forwarding keeps independently rebound automatic
-  payload.  Parameterized-interface `$bits` cases and the adjacent nested,
+  payload. Parameterized-interface `$bits` cases and the adjacent nested,
   ranged, first-match, and OpenTitan-style payload regressions pass.
+
 - 2026-09-04: Replaced the former `$sampled`-in-`disable iff` rejection with a
   clocked sampled proxy for process-backed assertions. A sampled true value
   cancels all live attempts, while a pulse that starts and ends between two
@@ -502,6 +523,7 @@ a stage complete:
   checks one canceled liveness attempt, one ordinary completion, and one
   between-clock pulse that would fail if the implementation used the raw
   asynchronous expression.
+
 - 2026-09-04: Revalidated the real-project gates after the ANSI net
   redeclaration, class-member NBA, four-state VPI, and force/release changes.
   Fastfwd was compiled from its original sources without compatibility copies;
@@ -510,6 +532,7 @@ a stage complete:
   produced `{{19,22},{43,50}}`. AXI4 AVIP compiled in 22.67 s and completed the
   back-to-back write/read test in 226.95 s: 65/65 writes, 65/65 reads, and
   130/130 total transactions passed with no UVM error or fatal.
+
 - 2026-09-04: Extended VPI force/release to preserve compiler-generated
   four-state X/Z masks. Forced reads now select the value, unknown mask, and Z
   mask together for packed variables, continuously driven nets, wide values,
@@ -518,6 +541,7 @@ a stage complete:
   Release restores a continuous driver immediately, while procedural storage
   retains the forced state until its next assignment. All 17 focused
   four-state drivers and 12 adjacent ordinary force/VPI-force drivers pass.
+
 - 2026-09-04: Exposed compiler-generated four-state X/Z mask storage through VPI
   without adding the hidden masks as user-visible variables. Scalar, vector,
   binary, octal, hexadecimal, decimal, and integer access now preserves the
@@ -527,6 +551,7 @@ a stage complete:
   ordinary payload so an X-to-Z transition is observable. The focused VPI test,
   adjacent four-state tests, existing VPI get/put/force tests, and Assertion VPI
   regression pass.
+
 - 2026-09-04: Preserved source-order, lazy, once-only evaluation for side-effecting
   procedural four-state `case`, `casez`, `casex`, and `case inside` selectors and
   items. The generated match tree now captures ordinary values and X/Z masks at
@@ -536,33 +561,37 @@ a stage complete:
   impure four-state function results, short-circuiting, and each bit-vector
   system function as an item. The compiler Werror build, focused four-state
   tests, ordinary case call-count tests, and warning-message coverage pass.
+
 - 2026-09-04: Extended exact four-state `$onehot`, `$onehot0`, `$countones`, and
   `$countbits` evaluation into `wait` conditions whose value, dynamic index, or
-  control expression has side effects.  Lifted value/index snapshots now remain
+  control expression has side effects. Lifted value/index snapshots now remain
   inside the condition expression, so every scheduler re-evaluation refreshes
   the ordinary value and X/Z masks together instead of observing a stale
-  pre-wait temporary or executing the source twice.  All four executable wait
+  pre-wait temporary or executing the source twice. All four executable wait
   forms, the adjacent dynamic four-state system-function suite, `$countbits`
-  single-evaluation test, and warning-coverage distribution test pass.  Impure
+  single-evaluation test, and warning-coverage distribution test pass. Impure
   procedural case-item expressions remain a separately tested Unsupported
   event-control/sensitivity forms remain an explicitly tested boundary.
+
 - 2026-09-04: Corrected the lifetime check for nonblocking assignments to non-static
-  class members.  The object member has object storage and is a legal NBA target;
-  it must not be rejected as an automatic stack variable.  A two-object regression
+  class members. The object member has object storage and is a legal NBA target;
+  it must not be rejected as an automatic stack variable. A two-object regression
   proves that each update is deferred and committed to the correct receiver.
   Verilator now also merges a matching module-body net redeclaration with its ANSI
   net port while retaining errors for variable/net conflicts and duplicate internal
-  declarations.  A fresh Fastfwd build uses the original `nprs_sram_agent.sv` and
-  `ff_rob_ctrl.v` with no compatibility source copies.  The clean build completes in
+  declarations. A fresh Fastfwd build uses the original `nprs_sram_agent.sv` and
+  `ff_rob_ctrl.v` with no compatibility source copies. The clean build completes in
   39.17 s; `tc001` and `tc0f1` pass in 1.06 s and 0.46 s respectively, with zero UVM
   errors or fatals.
+
 - 2026-09-04: Preserved the source arity and single-evaluation semantics of
-  `$countbits`.  The AST and runtime now carry one, two, or three real control
+  `$countbits`. The AST and runtime now carry one, two, or three real control
   expressions instead of cloning a missing control into unused operand slots.
   Immediate assertion truth conversion also applies exact four-state reduction
-  semantics to multi-bit expressions.  The focused four-state suite, all 44 IEEE
-  A/B drivers, warning-message coverage, and project gates pass.  AXI4 AVIP
+  semantics to multi-bit expressions. The focused four-state suite, all 44 IEEE
+  A/B drivers, warning-message coverage, and project gates pass. AXI4 AVIP
   completed 65 writes and 65 reads with 130/130 transactions passing in 235.38 s.
+
 - 2026-09-04: Implemented impure packed four-state function returns without
   changing SystemVerilog evaluation order. Each call captures the ordinary
   return plus X/Z masks in one expression-local operation; V3LiftExpr now gives
@@ -575,6 +604,7 @@ a stage complete:
   task has returned. The Werror compiler build and 23 adjacent four-state,
   procedural assertion, assertion-control, liveness, VPI, and OpenTitan payload
   drivers pass.
+
 - 2026-09-04: Relaxed the four-state `$onehot`, `$onehot0`, and `$countones`
   lowering according to the purity of the derived unknown-mask expression,
   rather than rejecting every side effect in the source value. A two-state
@@ -585,6 +615,7 @@ a stage complete:
   indices remain clean Unsupported because both value and mask need the index
   until a shared value/mask snapshot tuple is implemented. The Werror compiler
   build and all thirteen four-state regression drivers pass.
+
 - 2026-09-03: Added an explicit `FIRST_ALL_TIES` policy to the common finite
   parallel endpoint producer and routed `first_match` over finite sequence
   `and`, `intersect`, and `within` through it. The scheduler now discards later
@@ -597,6 +628,7 @@ a stage complete:
   `within` placements with values 25/26/27, and three delayed implication
   continuations with values 28/29/30. The Werror compiler build and ten adjacent
   first-match, parallel-sequence, payload, range, and negative drivers pass.
+
 - 2026-09-03: Corrected finite sequence-`or` under `first_match` to preserve all
   matches tied at the earliest endpoint, as required by IEEE 1800-2023 16.9.8.
   The previous implementation selected one tied branch by source order and
@@ -609,6 +641,7 @@ a stage complete:
   compiler produced only one match. The Werror compiler build and six adjacent
   positive/negative first-match, sequence, property, local-payload, and
   suspending-match-item drivers pass.
+
 - 2026-09-03: Extended single-clock `first_match` to a finite tree of
   fixed-linear sequence-`or` branches. The existing property-disjunction
   endpoint scheduler now supplies the earliest successful branch to the
@@ -621,6 +654,7 @@ a stage complete:
   unbounded branches remain a clean Unsupported boundary. The Werror build and
   six adjacent positive/negative sequence, property, local-payload, and
   match-item drivers pass.
+
 - 2026-09-03: Preserved X/Z masks through integral streaming concatenation.
   The value, unknown mask, and Z mask now undergo the same left- or right-stream
   permutation, including explicit slice sizes and packed values wider than 64
@@ -630,6 +664,7 @@ a stage complete:
   against the previous compiler because the mask path fell back to all-X. The
   Werror compiler build and the directly adjacent stream, dynamic-storage,
   unpacked-storage, and wide four-state regressions pass.
+
 - 2026-09-03: Extended the process-owned single-clock `first_match` lowering to
   direct match items on a simple operand and on the prefix and endpoint of one
   finite or unbounded linear range. The ranged prefix may itself be an
@@ -640,12 +675,12 @@ a stage complete:
   successful endpoint; failed range candidates execute no endpoint side
   effects; the earliest successful candidate executes its ordered items once,
   followed by the items attached to `first_match`. Automatic payload survives
-  across the search, overlapping attempts remain independent, and `disable
-  iff` cancels a suspended search without a later zombie match. Exact finite,
+  across the search, overlapping attempts remain independent, and `disable iff` cancels a suspended search without a later zombie match. Exact finite,
   unbounded, overlap, payload, side-effect-order, and cancellation tests pass,
   while deeper ranged endpoints and unbounded branching match-item shapes retain
   clean Unsupported diagnostics. The compiler Werror build and five adjacent
   positive/negative drivers pass.
+
 - 2026-09-03: Added exact four-state mask propagation for integral power
   operators. Known signed/unsigned base and exponent combinations now remain
   known, while an X/Z in either operand makes the entire arithmetic result X.
@@ -653,6 +688,7 @@ a stage complete:
   binary and now checks all four signedness combinations plus unknown base and
   exponent results. The compiler Werror build and five adjacent arithmetic and
   four-state drivers pass.
+
 - 2026-09-03: Extended four-state shadow storage to one-dimensional associative
   arrays of packed integral elements. Integral, string, and four-state keys;
   missing-element default X; known X/Z writes and overwrites; unknown-key read
@@ -662,6 +698,7 @@ a stage complete:
   plus `default` now keep value, unknown, and Z associative arrays synchronized.
   The compiler Werror build and 13 focused four-state and legacy associative-array
   regression drivers pass.
+
 - 2026-09-03: Extended four-state shadow storage to one-dimensional queues of
   packed integral elements. Default-X and `$`-relative element access, known and
   unknown indexed reads/writes, `push_front`/`push_back`, `insert`, indexed and
@@ -670,6 +707,7 @@ a stage complete:
   well as a discarded return value. A dedicated assertion/cover test checks
   exact X/Z identity and queue sizes after every mutation; the Werror compiler
   build passes.
+
 - 2026-09-03: Extended four-state shadow storage to one-dimensional dynamic
   arrays of packed integral elements. `new[n]`, `new[n](source)`, shrinking,
   `delete`, known and unknown indexed reads/writes, default-X elements, X/Z
@@ -679,6 +717,7 @@ a stage complete:
   the scalar two-state fallback, preventing a sampled dynamic-array mask from
   collapsing into an invalid `0.at(index)` expression. The Werror compiler
   build and all 18 focused four-state regression drivers pass.
+
 - 2026-09-03: Preserved exact Assertion VPI root-attempt identity through the
   recursive liveness-binary backend. Pending strong attempts now retain their
   original start time through end-of-simulation folding, publish one exact
@@ -686,6 +725,7 @@ a stage complete:
   user action without double-counting the same outcome. Inline and no-inline
   VPI tests distinguish three starts, two ordinary successes, and one EOS
   failure; the adjacent binary-liveness, kill, and strong-EOS tests pass.
+
 - 2026-09-03: Normalized generated X/Z masks as unsigned two-state bit vectors
   across the 64-bit/wide boundary, eliminating invalid `VlWide` to `QData`
   casts from mixed-width four-state equality and system-function lowering.
@@ -694,6 +734,7 @@ a stage complete:
   A new executable test covers 64/65/128/129-bit equality, mixed widths,
   `$isunknown`, `$countones`, `$countbits`, automatic task formals, concurrent
   assertions, and cover; six adjacent four-state families also pass.
+
 - 2026-09-03: Revalidated Stage 2/3 after fixed-unpacked four-state transport.
   The 39 IEEE A/B drivers pass, and all 160 matrix IDs are uniquely traceable
   from the matrix into test sources. The 25 focused `expect`, assertion-control,
@@ -706,6 +747,7 @@ a stage complete:
   generated AXI4 AVIP back-to-back write/read model builds in 26.01 s and
   completes 130/130 transactions in 230.74 s wall time (94.558 s CPU), below
   the 270 s gate.
+
 - 2026-09-03: Completed the post-format Stage 2/3 targeted gate. All 306
   assertion/property/sequence/SVA/`expect`/checker regression drivers pass
   against the rebuilt Werror compiler, with zero failures. Eight
@@ -716,6 +758,7 @@ a stage complete:
   newly added Python test drivers. The repository-wide Python gate still has
   pre-existing findings outside this change, and repository `cppcheck` needs
   its known baseline diagnostics interpreted separately.
+
 - 2026-09-03: Extended the four-state shadow representation to fixed unpacked
   arrays whose elements are packed integral values. One- and multi-dimensional
   element reads/writes, exact X/Z identity, unknown dynamic read indices,
@@ -726,37 +769,45 @@ a stage complete:
   now expands the shadow reset element-by-element instead of assigning a scalar
   mask to an unpacked array. Dynamic, associative, and queue storage remain
   outside this increment.
+
 - 2026-09-03: Revalidated the SVA-focused regression after the sequence-`and`
   plus `s_eventually` and nonconsecutive cover-sequence routing fixes: 305/305
   drivers passed with two outer jobs in 8 minutes 50 seconds. The legacy
   followed-by `_bad` test now checks genuinely illegal use in a sequence
   declaration; legal nesting under property `implies`/`iff` remains covered by
   executable outcome tests.
+
 - 2026-09-03: Preserved four-state truth for unary reduction `&`, `|`, and `^`.
   Reduction AND/OR now honor known controlling zero/one bits, while reduction
   XOR remains unknown whenever any input bit is X/Z. Exact assertion/cover
   counts exercise both controlling-known and unknown results.
+
 - 2026-09-03: Added exact X/Z-mask propagation through replication and dynamic
   packed selects. An unknown select index now marks the entire selected value X,
   while a known index still preserves the selected bit's distinct X/Z mask. All
   six focused four-state and sampled-value drivers pass.
+
 - 2026-09-03: Kept X/Z shadow storage coherent across packed bit- and part-select
   writes with constant or two-state dynamic indices. The same self-checking test
   now combines whole writes, an X bit write, a Z part write, and a dynamic Z bit
   write before checking exact case equality from an SVA cover property.
+
 - 2026-09-03: Extended the same packed shadow representation to packed structs,
   unions, and multidimensional packed arrays. Member aliases, nested member
   writes, automatic task capture, and pure function returns retain exact X
   versus Z identity without adding compound runtime state.
+
 - 2026-09-03: Made four-state dynamic-index writes atomic across value, unknown
   mask, and Z mask. A runtime-known logic index writes normally; an X/Z index
   guards out the original write as well as both shadows instead of corrupting an
   arbitrary payload-selected bit.
+
 - 2026-09-03: Preserved runtime `directive_type` expressions through global,
   exact-list, and hierarchy-lowered `$assertcontrol`. Inline and no-inline
   hierarchy tests prove that the runtime mask filters only the requested
   directive kind. Selecting the statement's own empty scope is now a valid
   no-op instead of a false unresolved-scope error.
+
 - 2026-09-03: Added process-owned binary outcome records for `implies`/`iff` whose
   operands are bounded or unbounded `eventually` and direct `until` variants.
   Each root attempt retains operand role, strong/weak EOS truth, and independent
@@ -767,55 +818,69 @@ a stage complete:
 
 - 2026-08-31: Added typed property/sequence formals and fixed AST-root formal
   substitution in both the NFA and PExpr inliners.
+
 - 2026-08-31: Added process-keyed bounded `eventually` tracking with separate
   pre-window and eligible sets. Finite-window and strong/weak EOS tests pass.
+
 - 2026-08-31: Fixed-delay linear sequence lowering inside `eventually` is under
   active verification; ranged and nonlinear nested sequences remain open.
+
 - 2026-09-01: Corrected `$past` history variables to static lifetime so timed
   forks read the current sampled history after resuming instead of a spawn-time
   capture. The linear fixed-delay `eventually` regression now passes.
+
 - 2026-09-01: Added finite boolean `eventually` NFA lowering, bound validation,
   and a clean unsupported boundary for process-valued `eventually` embedded in
   complex property expressions. The latter still requires the common dynamic
   outcome/attempt representation before it can be implemented correctly.
+
 - 2026-09-01: Expanded final validation to include real-project SVA assets and
   a 100+ point official-standard-derived self-checking suite.
+
 - 2026-09-01: Added direct finite `first_match` match-item lowering with a
   per-attempt payload frame, single-evaluation candidate caching, disable-epoch
   cancellation, and exact overlapping-attempt action counts.
+
 - 2026-09-01: Added dynamic named-sequence instantiation for fixed-linear local
   capture, including fresh locals for repeated/nested call sites and transitive
   property-to-property-to-sequence ownership. Property declarations are now
   cloned before nested inlining so call sites cannot share generated locals.
+
 - 2026-09-01: Added same-start sequence-`or` branch frames (including
   initialize-once property locals), direct implication-consequent
   `first_match`, and call-site sequence-local initialization. Delayed/general
   composite payload remains a clean Unsupported boundary. Invalid match-item
   tasks are diagnosed through transitive task calls without leaving malformed
   AST nodes.
+
 - 2026-09-01: Implemented exact `[*0]` concatenation rules and nondegeneracy
   diagnostics from IEEE 1800-2023 16.9.2.1/16.12.22, plus unbounded goto and
   finite/unbounded nonconsecutive range endpoint lowering. Added deterministic
   cover-count tests rather than inheriting implementation-specific random fail
   counts.
+
 - 2026-09-01: Added bounded recursive-property expansion for compile-time terminating
   local-formal recursion. Nested nonoverlapped implications now lower as one serial
   attempt process, and illegal unguarded, disabled, negated, and explicitly strong
   recursive forms receive IEEE 1800-2023 16.12.17 diagnostics.
+
 - 2026-09-01: Preserved the `local` qualifier on assertion formals and capture
   sequence `local input` actuals in independent automatic attempt frames. Added
   declaration-scope cloning for constant and nonconstant formal defaults, plus
   gated and explicitly clocked `$past` history.
+
 - 2026-09-01: Extended sequence-`or` attempt frames from same-start Boolean
   branches to finite fixed-linear branches. Match items on a multi-cycle branch
   now execute at that branch's endpoint, and simultaneous delayed/simple branch
   endpoints retain two outcomes and independent payload values. All 36 IEEE A/B
   drivers pass; AXI4 AVIP remains 130/130 in 245.45 s walltime (94.45 s CPU).
+
 - 2026-09-01: Added executable `expect` statements with one blocking attempt,
   next-clocking-event start, pass/fail/vacuous outcomes, finite-range earliest
   match and exhaustion, post-Observed resumption, and independent automatic
   task arguments. General nonlinear property expressions retain a clean
   Unsupported boundary.
+
 - 2026-09-01: Added sequence endpoint methods. `.triggered` reuses the internal
   cover-sequence endpoint event and retains its value through the current time
   slot. `.matched` publishes source endpoints in Reactive and consumes them at
@@ -823,10 +888,12 @@ a stage complete:
   and destination events do not produce an early match. Dedicated executable
   tests cover pulse lifetime, empty sequences, cross-clock persistence, exact
   one-shot consumption, and the simultaneous-clock boundary.
+
 - 2026-09-01: Added an executable project-derived regression for both
   sequence-local payload shapes in OpenTitan `tlul_assert`: fixed `##1`
   capture/compare and capture followed by `[->1] ##0`. Overlapping attempts,
   an arbitrary goto gap, and exact cover counts pass without shared locals.
+
 - 2026-09-01: Added linear multiclock sequence/property lowering. `##0` and
   overlapped implication accept a simultaneous destination-clock tick, while
   `##1` and nonoverlapped implication wait for a strictly subsequent tick.
@@ -836,6 +903,7 @@ a stage complete:
   explicit clocks override left to right, illegal cross-clock `##2` is a user
   error, and unsupported nonlinear compositions are rejected without an
   internal error.
+
 - 2026-09-01: Hardened multiclock lowering around clock-domain identity and
   precision. Strict handoffs compare global scheduler ticks, with a dedicated
   1 ps precision regression proving that 1.1 ns and 1.2 ns are distinct even
@@ -848,6 +916,7 @@ a stage complete:
   payload, and nonlinear multiclock composition remain assigned to the planned
   endpoint-producer implementation. Thirteen focused regressions and all 39
   IEEE A/B drivers pass after these changes.
+
 - 2026-09-01: Extended the dynamic multiclock path with unbounded first-success
   search for ordinary consequents, all-endpoint publication for finite ranged
   antecedents, and endpoint-preserving `sequence or` for cover sequences whose
@@ -855,6 +924,7 @@ a stage complete:
   time regressions. Also fixed a general `V3Assert` optimization that could
   hoist an assertion-on guard out of an `AstFork` branch and violate the AST's
   required `fork -> begin` shape. All 39 IEEE A/B drivers still pass.
+
 - 2026-09-01: Fixed `$assertkill` for process-backed `AstPExpr` attempts. Each
   controlled coroutine now has an RAII runtime registration, KILL disables all
   matching live processes outside the registry lock, and a launch-generation
@@ -862,6 +932,7 @@ a stage complete:
   to suppress only new attempts. The runtime dependency is compiled only for
   `VM_TIMING`, preserving `--no-timing` linkage. Dedicated kill, range-local,
   until, multiclock, and legacy assertion-control regressions pass.
+
 - 2026-09-01: Preserved assertion-control level/list syntax through the AST and
   added one runtime `VlAssertionState` per assertion instance. Exact assertion
   lists and hierarchical scope lists are resolved after elaboration, with
@@ -869,11 +940,13 @@ a stage complete:
   absolute paths, generated arrays, and controls originating in child modules
   have executable tests. Context-wide and selective controls share the same
   state, and selective KILL terminates only matching live PExpr processes.
+
 - 2026-09-01: Connected global UNIQUE, UNIQUE0, and PRIORITY assertion-type
   controls to generated `unique if`, `unique0 if`, and `priority case` checks.
   Each runtime test executes the same violation once while disabled and once
   while enabled, with exactly one report proving that the type mask is active.
   Selective hierarchy control for these implicit checks remains open.
+
 - 2026-09-01: Revalidated assertion-control changes against all 39 IEEE A/B
   drivers and the complete `t_assert_ctl*` group (61 focused drivers total).
   The hierarchy gate now runs both with normal inlining and with
@@ -883,12 +956,14 @@ a stage complete:
   AXI4 AVIP `axi4_back_to_back_write_read_test` completed 65 writes and 65
   reads with 130/130 passing in 250.93 s real time (97.49 s CPU), below the
   270 s performance gate.
+
 - 2026-09-01: Added per-instance assertion-control state for implicit
   `unique`, `unique0`, and `priority` checks. Hierarchical selectors and
   assertion-type masks now control these checks independently in sibling
   instances, in both inlined and `--fno-inline` models. The regression checks
   exact time/instance/type multiplicity while allowing harmless report-order
   differences.
+
 - 2026-09-01: Enabled fixed-length, single-endpoint sequence antecedents for
   `#-#` and `#=#`. Required sequence-step misses now produce non-vacuous
   followed-by failures; the right property starts at the endpoint or the next
@@ -898,6 +973,7 @@ a stage complete:
   fires in one time slot intentionally collapse to the event's observable
   triggered state. The 39 IEEE A/B drivers, 22 assertion-control drivers, and
   three followed-by drivers pass (64 focused drivers, no internal errors).
+
 - 2026-09-01: Accepted the IEEE sequence-declaration combination of local
   assertion variables followed by an explicit leading clock. The parser now
   retains both the declarations and `AstSClocked` body. An executable
@@ -909,6 +985,7 @@ a stage complete:
   (130/130) in 246.24 s external wall time, below the 270 s limit. Pulpino
   continues to produce the expected IEEE 1800-2023 19.5 diagnostic for its
   illegal enum coverage bin.
+
 - 2026-09-01: Added standard diagnostics around sequence endpoint methods.
   Applying `.triggered` or `.matched` to a sequence instance with an `input`
   or `inout` local-variable formal is now rejected under IEEE 1800-2023
@@ -917,6 +994,7 @@ a stage complete:
   whose ordinary typed actual references an automatic task value remains a
   clean Unsupported boundary: supporting it requires a per-invocation dynamic
   monitor, not a module-shared event.
+
 - 2026-09-01: Added process-backed temporal property `if`/`case` lowering for
   linear branches when an assertion has a pass action or the directive is a
   cover. Only the selected branch starts a continuation; a case with no
@@ -927,6 +1005,7 @@ a stage complete:
   focused test). Negation complements each selected pass/fail/vacuous outcome;
   nonlinear branch bodies retain clean Unsupported diagnostics pending the
   general endpoint representation.
+
 - 2026-09-01: Preserved vacuous versus nonvacuous pass outcomes for
   single-cycle implication assertions with action blocks. These assertions use
   the static NFA action split, so Boolean simplification cannot turn a vacuous
@@ -937,6 +1016,7 @@ a stage complete:
   EOS actions cannot be represented by a set-valued NFA. The directly related
   assert/property/sequence/SVA regression set closes at 254/254 after this
   ownership correction.
+
 - 2026-09-01: Added per-invocation endpoint monitors for `.triggered` when an
   ordinary typed sequence formal receives an automatic task actual. The event,
   lifetime flag, and continuous sequence-start loop live in the task's dynamic
@@ -946,6 +1026,7 @@ a stage complete:
   payload counts. Later checkpoints add automatic `.matched`, compound dynamic
   wait expressions, and multiple endpoint events in one wait. Function-context
   activation remains open.
+
 - 2026-09-01: Implemented procedural concurrent assertions with an independent
   explicit/default property clock. Each execution of the containing
   `initial`/`always` statement now launches one detached attempt and captures
@@ -954,6 +1035,7 @@ a stage complete:
   proves three exact passes after the source local is overwritten. Inferred-
   clock procedural assertions retain their existing in-place/static fast path.
   The 39 IEEE A/B drivers pass after this ownership split.
+
 - 2026-09-01: Accepted value-change clocking events in properties and sequence
   declarations. `@(clk)` now uses the scheduler's changed-event sensitivity
   instead of being rejected by an assertion-specific edge-only restriction.
@@ -961,6 +1043,7 @@ a stage complete:
   named sequence used as a property, and the same sequence used as an event
   control across six 0-to-1 and 1-to-0 changes. Time-zero activity is explicitly
   gated out so the test measures only the driven transitions.
+
 - 2026-09-01: Implemented `$sampled(...)` in `disable iff` for process-backed
   unbounded `s_eventually`. A clocked proxy converts the sampled condition into
   a legal value-change trigger for the cancellation epoch. Each attempt checks
@@ -970,6 +1053,7 @@ a stage complete:
   later independent attempt to pass exactly once. The complete 263-driver
   assert/property/sequence/SVA focused set passes after fixing declaration
   ordering for multiple eventually directives in one module.
+
 - 2026-09-01: Added a common fixed-linear sequence-`and` plan for both ordinary
   and property-local assertions. Boolean checks from both operands are grouped
   by assertion-clock offset, so the shorter successful operand remains live
@@ -979,12 +1063,14 @@ a stage complete:
   Exact tests cover three overlapping local-payload attempts plus immediate and
   delayed failures with and without locals. The 45-test SVA matrix/project
   focused regression passes.
+
 - 2026-09-01: Extended per-invocation `.triggered` monitors from a direct wait
   to compound waits. Rather than creating a global sensitivity expression that
   dereferences an inactive automatic frame, the generated process waits on its
   invocation-local event and rechecks the complete condition in the endpoint
   time slot. A two-endpoint regression proves `&& gate` remains blocked on the
   first endpoint and completes exactly once on the second.
+
 - 2026-09-01: Replaced module-shared done latches for a fixed-linear property
   conjunction of direct implications with one merged per-attempt schedule. The
   lowering accepts an arbitrarily nested conjunction tree rather than only one
@@ -997,6 +1083,7 @@ a stage complete:
   265-driver assert/property/sequence/SVA focused set passes. A fresh AXI4 AVIP
   build took 21.845 s and its 65-write/65-read test completed 130/130 in
   224.49 s real time (93.441 s Verilator CPU), below the 270 s gate.
+
 - 2026-09-01: Added nested expression inlining for unclocked, payload-free named
   properties, including formal substitution through multiple declaration
   levels. Clocked, disabled, strengthened, recursive, or property-local
@@ -1015,6 +1102,7 @@ a stage complete:
   the OR branches. The directly affected nine-test regression passes. The most
   recent fresh AXI4 AVIP checkpoint built in 21.941 s and completed 130/130 in
   223.67 s real time (92.606 s Verilator CPU).
+
 - 2026-09-01: Unified EOS accounting for process-backed explicit-strong
   properties with the runtime assertion-process registry already used by
   selective `$assertkill`. A finalizer queries live processes for the exact
@@ -1023,6 +1111,7 @@ a stage complete:
   SVA-126 regression without returning OR to the static NFA path whose
   all-branches-failed behavior is not multiplicity-safe. The current full
   assert/property/sequence/SVA targeted set passes 266/266.
+
 - 2026-09-01: Extended the per-attempt property-OR schedule with simple finite
   ranged branches. Each candidate endpoint is evaluated once and remains
   independent from mandatory fixed checks; a false early candidate keeps its
@@ -1033,12 +1122,14 @@ a stage complete:
   affected OR/range/multiplicity tests pass. A branch whose endpoint expansion
   exceeds `--assert-unroll-limit` now receives a clean Unsupported diagnostic;
   it cannot silently fall back to the set-valued NFA implementation.
+
 - 2026-09-01: Added a bounded fixed-path expansion for property-local payload
   across nested finite ranges. The expanded endpoints feed the existing
   per-attempt property-OR scheduler, preserving a later endpoint when an
   earlier endpoint matches but its continuation fails. Two adjacent attempts
   retain independent captured values for ranges nested in either the prefix or
   endpoint of a fixed concatenation.
+
 - 2026-09-01: Made every fixed property-OR/range path clone the enclosing
   attempt locals before evaluating ordered match items. A discriminating test
   writes one branch local before a sibling reads its own value on the same
@@ -1046,11 +1137,13 @@ a stage complete:
   two exact passes. Nested finite range endpoints now also carry their own
   match-item values into suffix checks. Unbounded repetition of payload-bearing
   variable endpoints remains a clean Unsupported boundary.
+
 - 2026-09-01: Re-ran the OpenTitan `tlul_assert`-derived local/match-item gate
   after the branch-frame change; it passes at 24 ps with no assertion failure.
   Rebuilt and ran the AXI Matrix `matmul_2x2_k2_tb` project using the current
   compiler; the expected accumulator matrix was produced and simulation
   finished at 105 ps (`real 0.89 s`).
+
 - 2026-09-01: Extended finite endpoint expansion through bounded consecutive
   repetition. Each repetition count generates the Cartesian product of fixed
   endpoint paths with an exact `##1` handoff, while both path count and total
@@ -1058,16 +1151,19 @@ a stage complete:
   checks two overlapping property-local attempts, exact pass/fail counts, and
   completion-cycle sum. Unbounded payload-bearing multi-cycle repetition stays
   on a clean Unsupported boundary.
+
 - 2026-09-01: Corrected finite range unroll accounting to use the inclusive
   endpoint count (`hi - lo + 1`). Nested Cartesian expansion now reports a
   dedicated `--assert-unroll-limit` diagnostic instead of falling through to a
   misleading assertion-local-variable message. A checked cumulative-offset
   preflight also rejects fixed schedules beyond 2,147,483,647 cycles before
   signed scheduling arithmetic can wrap.
+
 - 2026-09-01: Made `disable iff` actively cancel registered PExpr attempts on
   its asynchronous rising edge. EOS accounting now ignores killed processes,
   so a strong attempt disabled between assertion clocks and followed by
   immediate end of simulation produces no phantom failure.
+
 - 2026-09-01: Revalidated the final compiler with all 268
   assert/property/sequence/SVA-targeted regression drivers (268 PASS, 0 FAIL),
   Werror build, no-timing handling, and the five distribution/style gates.
@@ -1076,6 +1172,7 @@ a stage complete:
   produced the expected result in 0.36 s; AXI4 AVIP built in 21.84 s and its
   back-to-back write/read test completed 65 writes plus 65 reads, 130/130 pass,
   in 223.50 s real time (92.604 s Verilator CPU), below the 270 s hard gate.
+
 - 2026-09-01: Extended `cover sequence` endpoint enumeration beyond the static
   set-valued NFA boundary. A wide Boolean range now runs as one automatic
   per-attempt coroutine, so `a ##[1:300] b` preserves every overlapping
@@ -1089,6 +1186,7 @@ a stage complete:
   `--assert-unroll-limit` now has a dedicated `COVERIGN` diagnostic. Ten focused
   range/goto/payload/disable/control regressions plus cppstyle and whitespace
   checks pass.
+
 - 2026-09-01: Added a per-attempt endpoint producer for direct unbounded
   nonconsecutive implication antecedents. After the minimum accepted occurrence,
   `[=m:$]` publishes both later occurrences and every trailing non-occurrence
@@ -1097,6 +1195,7 @@ a stage complete:
   per-start oracle expected one. Exact `|->` counts are pass/fail 1/13, exact
   `|=>` counts are 1/10, and lower bound two produces 0/4. Twelve focused tests,
   the Werror build, style checks, and all 269 current SVA-targeted drivers pass.
+
 - 2026-09-01: Routed direct unbounded consecutive antecedents (`[*m:$]`, `[*]`,
   and `[+]`) to a per-attempt run-length producer. It consumes the attempt's
   start sample, publishes each endpoint at or above the lower bound, and
@@ -1107,12 +1206,14 @@ a stage complete:
   25,700,000-cycle antecedent while retaining the diagnostic for standalone
   static endpoint expansion.
   Fourteen focused tests, style checks, and all 270 SVA-targeted drivers pass.
+
 - 2026-09-01: Extended the same run-length producer to direct finite consecutive
   range antecedents. `[*m:n]` now publishes each endpoint from the lower through
   upper bound and stops immediately after the upper endpoint. The controlled
   `[*1:2]` oracle exposed three NFA pass actions instead of two; both `|->` and
   `|=>` now produce exact pass/fail 2/5. Sixteen focused repetition/range/control
   tests, style checks, and all 270 SVA-targeted drivers pass.
+
 - 2026-09-01: Extended the occurrence/trailing-window producers to finite goto
   and nonconsecutive range antecedents. `[->m:n]` stops after publishing the
   upper occurrence; `[=m:n]` continues publishing trailing false samples at the
@@ -1120,6 +1221,7 @@ a stage complete:
   count changed from the NFA's 5 to the oracle's 1, and nonconsecutive from 2
   to 1. Eighteen focused tests, style checks, and all 270 SVA-targeted drivers
   pass.
+
 - 2026-09-02: Routed direct exact `[*n]`, `[->n]`, and `[=n]` antecedents through
   the same process-owned producers as their ranged forms. Exact repetition has
   no maximum AST child, which first exposed a null maximum dereference in the
@@ -1127,6 +1229,7 @@ a stage complete:
   Both are fixed, the legacy CRC test now checks independently derived
   all-endpoint failure-tick counts 47/48/43, and the exact-change targeted set
   passes 270/270.
+
 - 2026-09-02: Added per-candidate automatic frames to direct finite and
   unbounded ranged antecedents with payload. Prefix locals are copied into each
   endpoint frame, successful endpoint match items update only that frame, and
@@ -1136,6 +1239,7 @@ a stage complete:
   producer cannot resume after cancellation. The new behavioral regression and
   the complete 271-driver targeted set pass, together with Werror and style
   checks.
+
 - 2026-09-02: Extended the endpoint-frame model to direct exact, finite-ranged,
   and unbounded `[*]`, `[->]`, and `[=]` antecedents. Each successful repeated
   operand executes its match items before publishing; every accepted endpoint
@@ -1145,6 +1249,7 @@ a stage complete:
   occurrence tests distinguish independent snapshots, and `disable iff`
   cancels later nonconsecutive trailing endpoints. Sixteen focused tests and
   the complete 273-driver targeted set pass with the Werror build.
+
 - 2026-09-02: Added `first_match` with match items as an implication antecedent.
   The earliest finite-range endpoint executes its ordered match items once and
   continues into an overlapped or nonoverlapped fixed-linear consequent in the
@@ -1153,12 +1258,14 @@ a stage complete:
   produce exactly two cover hits and two nonvacuous assertion passes; a later
   legal endpoint is discarded. Twelve focused first-match/local/range tests
   pass with the Werror build.
+
 - 2026-09-02: Extended the attempt-owned `first_match` search to an unbounded
   upper range. The lower bound is honored before endpoint evaluation, a
   successful candidate terminates the search, and `disable iff` prevents a
   canceled search from executing later match items or starting its consequence.
   The focused test selects cycle 7 from a cycle-4 start, preserves the captured
   origin, and produces exactly one cover and one nonvacuous assertion outcome.
+
 - 2026-09-02: Added finite variable-length `within` lowering on the dynamic
   endpoint path. Each outer length owns one schedule branch; later endpoint-token
   work generalized this first version so every matching inner realization and
@@ -1169,6 +1276,7 @@ a stage complete:
   compiles the strengthened regression using about 16 MB. Exact tests cover
   direct cover, same-tick multiplicity, `|->`, `|=>`, exhaustion failure,
   `disable iff`, and `--assert-unroll-limit`.
+
 - 2026-09-02: Generalized the finite `within` schedule from a fixed pass/fail
   consumer into an endpoint-continuation producer. A variable-length `within`
   may now be an implication or followed-by antecedent: every outer endpoint
@@ -1177,6 +1285,7 @@ a stage complete:
   endpoints. Mixed pass/fail counts, two nonoverlapped passes, property-local
   snapshots, cover multiplicity, exhaustion, and disable of an already-started
   delayed child all have exact checks.
+
 - 2026-09-02: Extended the same producer model to direct finite ranged
   followed-by antecedents, including a fixed-linear outer implication. This
   exposed a region-lifetime bug independent of followed-by: every
@@ -1186,6 +1295,7 @@ a stage complete:
   immediate report; SVA/expect region handoffs are not flushable reports. The
   two `#=#` children now both complete, while the deferred-assertion flush
   regressions still pass.
+
 - 2026-09-02: Routed fixed-linear sequence-`or` antecedents through the shared
   implication/followed-by endpoint continuation path. Each branch owns an
   automatic coroutine frame, same-tick branches retain multiplicity, unequal
@@ -1196,6 +1306,7 @@ a stage complete:
   by `ref`; asynchronous `join_any`/`join_none` retain their lifetime checks.
   Exact tests cover pass/fail counts, completion-cycle sum, nested gating, and
   branch-local property payload.
+
 - 2026-09-02: Preserved the semantic endpoint clock on every fixed-linear
   sequence-`or` branch. An unclocked `#=#` consequent previously inherited the
   assertion's common leading clock, so branches ending on `clk1` and `clk2`
@@ -1203,6 +1314,7 @@ a stage complete:
   that branch's endpoint domain. The multiclock oracle completes exactly twice
   on the next `clk1`/`clk2` edges (time sum 16), and eight adjacent multiclock,
   handoff, followed-by, and timeprecision tests pass.
+
 - 2026-09-02: Enabled direct unbounded ranged antecedents for `#-#` and `#=#`.
   They reuse the all-endpoint process producer, while an operator-specific EOS
   finalizer turns each still-live followed-by attempt into one nonvacuous
@@ -1211,6 +1323,7 @@ a stage complete:
   asynchronously disabled attempt is absent. Ten adjacent followed-by,
   strong/EOS, kill, range-payload, within, and first-match tests pass; the
   complete current SVA-targeted set passes 277/277.
+
 - 2026-09-02: Allowed an unbounded inner range in `within` when the enclosing
   outer sequence has a finite maximum endpoint. Length analysis retains the
   inner lower bound and caps its realizations independently for each outer
@@ -1218,6 +1331,7 @@ a stage complete:
   endpoint, two ranged outer endpoints, property exhaustion, asynchronous
   cancellation, and all-endpoint consumption by both `|=>` and `#=#`. The
   complete current SVA-targeted set passes 277/277 on this checkpoint.
+
 - 2026-09-02: Added the standard `clocking_event` argument syntax for `$rose`,
   `$fell`, `$stable`, and `$changed`, while retaining the historical bare
   expression extension. The executable oracle distinguishes the current
@@ -1226,6 +1340,7 @@ a stage complete:
   named clocking block, procedural use, and the standard empty trailing
   argument, which infers the containing property clock. The Werror build,
   focused clock/history tests, and all 278 current SVA-targeted drivers pass.
+
 - 2026-09-02: Corrected the four-state formulas used when lowering sampled
   value-change functions. `$stable` uses case equality, while `$rose` and
   `$fell` use the IEEE case-inequality/case-equality pairs so their result is
@@ -1233,6 +1348,7 @@ a stage complete:
   Its executable X-transition oracle remains intentionally unmet because
   `--fourstate` still emits ordinary `CData` storage and collapses X/Z; this is
   recorded as a runtime value-model blocker rather than a false semantic pass.
+
 - 2026-09-02: Routed finite multi-endpoint sequences used directly as
   properties through the process-backed endpoint scheduler. The static NFA
   previously merged branch rejects and produced an implementation-dependent
@@ -1241,6 +1357,7 @@ a stage complete:
   consecutive-repetition regression contains an independent sampled-history
   oracle: 96 completed starts give 31 passes and 65 failures, including nine
   starts with two matches that still execute the property pass action once.
+
 - 2026-09-02: Added bounded endpoint expansion for finite consecutive
   repetition whose operand is itself a fixed multi-cycle sequence. Direct
   properties, implication antecedents/consequents, and cover sequences use
@@ -1251,6 +1368,7 @@ a stage complete:
   three cover hits, and two independent property-local payload attempts.
   Expansion is bounded by `--assert-unroll-limit`; unbounded multi-cycle
   repetition remains a clean Unsupported boundary.
+
 - 2026-09-02: Added branch-private match-item payload to finite-window
   `within`. Every realized inner/outer placement owns an automatic copy of the
   property locals, evaluates its candidate once, and executes ordered match
@@ -1261,6 +1379,7 @@ a stage complete:
   4 and 19 for direct/consequent use, and three antecedent outcomes carrying
   values 11, 12, and 11. Illegal sibling reads and blocked flow-out after both
   operands assign now produce user diagnostics naming the source variable.
+
 - 2026-09-02: Generalized the finite parallel-sequence scheduler to support
   `intersect` with fixed or finite-ranged operands that share realizable end
   points. Each operand owns a branch-private automatic frame and evaluates its
@@ -1271,6 +1390,7 @@ a stage complete:
   successful match item still executes, and fixed payload capture. Sibling-read
   and blocked flow-out violations receive IEEE 1800-2023 16.10 diagnostics;
   excessive expansion and unsupported side-effect topology fail cleanly.
+
 - 2026-09-02: Added finite match-item sequence-`and` to the shared parallel
   scheduler. Each operand is evaluated once per linear endpoint path; a
   coordinator pairs endpoint tokens and completes at their later tick. This
@@ -1280,6 +1400,7 @@ a stage complete:
   retain every pair with flowing payload, and overlapping starts retain private
   locals. Local-flow violations, unbounded topology, and excessive expansion
   receive clean diagnostics rather than entering the static NFA.
+
 - 2026-09-02: Added a runtime endpoint producer for unbounded repetition of a
   fixed-linear multi-cycle operand. Direct properties and implication
   consequents stop at their first legal `[*M:$]` endpoint; implication
@@ -1294,12 +1415,14 @@ a stage complete:
   A variable-endpoint operand used by an antecedent or cover sequence remains
   the next general branching-producer boundary because those consumers need
   every later endpoint.
+
 - 2026-09-02: Closed that variable-endpoint repetition boundary with a
   queue-backed worklist producer. Each live path token carries its due clock,
   continuation state, repetition count, and a copy of every attempt local.
   Finite ranged operands under `[*M:$]` now retain same-tick duplicate endpoints,
   mixed consequent outcomes, all cover-sequence endpoints, payload snapshots,
   and asynchronous cancellation without merging tokens into NFA bits.
+
 - 2026-09-02: Generalized finite `within`, `and`, and `intersect` operands to
   multiple finite range sites. Duplicate path lengths remain distinct. Exact
   oracles observe 13 legal `within` placements, twelve `and` endpoint pairs,
@@ -1307,12 +1430,14 @@ a stage complete:
   per operand path. Endpoint-limit analysis now returns separate valid,
   exceeded, and unsupported states, so a topology larger than
   `--assert-unroll-limit` cannot silently fall through as an unknown shape.
+
 - 2026-09-02: Replaced the bounded parallel scheduler's operator-specific
   right-thread/left-list branch record with an explicit endpoint token carrying
   completion offset, participant-thread identity, and the local-variable source
   map. This preserves repeated same-tick endpoint identity and is the base for
   recursive nonlinear composition. The Werror build and eight focused
   positive, diagnostic, unbounded-repetition, and limit regressions pass.
+
 - 2026-09-02: Generalized that token producer to recursively nested finite
   `and`/`intersect` trees. Leaf paths execute once, composite nodes combine
   endpoint tokens without replaying source match items, and local flow is
@@ -1321,11 +1446,13 @@ a stage complete:
   visible-side-effect `intersect` now runs both source threads and reports
   exhaustion without an internal error. Recursive expansion-limit diagnostics,
   Werror builds, and ten focused positive/negative regressions pass.
+
 - 2026-09-02: Revalidated the common PExpr lifecycle on the recursive producer.
   An asynchronous `disable iff` cancels a pending nested attempt before any
   endpoint side effect, then a recovered attempt publishes exactly two results.
   Two suspended `strong` nested attempts execute exactly two user EOS actions;
   the existing selective and detached-child `$assertkill` gates also pass.
+
 - 2026-09-02: Preserved simultaneous static-NFA implication failures without
   replaying two reject edges from the same attempt. Required-step and terminal
   rejects are combined only when their sequence positions prove distinct;
@@ -1335,6 +1462,7 @@ a stage complete:
   independent multiplicity oracles for `throughout`, and a three-attempt guard
   drop checks exact action count. The Werror build and the complete 282-driver
   assert/property/sequence/SVA targeted set pass.
+
 - 2026-09-02: Added a queue-backed suffix coordinator for direct finite- and
   unbounded-upper nonconsecutive repetition. Every accepted occurrence and
   trailing repetition endpoint snapshots its automatic property locals before
@@ -1344,6 +1472,7 @@ a stage complete:
   tests distinguish overlapping attempts, closing occurrences, `|->`/`|=>`,
   `##0`, asynchronous `disable iff`, match-item order, same-tick token
   multiplicity, and private payload values.
+
 - 2026-09-02: Generalized that coordinator to finite-ranged suffix delays and
   finite sequence-`or` suffixes. Range offsets and disjunction branches form
   distinct token identities, including duplicate completions on one assertion
@@ -1353,6 +1482,7 @@ a stage complete:
   repetition, sequence composition, assertion-control tests, and the complete
   283-driver assert/property/sequence/SVA targeted set pass with no internal
   errors.
+
 - 2026-09-02: Extended process-backed `eventually`/`s_eventually` bodies from a
   single fixed-delay sequence to finite ranged-delay realizations, finite
   consecutive repetition, and sequence `or`. Each realization is gated by its
@@ -1362,6 +1492,7 @@ a stage complete:
   outcomes: a value change after the last assertion clock cannot turn a live
   strong attempt into a success, while an incomplete weak attempt still
   succeeds.
+
 - 2026-09-02: Routed finite nonlinear `expect` statements through the common
   process endpoint lowerers instead of rejecting them before normal property
   classification. Sequence `or`, `and`, finite repetition, finite-window
@@ -1369,12 +1500,14 @@ a stage complete:
   through the Observed-region outcome. Exact tests cover first-success timing,
   later composite endpoints, all-branch exhaustion, one action per statement,
   and independent automatic task arguments.
+
 - 2026-09-02: Added an executable checker-level SVA gate with two independent
   checker instances. Property locals and named-sequence locals survive ranged
   endpoints and overlapping starts; default clocking/default disable and exact
   assert/cover actions match the module-level semantics. This closes the
   checker-contained-assertion item without claiming support for unrelated
   checker declaration features that still have their own diagnostics.
+
 - 2026-09-02: Moved Assertion VPI metadata registration out of generated
   time-zero `initial` actions and into the generated symbol-table constructor.
   Sparse netlist metadata retains the assertion state and user scope through
@@ -1383,6 +1516,7 @@ a stage complete:
   and concurrent handles before the first `eval()` and verifies that their
   counters are still zero. Inline and no-inline/split-constructor regressions
   pass; assertion callbacks remain a separate attempt-lifecycle task.
+
 - 2026-09-02: Implemented the control half of `vpi_register_assertion_cb`.
   The simulation context owns callback registrations by assertion instance and
   dispatches outside runtime locks, so a callback may reenter VPI safely. All
@@ -1392,6 +1526,7 @@ a stage complete:
   persistent callback active. Inline and no-inline/split regressions exercise
   every reason. Attempt outcome callbacks remain gated on explicit attempt
   identity rather than being approximated from aggregate counters.
+
 - 2026-09-02: Added explicit Assertion VPI attempt tokens for immediate,
   direct concurrent, and process-backed PExpr assertions. Each enabled
   evaluation emits `cbAssertionStart`; its exact token, including the start
@@ -1407,6 +1542,7 @@ a stage complete:
   retain the static NFA fast path. More complex NFA-only topologies record a
   negative lifecycle capability and reject those callback registrations instead
   of fabricating attempt data from aggregate bits.
+
 - 2026-09-02: Completed the executable Assertion VPI reset and clock-step subset
   for process-backed attempts. Step mode is selected by assertion handle and
   anticipated start time before an attempt begins; each real assertion-clock
@@ -1417,6 +1553,7 @@ a stage complete:
   no-inline regressions cover ordinary completion and all three cancellation
   paths. Matched-expression handles and static-NFA attempt identity remain the
   explicit next API boundary.
+
 - 2026-09-02: Extended root property `if`/`case` selection from fixed-linear
   branch bodies to the existing finite endpoint producers. A selected branch
   may contain sequence `or`, sequence `and`, finite `within`/`intersect`, or
@@ -1427,6 +1564,7 @@ a stage complete:
   checks two local-payload if completions, complete OR exhaustion, finite-and,
   two case endpoints, and recursive selection; the existing property-control,
   if/case, range, and parallel-sequence regressions also pass.
+
 - 2026-09-03: Made the finite nonlinear property-control dispatcher accept an
   explicit success continuation. An outer or delayed implication can now pass
   its exact action/lifecycle continuation through a selected finite sequence
@@ -1437,10 +1575,12 @@ a stage complete:
   assertion's source clock. Exact multiclock tests cover overlapped and strict
   nonoverlapped handoff, destination-clock `$past`, pass/fail/cover counts, and
   case-selected `and`, `intersect`, `within`, and multi-cycle repetition.
+
 - 2026-09-03: Extended the same destination-clock property-control path to
   procedural `expect`. Exact tests prove that a selected sequence-`or` endpoint
   and a strict-handoff sequence-`and` endpoint block their callers through the
   destination Observed region and return at times 106 and 118 respectively.
+
 - 2026-09-03: Generalized finite property-control success delivery into a
   sequence continuation. A selected `if`/`case` branch may now complete a
   fixed-delay sequence prefix and start the enclosing suffix from that exact
@@ -1448,6 +1588,7 @@ a stage complete:
   a zero-cycle false branch, a case branch, and a final-suffix rejection. The
   obsolete unsupported-diagnostic cases were removed only after these runtime
   checks passed.
+
 - 2026-09-03: Added a process-owned abort race around finite multi-cycle
   repetition properties, both around the complete property and in the common
   implication-consequent position. Asynchronous aborts resolve between assertion clocks;
@@ -1460,6 +1601,7 @@ a stage complete:
   covers fixed-linear sequence/boolean bodies, and the focused
   abort/disable/repetition/strong/control/sampled regression set passes with the
   process-path counts matching the recorded commercial-simulator reference.
+
 - 2026-09-03: Extended finite endpoint planning to carry `throughout` guards
   through parallel sequence composition. Each expanded path checks the guard
   on every sampled tick, including the final endpoint, so a finite `throughout`
@@ -1467,6 +1609,7 @@ a stage complete:
   NFA merge. The new exact pass/fail regression and the existing standalone
   `throughout`, variable-window `intersect`, payload, and nested-composite
   regressions pass.
+
 - 2026-09-03: Implemented the IEEE default sampled value for insufficient
   `$past` history in direct `$isunknown($past(...))` under `--fourstate`. A
   parallel validity pipeline advances under the same gate as the value history,
@@ -1475,10 +1618,12 @@ a stage complete:
   until enough samples exist. Eleven focused sampled-value tests and all 39
   IEEE A/B drivers pass. Valid sampled X/Z values still require a value-plus-
   unknown-mask runtime representation.
+
 - 2026-09-03: Revalidated the project gates after the sampled-history change.
   Fastfwd's 48 generated assertions passed `tc001`/`tc0f1` in 1.39/0.43 s;
   AXI Matrix and the OpenTitan TL-UL payload extraction passed; AXI4 AVIP
   completed 130/130 transactions in 237.16 s, below the 270 s gate.
+
 - 2026-09-03: Extended the common property-`implies` NFA path from fail-only
   assertions to exact pass and cover outcomes, and from bounded Boolean
   `eventually` to fixed-linear right sequences. A false left property is a
@@ -1489,12 +1634,14 @@ a stage complete:
   operand families, and the ten adjacent implication/eventually/vacuity/property
   tests pass. Temporal left operands and temporal `iff` remain on the explicit
   outcome-record work item.
+
 - 2026-09-03: Confirmed the usage-driven ordering for the remaining work.
   Common single-clock semantics, four-state sampled values, and real-project
   acceptance remain ahead of general nonlinear multi-clock composition and
   uncommon sequence-method combinations. The supported linear cross-clock and
   `.triggered`/`.matched` subsets remain mandatory regression gates while those
   generalizations are deferred.
+
 - 2026-09-03: Revalidated the current tree after the property-`implies` change.
   All 290 assertion/property/sequence/SVA regression drivers passed. Fresh
   project builds also passed: Fastfwd `tc001`/`tc0f1` completed with zero UVM
@@ -1502,6 +1649,7 @@ a stage complete:
   OpenTitan TL-UL sequence-local/match-item extraction passed. AXI4 AVIP built
   in 24 s and completed `axi4_back_to_back_write_read_test` with 130/130
   transactions in 238.46 s, below the 270 s performance gate.
+
 - 2026-09-03: Promoted the compile-time-constant part of four-state assertion
   truth from an unsupported diagnostic to executable behavior. Under
   `--fourstate`, a folded X/Z assertion predicate is made false before
@@ -1513,6 +1661,7 @@ a stage complete:
   consequent failure, zero-hit cover, and concurrent disable behavior. The
   compiler Werror build and directly adjacent four-state/immediate/core tests
   pass.
+
 - 2026-09-03: Added the first dynamic-Z storage slice. Four-state shadow
   variables are now established before tristate lowering, so a procedural
   assignment of a Z constant to a packed module variable updates value,
@@ -1521,6 +1670,7 @@ a stage complete:
   Z with case equality and preserve both through sampled history and
   `$stable`/`$changed`/`$rose`/`$fell`. The Werror build and fourteen focused
   four-state, tristate, sampled-value, immediate, and property tests pass.
+
 - 2026-09-03: Preserved four-state result types for logical, reduction, and
   relational operators under `--fourstate`, preventing the constant pass from
   folding dynamic `$isunknown` expressions before shadow-mask lowering. Added
@@ -1530,17 +1680,20 @@ a stage complete:
   genuinely unknown logical results, known arithmetic values, and unknown
   arithmetic/comparison results. The Werror build and all fourteen adjacent
   four-state, tristate, sampled-value, and property regressions pass.
+
 - 2026-09-03: Added exact four-state mask transfer for logical, arithmetic, and
   signed shifts. A known shift amount moves X and Z masks with the value; an
   unknown shift amount makes the whole result X. Executable checks cover left,
   logical-right, and signed arithmetic-right shifts, including sign-bit Z
   extension after assignment into a signed result.
+
 - 2026-09-03: Implemented dynamic four-state wildcard equality and `inside`
   matching. RHS X/Z bits are ignored, a cared LHS X/Z bit produces X unless a
   different cared bit supplies a controlling known mismatch, and `!=?`
   preserves the same unknown condition while inverting known outcomes. The
   enhanced SVA test and six existing wildcard/inside regressions pass after a
   Werror compiler build.
+
 - 2026-09-03: Added a hidden unknown/Z-mask ABI for internal automatic
   task/function packed input formals and automatic task locals. Positional and
   named calls now transport X/Z independently of the ordinary two-state value;
@@ -1552,12 +1705,14 @@ a stage complete:
   `===` distinction of X and Z. The Werror build and nine adjacent sampled,
   local-attempt, assertion-control, abort, and OpenTitan payload regressions
   pass.
+
 - 2026-09-03: Generalized temporal property `implies`/`iff` from the earlier
   single-cycle-left subset to two process-owned operand outcomes. Fixed-linear
   sequences, linear implication/followed-by properties, property `not`, and
   recursively nested supported binary properties retain independent state for
   overlapping and reentrant attempts. Exact tests cover pass/fail/cover,
   vacuous inner outcomes, same-tick resolution, and asynchronous cancellation.
+
 - 2026-09-03: Extended the internal four-state task/function mask ABI through
   packed output, inout, ref, and const-ref ports. Hidden mask actuals now obey
   the source port's lvalue direction, and sampled const-ref calls bind to the
@@ -1565,6 +1720,7 @@ a stage complete:
   The enhanced dynamic four-state test and seven directly adjacent property,
   sampled-value, control, local-payload, and OpenTitan extraction regressions
   pass after a Werror compiler build.
+
 - 2026-09-03: Added a packed four-state return ABI for pure internal functions.
   Each call is hoisted exactly once and supplies its ordinary value plus hidden
   X/Z output masks to a call-site-owned temporary triple; automatic assertion
@@ -1574,6 +1730,7 @@ a stage complete:
   impure four-state-return function now receives a stable Unsupported
   diagnostic instead of silently losing X/Z. The Werror build and ten directly
   adjacent SVA/four-state/control/project regressions pass.
+
 - 2026-09-03: Added exact four-state lowering for ordinary procedural `case`,
   `casez`, and `casex`. Generated match predicates compare the ordinary payload
   independently from X/Z masks, retain source priority and uniqueness metadata,
@@ -1585,6 +1742,7 @@ a stage complete:
   and impure case-item expressions. The compiler Werror build, four focused
   four-state tests, six adjacent legacy case tests, and the AST dump regression
   pass.
+
 - 2026-09-03: Carried packed four-state masks across ordinary module hierarchy.
   Every packed input/output connection now receives hidden X/Z mask pins which
   V3Inst lowers beside the visible value pin; the public top-level API remains
@@ -1592,6 +1750,7 @@ a stage complete:
   proves that `4'b10xz` reaches child SVA case equality and `$isunknown`, then
   returns through a variable output without losing X versus Z. The compiler
   Werror build and all ten `--fourstate` regression drivers pass.
+
 - 2026-09-03: Implemented exact dynamic X/Z semantics for `$onehot`, `$onehot0`,
   `$countones`, and `$countbits`. The lowering counts known zero/one states and
   distinct X/Z masks, including dynamic four-state control arguments, while
@@ -1599,6 +1758,7 @@ a stage complete:
   guards do not reject it. Impure four-state source expressions receive stable
   Unsupported diagnostics. The compiler Werror build, positive and negative
   focused tests, and all twelve `--fourstate` regression drivers pass.
+
 - 2026-09-03: Implemented per-invocation procedural concurrent assertions in
   non-static class methods. Each object activation keeps its own automatic
   assertion payload and samples true object members in the Preponed region via
@@ -1611,6 +1771,7 @@ a stage complete:
   X/Z-mask outputs are observed. Exact two-object, same-edge, X/Z, VPI inline,
   VPI no-inline, and adjacent dynamic-event regressions pass. The complete
   focused `assert`/`prop`/`property`/`sequence`/`sva` set then passed 314/314.
+
 - 2026-09-03: Added a process-owned implementation for bounded `always[m:n]`
   and `s_always[m:n]` with fixed-linear sequence or single-outcome implication
   operands. Every window tick starts an independent inner evaluation; the
@@ -1624,6 +1785,7 @@ a stage complete:
   compiler build, warn-coverage distribution test, new exact behavior/EOS
   tests, and the complete focused set pass 318/318 after updating the two
   negative goldens whose direct `until or boolean` case is now supported.
+
 - 2026-09-03: Generalized liveness property connectives from one binary level to
   recursively nested `and`/`or`/`implies`/`iff` outcome trees. Generated code
   retains one shared root record plus integer child-node identities, avoiding
@@ -1633,6 +1795,7 @@ a stage complete:
   tests cover all four connective kinds, nested pass/fail, nested `not`, and six
   mixed-polarity EOS trees;
   all directly adjacent liveness, assertion-control, and root-count tests pass.
+
 - 2026-09-03: Strengthened the usage-driven project gates without modifying
   third-party source. The actual OpenTitan `tlul_assert` source was explicitly
   opted into its standard assertion path with `-UVERILATOR`; preprocessing
@@ -1649,6 +1812,7 @@ a stage complete:
   test sources trace every matrix ID from SVA-001 through SVA-160. Six focused
   recursive-liveness, strong-EOS, `$assertkill`, procedural-assertion, and
   inline/no-inline Assertion VPI drivers also pass.
+
 - 2026-09-03: Added a reusable dynamically loaded Assertion VPI metrics
   regression plugin. It filters assertion objects by hierarchy substring and
   enforces exact object counts plus minimum nonvacuous outcomes and maximum
@@ -1663,6 +1827,7 @@ a stage complete:
   reads with 130/130 passing, zero UVM errors/fatals or ID mismatch messages,
   and 231.12 s external wall time (94.717 s Verilator CPU), below the 270 s
   hard gate.
+
 - 2026-09-03: Implemented exact four-state lowering for procedural
   `case (...) inside`. Item X/Z bits are asymmetric wildcards; selector X/Z in
   a cared position cannot match, and a range comparison that evaluates to X is
@@ -1672,6 +1837,7 @@ a stage complete:
   assertion-fed behavior passes together with the ordinary case/casez/casex,
   legacy case-inside, inside-operator, and negative impure-item regressions.
   Four-state `case matches` remains a separate pattern-matching feature.
+
 - 2026-09-04: Implemented exact four-state sensitivity and procedural event-control
   signatures. Each signature carries known payload plus X and Z masks for change
   detection and low-bit known-zero/known-one predicates for the IEEE edge table.
@@ -1682,6 +1848,7 @@ a stage complete:
   is evaluated once per scheduler evaluation rather than once for value, unknown,
   and Z derivation. The Werror compiler build, exact `always` and procedural-wait
   oracle, and all 36 four-state/sensitivity/edge regression drivers pass.
+
 - 2026-09-04: Extended followed-by endpoint composition in two common single-clock
   directions. Exact/ranged/unbounded goto and nonconsecutive occurrence streams may
   now traverse a finite fixed-linear suffix before publishing every `#-#`/`#=#`
@@ -1693,6 +1860,7 @@ a stage complete:
   build, the new exact behavior checks, the negative diagnostic golden, and warning
   coverage pass; variable-length `throughout` followed-by remains a clean Unsupported
   boundary for the later general nonlinear endpoint composer.
+
 - 2026-09-04: Extended the finite consecutive-repetition followed-by path across an
   additional fixed-linear suffix. Exact and ranged repetition counts now expand into
   independent antecedent processes; each process completes its suffix before `#-#` or
@@ -1702,6 +1870,7 @@ a stage complete:
   and nonoverlapped timing. A low `--assert-unroll-limit` produces a dedicated clean
   Unsupported diagnostic. The focused behavior, adjacent followed-by/repetition,
   diagnostic golden, and warning-coverage regressions pass.
+
 - 2026-09-04: Generalized the fixed property-outcome combiner so a single-outcome
   followed-by property may participate in property `or` and `and`, in addition to
   the existing `implies` and `iff` support. The dynamic combiner now implements the
@@ -1712,6 +1881,7 @@ a stage complete:
   adjacent sequence-payload, liveness-binary, diagnostic, and warning-coverage
   regressions pass. Multi-endpoint followed-by operands retain a clean Unsupported
   boundary until their property-level outcome-reduction semantics are implemented.
+
 - 2026-09-05: Procedural concurrent assertions with an explicit clock now snapshot
   externally declared automatic values when the assertion statement executes, rather
   than reading a reused task or block variable at the later assertion clock. Under
@@ -1725,6 +1895,7 @@ a stage complete:
   focused four-state drivers, all 345 focused SVA drivers, and warning-message coverage
   pass. This closes the discovered assertion-activation boundary; it does not remove
   the experimental status of the broader four-state language model.
+
 - 2026-09-05: Removed the hard `--fourstate` plus `--hierarchical` exclusion and
   implemented packed-logic X/Z transport across the hierarchical Verilation boundary.
   Compiler-generated shadow variables remain private to the model; generated
@@ -1738,6 +1909,7 @@ a stage complete:
   complex tristate expressions, non-VPI top-level X/Z injection, DPI open arrays,
   dynamically sized DPI compounds, and other language-wide operators are still
   outside the verified contract.
+
 - 2026-09-07: Extended an unbounded `first_match` search through a fixed linear
   multi-cycle suffix with nested sequence match items. Each eligible range endpoint
   starts a bounded suffix token carrying its own due tick, state, and complete copy of
@@ -1748,6 +1920,7 @@ a stage complete:
   asynchronous `disable iff` cancellation with recovery. A goto-repetition suffix has
   an explicit negative regression and remains a clean Unsupported boundary rather than
   entering the fixed-state lowerer.
+
 - 2026-09-07: Routed `guard throughout endpoint[->N]` implication consequences
   through one process-owned occurrence search per root attempt. This fixes the static
   NFA state merge that collapsed two adjacent requests waiting for the same endpoint
@@ -1756,6 +1929,7 @@ a stage complete:
   11 and 22, same-tick completion, and asynchronous disable cancellation followed by
   recovery. The existing fixed/ranged `throughout` NFA tests and goto repetition tests
   remain on their compact paths and pass unchanged.
+
 - 2026-09-07: Added the project-derived `first_match(a ##[N:$] b) |=> ##[L:H] c`
   path. The earliest unbounded antecedent endpoint now feeds one bounded consequent
   search while preserving property-local payload and overlapping root multiplicity.

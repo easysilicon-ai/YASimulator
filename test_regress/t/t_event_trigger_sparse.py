@@ -12,8 +12,13 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=[
-    '--binary', '--stats', '--output-split-cfuncs', '5',
-    '--output-groups', '4', '--output-groups-stable',
+    '--binary',
+    '--stats',
+    '--output-split-cfuncs',
+    '5',
+    '--output-groups',
+    '4',
+    '--output-groups-stable',
 ])
 
 test.file_grep(test.stats, r"Scheduling, 'act' event triggers registered\s+(\d+)", 130)

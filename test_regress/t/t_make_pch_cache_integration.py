@@ -61,8 +61,8 @@ with open(fake_cxx, "w", encoding="utf8") as output:
     output.write("esac\n")
 with open(fake_ccache, "w", encoding="utf8") as output:
     output.write("#!/bin/sh\n")
-    output.write('if test "$1" = --get-config; then echo '
-                 + shlex.quote(cache_dir) + "; exit 0; fi\n")
+    output.write('if test "$1" = --get-config; then echo ' + shlex.quote(cache_dir) +
+                 "; exit 0; fi\n")
     output.write('exec "$@"\n')
 os.chmod(fake_cxx, 0o755)
 os.chmod(fake_ccache, 0o755)
@@ -70,10 +70,11 @@ os.chmod(fake_ccache, 0o755)
 
 def build_pch(directory):
     prefix = test.vm_prefix + "__pch.h"
-    test.run(cmd=["env", "PATH=" + fake_bin + ":" + os.environ["PATH"],
-                  os.environ["MAKE"], "-C", directory, "-f", test.vm_prefix + ".mk",
-                  "CXX=fake-cxx", "OBJCACHE=ccache", prefix + ".fast.gch",
-                  prefix + ".slow.gch"])
+    test.run(cmd=[
+        "env", "PATH=" + fake_bin + ":" +
+        os.environ["PATH"], os.environ["MAKE"], "-C", directory, "-f", test.vm_prefix +
+        ".mk", "CXX=fake-cxx", "OBJCACHE=ccache", prefix + ".fast.gch", prefix + ".slow.gch"
+    ])
 
 
 build_pch(first_dir)
@@ -92,8 +93,8 @@ build_pch(second_dir)
 with open(pch_compile_log, encoding="utf8") as input_file:
     compile_count = len(input_file.readlines())
 if compile_count != 4:
-    test.error("Expected changed dependencies to compile two new PCH files, got %d total"
-               % compile_count)
+    test.error("Expected changed dependencies to compile two new PCH files, got %d total" %
+               compile_count)
 for suffix in [".fast.gch", ".slow.gch"]:
     with open(first_dir + "/" + test.vm_prefix + "__pch.h" + suffix, "rb") as first_file:
         first_contents = first_file.read()

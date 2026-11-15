@@ -72,7 +72,6 @@
 #include "V3Order.h"
 
 #include <memory>
-
 #include <vector>
 
 class OrderLogicVertex;

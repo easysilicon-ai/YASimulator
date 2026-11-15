@@ -773,8 +773,7 @@ class TimingControlVisitor final : public VNVisitor {
             found = true;
         }
         if (!found) return EventSensitivityKind::NOT_EVENT;
-        return complex ? EventSensitivityKind::COMPLEX_EVENT
-                       : EventSensitivityKind::DIRECT_EVENT;
+        return complex ? EventSensitivityKind::COMPLEX_EVENT : EventSensitivityKind::DIRECT_EVENT;
     }
 
     // Transform an assignment with an intra timing control into a timing control with the
@@ -855,8 +854,8 @@ class TimingControlVisitor final : public VNVisitor {
             = new AstBasicDType{m_scopeTopp->fileline(), VBasicDTypeKwd::DYNAMIC_TRIGGER_SCHEDULER,
                                 VSigning::UNSIGNED};
         m_netlistp->typeTablep()->addTypesp(dynSchedDtp);
-        schedulerp = m_scopeTopp->createTemp(eventOnly ? "__VdynEventSched" : "__VdynSched",
-                                             dynSchedDtp);
+        schedulerp
+            = m_scopeTopp->createTemp(eventOnly ? "__VdynEventSched" : "__VdynSched", dynSchedDtp);
         schedulerp->varp()->isInternal(true);
         return schedulerp;
     }
@@ -914,8 +913,8 @@ class TimingControlVisitor final : public VNVisitor {
             flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(eventOnly), VAccess::READ},
             VCMethod::SCHED_EVALUATE};
         if (eventOnly) {
-            awaitingCurrentTimep->addPinsp(new AstCExpr{
-                flp, AstCExpr::Pure{}, "vlSymsp->eventGeneration()", 64});
+            awaitingCurrentTimep->addPinsp(
+                new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->eventGeneration()", 64});
         }
         awaitingCurrentTimep->dtypeSetBit();
         sensesp
@@ -955,20 +954,19 @@ class TimingControlVisitor final : public VNVisitor {
     bool needDynamicTrigger(AstNode* const nodep) const {
         return m_classp || m_underIfaceCFunc || m_eventHandles.needsCapture(nodep)
                || nodep->exists([](AstNode* const nodep) {
-            if (AstNodeVarRef* varp = VN_CAST(nodep, NodeVarRef)) {
-                return varp->varp()->isFuncLocal();
-            }
-            return !nodep->isPure();
-        });
+                      if (AstNodeVarRef* varp = VN_CAST(nodep, NodeVarRef)) {
+                          return varp->varp()->isFuncLocal();
+                      }
+                      return !nodep->isPure();
+                  });
     }
     // Returns true when four-state lowering is the only reason a sensitivity is impure.  Such
     // expressions write only compiler temporaries while calculating an exact 0/1/X/Z edge
     // signature, so the ordinary static trigger evaluator can safely own the calculation.
     bool canStaticallyScheduleFourstateEdge(const AstSenTree* const sentreep) const {
         if (m_classp || m_underIfaceCFunc) return false;
-        if (sentreep->exists([](const AstNodeVarRef* const refp) {
-                return refp->varp()->isFuncLocal();
-            })) {
+        if (sentreep->exists(
+                [](const AstNodeVarRef* const refp) { return refp->varp()->isFuncLocal(); })) {
             return false;
         }
         bool foundFourstatePrecalc = false;
@@ -1326,10 +1324,11 @@ class TimingControlVisitor final : public VNVisitor {
             AstSenItem* senHeadp = nullptr;
             AstSenItem* senTailp = nullptr;
             nodep->stmtsp()->foreachAndNext([&](const AstNodeVarRef* const refp) {
-                if (!refp->access().isReadOrRW() || !seen.emplace(refp->varScopep()).second) return;
-                auto* const senItemp
-                    = new AstSenItem{refp->fileline(), VEdgeType::ET_CHANGED,
-                                     new AstVarRef{refp->fileline(), refp->varScopep(), VAccess::READ}};
+                if (!refp->access().isReadOrRW() || !seen.emplace(refp->varScopep()).second)
+                    return;
+                auto* const senItemp = new AstSenItem{
+                    refp->fileline(), VEdgeType::ET_CHANGED,
+                    new AstVarRef{refp->fileline(), refp->varScopep(), VAccess::READ}};
                 if (senTailp) {
                     senTailp->addNextHere(senItemp);
                 } else {
@@ -1367,11 +1366,8 @@ class TimingControlVisitor final : public VNVisitor {
             // Keep its wait in Active rather than dereferencing it during X-edge pre-arming.
             nodep->timingInitialArm(!MutableEventHandles::hasRuntimeReceiver(sentreep));
             AstNode* const bodysp = nodep->stmtsp()->unlinkFrBackWithNext();
-            auto* const controlp
-                = new AstEventControl{flp,
-                                      implicitSentreep ? implicitSentreep
-                                                       : sentreep->cloneTree(false),
-                                      bodysp};
+            auto* const controlp = new AstEventControl{
+                flp, implicitSentreep ? implicitSentreep : sentreep->cloneTree(false), bodysp};
             nodep->addStmtsp(controlp);
             iterate(controlp);
         }
@@ -1548,8 +1544,7 @@ class TimingControlVisitor final : public VNVisitor {
         FileLine* const flp = nodep->fileline();
         AstCStmt* const flushp
             = m_hasProcess ? new AstCStmt{flp, "vlProcess->flushDeferredAssertions();"} : nullptr;
-        const bool staticFourstateTrigger
-            = canStaticallyScheduleFourstateEdge(nodep->sentreep());
+        const bool staticFourstateTrigger = canStaticallyScheduleFourstateEdge(nodep->sentreep());
         const bool dynamicTrigger
             = !staticFourstateTrigger && needDynamicTrigger(nodep->sentreep());
         if (staticFourstateTrigger) ++m_statStaticFourstateEdges;
@@ -1575,11 +1570,9 @@ class TimingControlVisitor final : public VNVisitor {
             // capture the Preponed value before an event can fire in Active.
             const EventSensitivityKind eventKind = eventSensitivityKind(sentreep);
             const bool namedEventsOnly = eventKind != EventSensitivityKind::NOT_EVENT;
-            const bool eventScheduler
-                = dynamicSampleUpdates.empty() && namedEventsOnly;
+            const bool eventScheduler = dynamicSampleUpdates.empty() && namedEventsOnly;
             ++m_statDynamicTriggers;
-            if (eventKind == EventSensitivityKind::DIRECT_EVENT
-                && dynamicSampleUpdates.empty()) {
+            if (eventKind == EventSensitivityKind::DIRECT_EVENT && dynamicSampleUpdates.empty()) {
                 ++m_statDynamicDirectEvents;
             } else if (eventKind == EventSensitivityKind::DIRECT_EVENT) {
                 ++m_statDynamicSampledEvents;
@@ -1597,9 +1590,9 @@ class TimingControlVisitor final : public VNVisitor {
                                               new AstConst{flp, AstConst::BitFalse{}}};
             // Await the eval step with the dynamic trigger scheduler. First, create the method
             // call
-            auto* const evalMethodp = new AstCMethodHard{
-                flp, new AstVarRef{flp, dynamicSchedp, VAccess::WRITE},
-                VCMethod::SCHED_EVALUATION};
+            auto* const evalMethodp
+                = new AstCMethodHard{flp, new AstVarRef{flp, dynamicSchedp, VAccess::WRITE},
+                                     VCMethod::SCHED_EVALUATION};
             evalMethodp->dtypeSetVoid();
             addProcessInfo(evalMethodp);
             addEventDebugInfo(evalMethodp, sentreep);
@@ -1619,9 +1612,8 @@ class TimingControlVisitor final : public VNVisitor {
                     // capture belongs to this wait, not to a permanently elaborated trigger.
                     itemp->staticEvent(false);
                     AstNodeExpr* const eventp = itemp->sensp()->unlinkFrBack();
-                    AstVarScope* const captureVscp
-                        = createTemp(flp, temporaryName(m_dynEventNames, itemp), eventp->dtypep(),
-                                     nodep);
+                    AstVarScope* const captureVscp = createTemp(
+                        flp, temporaryName(m_dynEventNames, itemp), eventp->dtypep(), nodep);
                     dynamicEventInits.push_back(new AstAssign{
                         flp, new AstVarRef{flp, captureVscp, VAccess::WRITE}, eventp});
                     itemp->sensp(new AstVarRef{flp, captureVscp, VAccess::READ});
@@ -1645,9 +1637,9 @@ class TimingControlVisitor final : public VNVisitor {
             AstLoop* const loopp = new AstLoop{flp};
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             if (!dynamicSampleUpdates.empty()) {
-                auto* const sampleMethodp = new AstCMethodHard{
-                    flp, new AstVarRef{flp, dynamicSchedp, VAccess::WRITE},
-                    VCMethod::SCHED_SAMPLING};
+                auto* const sampleMethodp
+                    = new AstCMethodHard{flp, new AstVarRef{flp, dynamicSchedp, VAccess::WRITE},
+                                         VCMethod::SCHED_SAMPLING};
                 sampleMethodp->dtypeSetVoid();
                 addProcessInfo(sampleMethodp);
                 addEventDebugInfo(sampleMethodp, sentreep);
@@ -1788,8 +1780,7 @@ class TimingControlVisitor final : public VNVisitor {
         // temporaries below and before detaching the NBA process.
         AstCond* const lhsCondp = VN_CAST(nodep->lhsp(), Cond);
         if (lhsCondp) {
-            replaceWithIntermediate(lhsCondp->condp(),
-                                    temporaryName(m_intraCondNames, nodep));
+            replaceWithIntermediate(lhsCondp->condp(), temporaryName(m_intraCondNames, nodep));
         }
         // The object denoted by an NBA lvalue is fixed when the assignment executes. Save its
         // handle before starting the detached process so a later handle replacement or loop
@@ -1828,9 +1819,9 @@ class TimingControlVisitor final : public VNVisitor {
                 AstNodeExpr* const elseLhsp = lhsCondp->elsep()->unlinkFrBack();
                 AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
                 pushDeletep(nodep->lhsp()->unlinkFrBack());
-                commitp = new AstIf{
-                    flp, condp, new AstAssign{flp, thenLhsp, rhsp->cloneTree(false)},
-                    new AstAssign{flp, elseLhsp, rhsp}};
+                commitp
+                    = new AstIf{flp, condp, new AstAssign{flp, thenLhsp, rhsp->cloneTree(false)},
+                                new AstAssign{flp, elseLhsp, rhsp}};
             } else {
                 commitp = new AstAssign{flp, nodep->lhsp()->unlinkFrBack(),
                                         nodep->rhsp()->unlinkFrBack()};

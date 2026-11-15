@@ -4,8 +4,8 @@
 # IEEE 1800 SVA conformance test matrix
 
 This file is the implementation and regression backlog for SystemVerilog
-Assertions (SVA).  It is a test plan, not a statement that every listed feature
-is already supported.  A row becomes complete only after its positive and
+Assertions (SVA). It is a test plan, not a statement that every listed feature
+is already supported. A row becomes complete only after its positive and
 negative behavior is represented by an executable `test_regress/t/t_sva_ieee_*`
 test and that test passes the targeted regression.
 
@@ -15,13 +15,13 @@ test and that test passes the targeted regression.
   (assertion control tasks), Clause 20.13 (sampled value functions), and Clause
   39 (Assertion API).
 - Detailed semantic cross-check: an authorized IEEE Xplore copy of IEEE Std
-  1800-2017.  The Clause 16 subsection structure used below was checked against
-  that official edition.  Tests that rely on changed 2023 wording must be
+  1800-2017. The Clause 16 subsection structure used below was checked against
+  that official edition. Tests that rely on changed 2023 wording must be
   rechecked against the 2023 PDF before implementation.
 - Official access: [IEEE 1800-2023 standard page](https://standards.ieee.org/ieee/1800/7743/)
   and the [Accellera announcement of public IEEE Get access](https://www.accellera.org/news/press-releases/97-ieee-standards-association-and-accellera-systems-initiative-team-to-deliver-revised-systemverilog-standard-through-ieee-get-program).
 
-No standard text is reproduced here.  Each row is an independently written
+No standard text is reproduced here. Each row is an independently written
 semantic summary and test intent.
 
 ## Execution contract
@@ -206,7 +206,7 @@ semantic summary and test intent.
 | SVA-160 | 39.5 | Assertion API control | Disable, enable, and reset selected assertion instances through VPI. | Behavior matches system-task control | P1 / S3 |
 
 Static Assertion VPI revalidation (2026-09-01): SVA-157 now has an executable
-C++ VPI client in `t_sva_assertion_vpi`.  It verifies seven directive object
+C++ VPI client in `t_sva_assertion_vpi`. It verifies seven directive object
 kinds, retained source hierarchy under normal module inlining, names, source
 file/line/column, `vpiScope`, global and direct-instance iteration, and
 `vpi_handle_by_name`; both this test and the no-client `--vpi` smoke pass.
@@ -232,21 +232,21 @@ callbacks for those remaining NFA topologies remain open.
 
 ## Implementation order and gates
 
-1. Implement all `P0 / S2` rows first.  During development, run only the
+1. Implement all `P0 / S2` rows first. During development, run only the
    affected `t_sva_ieee_*` group plus existing `t_property_*`, `t_assert_*`, and
    `t_sequence_*` regressions.
-2. Implement `P1 / S2`, then run the complete S2 matrix with at least one
+1. Implement `P1 / S2`, then run the complete S2 matrix with at least one
    alternate random seed for tests containing overlapping attempts.
-3. Implement common `P0 / S3` in this order: four-state sampling, EOS semantics,
+1. Implement common `P0 / S3` in this order: four-state sampling, EOS semantics,
    disable/control, Assertion API, and preservation of the supported linear
    cross-clock paths.
-4. Implement remaining common `P1/P2` rows and run the same sources on an available
-   commercial simulator.  Record genuine standard ambiguities separately from
+1. Implement remaining common `P1/P2` rows and run the same sources on an available
+   commercial simulator. Record genuine standard ambiguities separately from
    implementation defects.
-5. Implement general nonlinear multiclock composition and uncommon remaining
+1. Implement general nonlinear multiclock composition and uncommon remaining
    sequence-method combinations last; neither may regress the existing linear
    handoff or `.triggered`/`.matched` behavior.
-6. Only after all targeted SVA tests pass, run `make test`; then run the selected
+1. Only after all targeted SVA tests pass, run `make test`; then run the selected
    external RTL+UVM repositories' native assertions and cover properties without
    editing those properties to fit Verilator.
 
@@ -258,16 +258,16 @@ Do not mark a row complete merely because it parses; assertion and cover outcome
 must be observed and checked.
 
 - 2026-09-01, revision `a70be274f-dirty`, Darwin 24.3.0 arm64: implemented
-  SVA-001 through SVA-080 as 11 `t_sva_ieee_a_*` groups.  Normal harness runs
+  SVA-001 through SVA-080 as 11 `t_sva_ieee_a_*` groups. Normal harness runs
   passed 10 groups (two executable groups and eight expected-diagnostic groups).
   Sixty test-point behaviors passed and 19 illegal/unsupported points produced
-  stable diagnostics without an internal error.  This initial checkpoint found
+  stable diagnostics without an internal error. This initial checkpoint found
   an SVA-010 process-resumption flush defect; SVA-010 and SVA-012 have since
-  been fixed and revalidated below.  No commercial-simulator comparison was
+  been fixed and revalidated below. No commercial-simulator comparison was
   run in this entry.
 
 - 2026-09-01, revision `a70be274f-dirty`, Darwin 24.3.0 arm64: revalidated the
-  following repaired behavior with normal harness runs.  All four groups passed
+  following repaired behavior with normal harness runs. All four groups passed
   (4/4); the elapsed harness times were 0 s, 2 s, 2 s, and 2 s respectively.
 
   | Regression command | Revalidated IDs | Checked outcome | Status |
@@ -280,24 +280,24 @@ must be observed and checked.
   No commercial-simulator comparison was run in this revalidation.
 
 - Tracking audit at this checkpoint: the matrix contains exactly 160 unique
-  rows, SVA-001 through SVA-160, with no missing or duplicate IDs.  The
+  rows, SVA-001 through SVA-160, with no missing or duplicate IDs. The
   `t_sva_ieee_a_*.v` and `t_sva_ieee_b_*.v` sources collectively reference all
   160 IDs, with no missing or out-of-range ID.
 
 - 2026-09-01, revision `a70be274f-dirty`, Darwin 24.3.0 arm64: expanded
   `test_regress/t/t_sva_ieee_[ab]_*.py` and executed every resulting driver as
-  `LC_ALL=C LANG=C VERILATOR_ROOT=$PWD <driver>`, in four-way batches.  The
+  `LC_ALL=C LANG=C VERILATOR_ROOT=$PWD <driver>`, in four-way batches. The
   final normal-mode run completed in approximately 50 s and passed all 34
-  groups (34 PASS, 0 FAIL).  The SVA-098 illegal timing-task diagnostic golden
-  points to source line 8 and passes.  SVA-126 was upgraded from an unsupported
+  groups (34 PASS, 0 FAIL). The SVA-098 illegal timing-task diagnostic golden
+  points to source line 8 and passes. SVA-126 was upgraded from an unsupported
   lint test to executable behavior: its start cover hits exactly once and its
   unfinished `strong(sequence)` produces exactly one expected EOS failure
-  marker.  No commercial-simulator comparison was run in this entry.
+  marker. No commercial-simulator comparison was run in this entry.
 
 - 2026-09-01, revision `a70be274f-dirty`, Darwin 24.3.0 arm64: after the
   dynamic named-sequence and `first_match` payload changes, reran every
   `test_regress/t/t_sva_ieee_a_*.py` and `t_sva_ieee_b_*.py` driver in four-way
-  batches.  Result: 34 PASS, 0 FAIL.  New exact checks include earliest
+  batches. Result: 34 PASS, 0 FAIL. New exact checks include earliest
   `first_match` payload selection, one endpoint-function evaluation per
   candidate, cancellation without zombie attempts, two overlapping same-tick
   outcomes, direct/nested/repeated named-sequence local capture, and two calls

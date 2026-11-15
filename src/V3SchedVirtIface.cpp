@@ -209,9 +209,8 @@ public:
 
 }  //namespace
 
-VirtIfaceTriggers
-VirtIfaceTriggers::referencedBy(const std::vector<const LogicByScope*>& lbsps,
-                                const std::string& tag) const {
+VirtIfaceTriggers VirtIfaceTriggers::referencedBy(const std::vector<const LogicByScope*>& lbsps,
+                                                  const std::string& tag) const {
     std::set<const AstIface*> referencedIfaces;
     std::set<const AstVarScope*> referencedVscps;
     const util::LogicCallTree callTree{v3Global.rootp()};

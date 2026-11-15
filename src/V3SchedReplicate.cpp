@@ -38,10 +38,10 @@
 
 #include "V3Graph.h"
 #include "V3Order.h"
-
-#include <deque>
 #include "V3Sched.h"
 #include "V3SchedClassMember.h"
+
+#include <deque>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -175,14 +175,14 @@ public:
 class SchedReplicateMemberVertex final : public SchedReplicateVertex {
     VL_RTTI_IMPL(SchedReplicateMemberVertex, SchedReplicateVertex)
     const V3Order::VirtIfaceMember m_member;
+
 public:
     SchedReplicateMemberVertex(V3Graph* graphp, const V3Order::VirtIfaceMember& member)
-        : SchedReplicateVertex{graphp}, m_member{member} {
+        : SchedReplicateVertex{graphp}
+        , m_member{member} {
         addDrivingRegions(INPUT);
     }
-    string name() const override VL_MT_STABLE {
-        return V3Order::virtIfaceMemberName(m_member);
-    }
+    string name() const override VL_MT_STABLE { return V3Order::virtIfaceMemberName(m_member); }
 };
 
 class Graph final : public V3Graph {};
@@ -207,8 +207,8 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
     };
 
     // A member's contents can be shared by different class, array and direct handles.
-    std::map<V3Order::VirtIfaceMember, SchedReplicateMemberVertex*,
-             V3Order::VirtIfaceMemberLess> memberVertices;
+    std::map<V3Order::VirtIfaceMember, SchedReplicateMemberVertex*, V3Order::VirtIfaceMemberLess>
+        memberVertices;
     const auto getMemberVertex = [&](const AstIface* ifacep, const AstVar* varp) {
         const V3Order::VirtIfaceMember key{ifacep, varp->name()};
         const auto inserted = memberVertices.emplace(key, nullptr);
@@ -253,26 +253,24 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
 
             V3Order::VirtIfaceMemberReads memberReads;
             V3Order::VirtIfaceMemberReads memberWrites;
-            const auto addMemberAccess = [&](const AstIface* ifacep, const AstVar* varp,
-                                             bool read, bool write) {
-                SchedReplicateMemberVertex* const memberp = getMemberVertex(ifacep, varp);
-                const V3Order::VirtIfaceMember key{ifacep, varp->name()};
-                if (write && memberWrites.emplace(key).second) addEdge(lvtxp, memberp);
-                if (read && !senTreep->hasClocked() && memberReads.emplace(key).second)
-                    addEdge(memberp, lvtxp);
-            };
+            const auto addMemberAccess
+                = [&](const AstIface* ifacep, const AstVar* varp, bool read, bool write) {
+                      SchedReplicateMemberVertex* const memberp = getMemberVertex(ifacep, varp);
+                      const V3Order::VirtIfaceMember key{ifacep, varp->name()};
+                      if (write && memberWrites.emplace(key).second) addEdge(lvtxp, memberp);
+                      if (read && !senTreep->hasClocked() && memberReads.emplace(key).second)
+                          addEdge(memberp, lvtxp);
+                  };
             const auto addVarAccess = [&](AstVarScope* const vscp, const VAccess access) {
                 SchedReplicateVarVertex* const vvtxp = getVarVertex(vscp);
                 if (const AstIface* const ifacep = vscp->varp()->sensIfacep()) {
                     addMemberAccess(ifacep, vscp->varp(),
                                     access.isReadOrRW() && readTriggersThisLogic(vscp)
                                         && !forceReadEdgeIgnores.count(vscp),
-                                    access.isWriteOrRW()
-                                        && !vscp->varp()->ignoreSchedWrite());
+                                    access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite());
                 }
-                if (access.isReadOrRW() && !vscp->user3SetOnce()
-                    && readTriggersThisLogic(vscp) && !vscp->user2()
-                    && !forceReadEdgeIgnores.count(vscp)) {  //
+                if (access.isReadOrRW() && !vscp->user3SetOnce() && readTriggersThisLogic(vscp)
+                    && !vscp->user2() && !forceReadEdgeIgnores.count(vscp)) {  //
                     addEdge(vvtxp, lvtxp);
                 }
                 // If written, add logic -> var edge
@@ -283,8 +281,7 @@ std::unique_ptr<Graph> buildGraph(const LogicRegions& logicRegions) {
                     addEdge(lvtxp, vvtxp);
                 }
             };
-            callTree.foreach(nodep, [&](AstNode* const itemp,
-                                                           bool inCalledFunc) {
+            callTree.foreach(nodep, [&](AstNode* const itemp, bool inCalledFunc) {
                 if (const AstMemberSel* const memberp = VN_CAST(itemp, MemberSel)) {
                     if (const std::vector<AstVarScope*>* const scopesp
                         = classMemberScopes.find(memberp->varp())) {

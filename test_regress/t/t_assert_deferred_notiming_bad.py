@@ -13,6 +13,7 @@ test.scenarios('vlt')
 test.top_filename = 't/t_assert_deferred_timing_bad.v'
 
 test.lint(expect_filename=test.golden_filename,
-          verilator_flags2=['--assert', '--no-timing'], fails=True)
+          verilator_flags2=['--assert', '--no-timing'],
+          fails=True)
 
 test.passes()

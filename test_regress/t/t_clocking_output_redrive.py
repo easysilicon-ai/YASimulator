@@ -23,7 +23,8 @@ test.execute()
 test.compile(verilator_flags2=flags + ['--protect-ids'])
 test.execute()
 
-test.compile(verilator_flags2=flags + ['--fourstate', '--protect-ids', '+define+FOURSTATE', '-Wno-FUTURE'])
+test.compile(verilator_flags2=flags +
+             ['--fourstate', '--protect-ids', '+define+FOURSTATE', '-Wno-FUTURE'])
 test.execute()
 
 test.passes()

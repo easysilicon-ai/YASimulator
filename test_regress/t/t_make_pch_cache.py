@@ -34,10 +34,11 @@ def write_inputs(directory, header_contents, pch_contents):
 
 
 def canonicalize(directory):
-    test.run(cmd=["cd", directory, "&&", sys.executable, helper,
-                  "--cache-dir", cache_dir, "--max-mib", "16",
-                  "--pch", "input.h.fast.gch", "--depfile", "input.h.fast.d",
-                  "--compiler", sys.executable, "--", "-O2"])
+    test.run(cmd=[
+        "cd", directory, "&&", sys.executable, helper, "--cache-dir", cache_dir, "--max-mib", "16",
+        "--pch", "input.h.fast.gch", "--depfile", "input.h.fast.d", "--compiler", sys.executable,
+        "--", "-O2"
+    ])
 
 
 write_inputs(first_dir, "int stable;\n", b"first-pch")

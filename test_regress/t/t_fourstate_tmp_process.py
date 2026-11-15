@@ -14,8 +14,10 @@ test.scenarios('vltmt')
 test.compile(make_top_shell=False,
              make_main=False,
              threads=2,
-             verilator_flags2=['--exe', test.pli_filename, '--fourstate', '--stats',
-                               '--no-threads-coarsen', '-Wno-FUTURE'])
+             verilator_flags2=[
+                 '--exe', test.pli_filename, '--fourstate', '--stats', '--no-threads-coarsen',
+                 '-Wno-FUTURE'
+             ])
 
 test.execute()
 

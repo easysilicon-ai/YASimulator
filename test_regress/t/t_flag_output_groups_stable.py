@@ -16,9 +16,9 @@ test.scenarios('vlt_all')
 
 test.top_filename = "t/t_flag_output_groups.v"
 
-test.compile(verilator_flags2=["--output-groups", "2", "--output-groups-stable",
-                               "--unroll-limit", "256"],
-             verilator_make_gmake=False)
+test.compile(
+    verilator_flags2=["--output-groups", "2", "--output-groups-stable", "--unroll-limit", "256"],
+    verilator_make_gmake=False)
 
 
 def group_assignments():
@@ -60,8 +60,8 @@ for group in before.values():
     group_sizes[group] = group_sizes.get(group, 0) + 1
 ideal_group_size = (len(before) + len(group_sizes) - 1) // len(group_sizes)
 if max(group_sizes.values()) > ideal_group_size + 2:
-    test.error("Stable output groups place too many class fragments in one group: "
-               + str(sorted(group_sizes.values())))
+    test.error("Stable output groups place too many class fragments in one group: " +
+               str(sorted(group_sizes.values())))
 
 
 def header_snapshots():
@@ -84,8 +84,10 @@ def check_header_snapshots(snapshots, change):
 
 before_headers = header_snapshots()
 
-test.compile(verilator_flags2=["--output-groups", "2", "--output-groups-stable",
-                               "--unroll-limit", "256", "+define+ADD_OUTPUT_GROUP_CLASS"])
+test.compile(verilator_flags2=[
+    "--output-groups", "2", "--output-groups-stable", "--unroll-limit", "256",
+    "+define+ADD_OUTPUT_GROUP_CLASS"
+])
 
 check_header_snapshots(before_headers, "New class")
 
@@ -109,9 +111,10 @@ if unchanged_groups == 0:
 
 stable_headers = header_snapshots()
 
-test.compile(verilator_flags2=["--output-groups", "2", "--output-groups-stable",
-                               "--unroll-limit", "256", "+define+ADD_OUTPUT_GROUP_CLASS",
-                               "+define+ADD_OUTPUT_GROUP_CLASS_FIELD"])
+test.compile(verilator_flags2=[
+    "--output-groups", "2", "--output-groups-stable", "--unroll-limit", "256",
+    "+define+ADD_OUTPUT_GROUP_CLASS", "+define+ADD_OUTPUT_GROUP_CLASS_FIELD"
+])
 
 check_header_snapshots(stable_headers, "Class layout change")
 

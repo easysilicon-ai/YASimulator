@@ -229,11 +229,9 @@ class SliceVisitor final : public VNVisitor {
                                      ? arrayp->rangep()->elementsConst() - 1 - elemIdx
                                      : elemIdx;
             if (dynamicArray) {
-                AstCMethodHard* const atp
-                    = new AstCMethodHard{nodep->fileline(), nodep->cloneTree(false, needPure),
-                                         VCMethod::ARRAY_AT,
-                                         new AstConst{nodep->fileline(),
-                                                      static_cast<uint32_t>(leOffset)}};
+                AstCMethodHard* const atp = new AstCMethodHard{
+                    nodep->fileline(), nodep->cloneTree(false, needPure), VCMethod::ARRAY_AT,
+                    new AstConst{nodep->fileline(), static_cast<uint32_t>(leOffset)}};
                 atp->dtypeFrom(dtypep->subDTypep());
                 newp = atp;
             } else {

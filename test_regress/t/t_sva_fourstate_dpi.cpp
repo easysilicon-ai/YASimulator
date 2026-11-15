@@ -27,9 +27,7 @@ void checkLogic(const svLogicVecVal* valuep, int bit, svLogic expected) {
 
 void setPattern(svLogicVecVal* valuep, int width) {
     static constexpr svLogic pattern[] = {sv_0, sv_1, sv_x, sv_z};
-    for (int bit = 0; bit < width; ++bit) {
-        svPutBitselLogic(valuep, bit, pattern[bit % 4]);
-    }
+    for (int bit = 0; bit < width; ++bit) { svPutBitselLogic(valuep, bit, pattern[bit % 4]); }
 }
 
 void setArrayPattern(svLogicVecVal* valuep, int elements, int width) {
@@ -44,44 +42,25 @@ void setArrayPattern(svLogicVecVal* valuep, int elements, int width) {
 
 }  // namespace
 
-extern "C" void dpi_fourstate_export(const svLogicVecVal* input7p,
-                                       svLogic input1,
-                                       const svLogicVecVal* inputArrayp,
-                                       svLogicVecVal* output7p,
-                                       svLogic* output1p,
-                                       svLogicVecVal* outputArrayp,
-                                       svLogicVecVal* inout65p,
-                                       const svLogicVecVal* inputStructp,
-                                       svLogicVecVal* outputStructp,
-                                       svLogicVecVal* inoutUnionp,
-                                       const svLogicVecVal* inputMatrixp,
-                                       svLogicVecVal* outputMatrixp,
-                                       svLogicVecVal* inoutMatrixp);
+extern "C" void dpi_fourstate_export(const svLogicVecVal* input7p, svLogic input1,
+                                     const svLogicVecVal* inputArrayp, svLogicVecVal* output7p,
+                                     svLogic* output1p, svLogicVecVal* outputArrayp,
+                                     svLogicVecVal* inout65p, const svLogicVecVal* inputStructp,
+                                     svLogicVecVal* outputStructp, svLogicVecVal* inoutUnionp,
+                                     const svLogicVecVal* inputMatrixp,
+                                     svLogicVecVal* outputMatrixp, svLogicVecVal* inoutMatrixp);
 
 extern "C" svLogic dpi_fourstate_export_return(svBit returnZ);
 
-extern "C" svLogic dpi_fourstate_return(svBit returnZ) {
-    return returnZ ? sv_z : sv_x;
-}
+extern "C" svLogic dpi_fourstate_return(svBit returnZ) { return returnZ ? sv_z : sv_x; }
 
-extern "C" void dpi_fourstate_mutate(const svLogicVecVal* input7p,
-                                      const svLogicVecVal* input65p,
-                                      svLogic input1,
-                                      const svLogicVecVal* inputArrayp,
-                                      svLogicVecVal* output7p,
-                                      svLogicVecVal* output65p,
-                                      svLogic* output1p,
-                                      svLogicVecVal* outputArrayp,
-                                      svLogicVecVal* inout7p,
-                                      svLogicVecVal* inout65p,
-                                      svLogic* inout1p,
-                                      svLogicVecVal* inoutArrayp,
-                                      const svLogicVecVal* inputStructp,
-                                      svLogicVecVal* outputStructp,
-                                      svLogicVecVal* inoutUnionp,
-                                      const svLogicVecVal* inputMatrixp,
-                                      svLogicVecVal* outputMatrixp,
-                                      svLogicVecVal* inoutMatrixp) {
+extern "C" void dpi_fourstate_mutate(
+    const svLogicVecVal* input7p, const svLogicVecVal* input65p, svLogic input1,
+    const svLogicVecVal* inputArrayp, svLogicVecVal* output7p, svLogicVecVal* output65p,
+    svLogic* output1p, svLogicVecVal* outputArrayp, svLogicVecVal* inout7p,
+    svLogicVecVal* inout65p, svLogic* inout1p, svLogicVecVal* inoutArrayp,
+    const svLogicVecVal* inputStructp, svLogicVecVal* outputStructp, svLogicVecVal* inoutUnionp,
+    const svLogicVecVal* inputMatrixp, svLogicVecVal* outputMatrixp, svLogicVecVal* inoutMatrixp) {
     static constexpr svLogic expected7[] = {sv_1, sv_0, sv_1, sv_z, sv_x, sv_0, sv_1};
     for (int bit = 0; bit < 7; ++bit) {
         checkLogic(input7p, bit, expected7[bit]);
@@ -108,8 +87,8 @@ extern "C" void dpi_fourstate_mutate(const svLogicVecVal* input7p,
     for (int bit = 0; bit < 7; ++bit) checkLogic(inputStructp, bit, expected7[bit]);
     static constexpr svLogic inputUnion[] = {sv_0, sv_1, sv_0, sv_x, sv_1, sv_0, sv_z};
     for (int bit = 0; bit < 7; ++bit) checkLogic(inoutUnionp, bit, inputUnion[bit]);
-    static constexpr svLogic inputMatrix[] = {sv_1, sv_x, sv_0, sv_0, sv_1, sv_z,
-                                              sv_0, sv_z, sv_1, sv_1, sv_0, sv_x};
+    static constexpr svLogic inputMatrix[]
+        = {sv_1, sv_x, sv_0, sv_0, sv_1, sv_z, sv_0, sv_z, sv_1, sv_1, sv_0, sv_x};
     for (int bit = 0; bit < 12; ++bit) {
         checkLogic(inputMatrixp + bit / 3, bit % 3, inputMatrix[bit]);
         checkLogic(inoutMatrixp + bit / 3, bit % 3, inputMatrix[bit]);
@@ -144,9 +123,7 @@ extern "C" void dpi_fourstate_mutate(const svLogicVecVal* input7p,
     svLogicVecVal exportOutputMatrix[4]{};
     svLogicVecVal exportInoutMatrix[4]{};
     for (int bit = 0; bit < 7; ++bit) svPutBitselLogic(exportInput7, bit, expected7[bit]);
-    for (int bit = 0; bit < 7; ++bit) {
-        svPutBitselLogic(exportInputArray, bit, expected7[bit]);
-    }
+    for (int bit = 0; bit < 7; ++bit) { svPutBitselLogic(exportInputArray, bit, expected7[bit]); }
     static constexpr svLogic inputArray1[] = {sv_0, sv_1, sv_0, sv_x, sv_1, sv_0, sv_z};
     for (int bit = 0; bit < 7; ++bit) {
         svPutBitselLogic(exportInputArray + 1, bit, inputArray1[bit]);

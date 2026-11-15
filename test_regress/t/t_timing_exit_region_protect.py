@@ -11,12 +11,21 @@ import vltest_bootstrap
 
 test.scenarios('vltmt')
 test.top_filename = 't_timing_exit_region_split.v'
-test.compile(threads=2, verilator_flags2=[
-    '--binary', '--stats', '--fourstate', '-Wno-FUTURE',
-    '+define+YVS_TEST_FOURSTATE', '--protect-ids',
-    '--output-split-cfuncs', '256', '--comp-limit-blocks', '8',
-    '-fno-inline-cfuncs', '-fno-reloop',
-])
+test.compile(threads=2,
+             verilator_flags2=[
+                 '--binary',
+                 '--stats',
+                 '--fourstate',
+                 '-Wno-FUTURE',
+                 '+define+YVS_TEST_FOURSTATE',
+                 '--protect-ids',
+                 '--output-split-cfuncs',
+                 '256',
+                 '--comp-limit-blocks',
+                 '8',
+                 '-fno-inline-cfuncs',
+                 '-fno-reloop',
+             ])
 test.execute()
 test.file_grep(test.stats, r'Optimizations, Wide exit regions split\s+(\d+)', 32)
 test.passes()

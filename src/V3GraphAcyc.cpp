@@ -102,7 +102,8 @@ public:
         }
         other.m_firstp = nullptr;
     }
-    template <typename Func> void foreach (Func&& func) const {
+    template <typename Func>
+    void foreach(Func&& func) const {
         if (m_firstp) func(m_firstp);
         if (m_restps) {
             for (V3GraphEdge* const edgep : *m_restps) func(edgep);
@@ -180,18 +181,17 @@ class GraphAcyc final {
     void edgeFromEdge(V3GraphEdge* oldedgep, V3GraphVertex* fromp, V3GraphVertex* top) {
         // Make new breakGraph edge, with old edge as a template
         GraphAcycEdge* const oldAEdgep = static_cast<GraphAcycEdge*>(oldedgep);
-        GraphAcycEdge* const newEdgep
-            = new GraphAcycEdge{&m_breakGraph, fromp, top, oldedgep->weight(),
-                                oldedgep->cutable()};
+        GraphAcycEdge* const newEdgep = new GraphAcycEdge{&m_breakGraph, fromp, top,
+                                                          oldedgep->weight(), oldedgep->cutable()};
         newEdgep->origEdges().appendMove(oldAEdgep->origEdges());
     }
     void cutOrigEdge(V3GraphEdge* breakEdgep, const char* why) {
         // From the break edge, cut edges in original graph it represents
         UINFO(8, why << " CUT " << breakEdgep->fromp());
         breakEdgep->cut();
-        const GraphAcycOrigEdges& origEdges
-            = static_cast<GraphAcycEdge*>(breakEdgep)->origEdges();
-        UASSERT(origEdges.frontp(), "No original edge associated with cutting edge " << breakEdgep);
+        const GraphAcycOrigEdges& origEdges = static_cast<GraphAcycEdge*>(breakEdgep)->origEdges();
+        UASSERT(origEdges.frontp(),
+                "No original edge associated with cutting edge " << breakEdgep);
         // The breakGraph edge may represent multiple real edges; cut them all
         origEdges.foreach([&](V3GraphEdge* const origEdgep) {
             origEdgep->cut();
@@ -258,8 +258,8 @@ void GraphAcyc::buildGraphIterate(V3GraphVertex* overtexp, GraphAcycVertex* aver
                     = static_cast<GraphAcycVertex*>(toVertexp->userp());
                 // Replicate the old edge into the new graph
                 // There may be multiple edges between same pairs of vertices
-                new GraphAcycEdge{&m_breakGraph, avertexp, toAVertexp, edge.weight(),
-                                  edge.cutable(), &edge};
+                new GraphAcycEdge{&m_breakGraph, avertexp,       toAVertexp,
+                                  edge.weight(), edge.cutable(), &edge};
             }
         }
     }

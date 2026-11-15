@@ -12,9 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_assert_basic.v'
 
-test.compile(verilator_flags2=['--assert'],
-             verilator_make_gmake=False,
-             verilator_make_cmake=True)
+test.compile(verilator_flags2=['--assert'], verilator_make_gmake=False, verilator_make_cmake=True)
 test.execute()
 
 test.passes()

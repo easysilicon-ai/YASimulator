@@ -311,8 +311,7 @@ public:
     bool isFourState() const { return m_fourStateUnknownDatap && m_fourStateZDatap; }
     /// Return true when data and the aliased mask pointer are canonical A/B planes
     bool isFourStateAb() const {
-        return m_fourStateUnknownDatap
-               && m_fourStateUnknownDatap == m_fourStateZDatap;
+        return m_fourStateUnknownDatap && m_fourStateUnknownDatap == m_fourStateZDatap;
     }
     /// Attach compiler-generated X-or-Z and Z mask storage to this variable
     VerilatedVar* fourStateMasks(void* unknownDatap, void* zDatap) {

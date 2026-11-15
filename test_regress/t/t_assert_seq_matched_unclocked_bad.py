@@ -13,7 +13,7 @@ test.scenarios('vlt')
 test.top_filename = 't/t_assert_seq_method_bad.v'
 
 test.lint(expect_filename=test.golden_filename,
-          verilator_flags2=['--assert', '--error-limit', '100',
-                            '+define+TEST_MATCHED_UNCLOCKED'], fails=True)
+          verilator_flags2=['--assert', '--error-limit', '100', '+define+TEST_MATCHED_UNCLOCKED'],
+          fails=True)
 
 test.passes()

@@ -29,8 +29,8 @@
 #include "V3AstUserAllocator.h"
 #include "V3EmitCBase.h"
 #include "V3Sched.h"
-#include "V3Stats.h"
 #include "V3SchedClassMember.h"
+#include "V3Stats.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -111,7 +111,6 @@ AstCCall* TimingKit::createResume(AstNetlist* const netlistp) {
                     m_resumeFuncp->addStmtsp(moveToResumep->makeStmt());
                 });
             }
-
         }
 
         // Put all the timing actives in the resume function
@@ -194,7 +193,8 @@ AstCCall* TimingKit::createReady(AstNetlist* const netlistp) {
         } else {
             for (auto& p : m_lbs) {
                 AstActive* const activep = p.second;
-                auto* const resumep = VN_AS(VN_AS(activep->stmtsp(), StmtExpr)->exprp(), CMethodHard);
+                auto* const resumep
+                    = VN_AS(VN_AS(activep->stmtsp(), StmtExpr)->exprp(), CMethodHard);
                 UASSERT_OBJ(!resumep->nextp(), resumep, "Should be the only statement here");
                 AstVarScope* const schedulerp = VN_AS(resumep->fromp(), VarRef)->varScopep();
                 UASSERT_OBJ(schedulerp->dtypep()->basicp()->isDelayScheduler()
@@ -205,7 +205,8 @@ AstCCall* TimingKit::createReady(AstNetlist* const netlistp) {
                 // Create the global ready function only if we have trigger schedulers
                 if (!m_readyFuncp) {
                     AstScope* const scopeTopp = netlistp->topScopep()->scopep();
-                    m_readyFuncp = new AstCFunc{netlistp->fileline(), "_timing_ready", scopeTopp, ""};
+                    m_readyFuncp
+                        = new AstCFunc{netlistp->fileline(), "_timing_ready", scopeTopp, ""};
                     m_readyFuncp->dontCombine(true);
                     m_readyFuncp->isLoose(true);
                     m_readyFuncp->isConst(false);
@@ -367,11 +368,13 @@ class AwaitVisitor final : public VNVisitor {
             m_cachedCallEdges += value.m_callees.size();
             if (debug() >= 2
                 && ((static_cast<size_t>(m_cachedFunctionBodies)
-                     + static_cast<size_t>(m_cachedDispatchNodes)) % 4096 == 0)) {
+                     + static_cast<size_t>(m_cachedDispatchNodes))
+                        % 4096
+                    == 0)) {
                 UINFO(2, "Timing direct graph bodies=" << m_cachedFunctionBodies
-                         << " dispatch=" << m_cachedDispatchNodes
-                         << " edges=" << m_cachedCallEdges
-                         << " pending=" << m_pendingCFuncs.size());
+                                                       << " dispatch=" << m_cachedDispatchNodes
+                                                       << " edges=" << m_cachedCallEdges
+                                                       << " pending=" << m_pendingCFuncs.size());
                 std::cout.flush();
             }
         }
@@ -432,10 +435,11 @@ class AwaitVisitor final : public VNVisitor {
     // Record direct call edges without materializing a transitive effect set per caller.
     void visitCalledCFunc(AstCFunc* const nodep, const bool dispatch) {
         if (!m_inProcess) return;
-        const CFuncKey key{nodep, (m_gatherVars ? GATHER_VARS : 0)
-                                    | (dispatch ? DISPATCH : 0)};
-        if (m_currentCachep) m_currentCachep->m_callees.emplace(key);
-        else m_processCallees.emplace(key);
+        const CFuncKey key{nodep, (m_gatherVars ? GATHER_VARS : 0) | (dispatch ? DISPATCH : 0)};
+        if (m_currentCachep)
+            m_currentCachep->m_callees.emplace(key);
+        else
+            m_processCallees.emplace(key);
         CFuncCache& value = m_cfuncsCache(nodep)[key.second];
         if (value.m_state != CFuncCache::UNINITIALIZED) return;
         value.m_state = CFuncCache::QUEUED;
@@ -453,7 +457,8 @@ class AwaitVisitor final : public VNVisitor {
         collectProcessCallEffects();
         if (!m_processDomains.empty() && !m_processWriterIds.empty()) {
             const size_t id = m_externalDomains.m_groups.size();
-            m_externalDomains.m_groups.emplace_back(m_processDomains.begin(), m_processDomains.end());
+            m_externalDomains.m_groups.emplace_back(m_processDomains.begin(),
+                                                    m_processDomains.end());
             m_storedDomainPointers += m_processDomains.size();
             for (const size_t writer : m_processWriterIds) {
                 WriterEntry& entry = m_writerEntries[writer];
@@ -490,8 +495,7 @@ class AwaitVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstMemberSel* nodep) override {
-        if (m_gatherVars && nodep->access().isWriteOrRW()
-            && !nodep->varp()->ignoreSchedWrite()) {
+        if (m_gatherVars && nodep->access().isWriteOrRW() && !nodep->varp()->ignoreSchedWrite()) {
             if (const std::vector<AstVarScope*>* const scopesp
                 = m_classMemberScopes.find(nodep->varp())) {
                 m_writtenBySuspendable.insert(scopesp->begin(), scopesp->end());
@@ -550,7 +554,8 @@ public:
         V3Stats::addStat("Scheduling, timing dense process unions", m_processEpoch);
         V3Stats::addStat("Scheduling, count of non-inlined signal writes in suspendables",
                          m_notInlinedWritesInSuspendableUsage);
-        V3Stats::addStat("Scheduling, timing cached direct function bodies", m_cachedFunctionBodies);
+        V3Stats::addStat("Scheduling, timing cached direct function bodies",
+                         m_cachedFunctionBodies);
         V3Stats::addStat("Scheduling, timing direct call graph edges", m_cachedCallEdges);
         V3Stats::addStat("Scheduling, timing shared dispatch nodes", m_cachedDispatchNodes);
         V3Stats::addStat("Scheduling, timing stored domain pointers", m_storedDomainPointers);

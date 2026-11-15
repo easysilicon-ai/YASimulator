@@ -11,9 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(
-    verilator_flags=["-Mdir " + test.obj_dir, "--debug-check"],
-    verilator_flags2=['--binary --fourstate --timing --trace-vcd -Wno-FUTURE'])
+test.compile(verilator_flags=["-Mdir " + test.obj_dir, "--debug-check"],
+             verilator_flags2=['--binary --fourstate --timing --trace-vcd -Wno-FUTURE'])
 test.execute()
 test.vcd_identical(test.trace_filename, test.golden_filename)
 

@@ -111,8 +111,7 @@ inline void VL_SET_W_SVLV_Z(int obits, WDataOutP owp, const svLogicVecVal* lwp) 
     owp[words - 1] = (lwp[words - 1].bval & ~lwp[words - 1].aval) & VL_MASK_I(obits);
 }
 inline void VL_SET_Q_SVLV_Z(int obits, QData& out, const svLogicVecVal* lwp) VL_MT_SAFE {
-    out = VL_MASK_Q(obits)
-          & VL_SET_QII(lwp[1].bval & ~lwp[1].aval, lwp[0].bval & ~lwp[0].aval);
+    out = VL_MASK_Q(obits) & VL_SET_QII(lwp[1].bval & ~lwp[1].aval, lwp[0].bval & ~lwp[0].aval);
 }
 inline void VL_SET_I_SVLV_Z(int obits, IData& out, const svLogicVecVal* lwp) VL_MT_SAFE {
     out = VL_MASK_I(obits) & lwp[0].bval & ~lwp[0].aval;
@@ -156,22 +155,18 @@ inline void VL_SET_SVLV_W_AB(int obits, svLogicVecVal* owp, const WDataInP value
         owp[i].bval = xzp[i] & mask;
     }
 }
-inline void VL_SET_SVLV_I_AB(int obits, svLogicVecVal* owp, IData value,
-                             IData xz) VL_MT_SAFE {
+inline void VL_SET_SVLV_I_AB(int obits, svLogicVecVal* owp, IData value, IData xz) VL_MT_SAFE {
     const IData mask = VL_MASK_I(obits);
     owp[0].aval = value & mask;
     owp[0].bval = xz & mask;
 }
-inline void VL_SET_SVLV_S_AB(int obits, svLogicVecVal* owp, SData value,
-                             SData xz) VL_MT_SAFE {
+inline void VL_SET_SVLV_S_AB(int obits, svLogicVecVal* owp, SData value, SData xz) VL_MT_SAFE {
     VL_SET_SVLV_I_AB(obits, owp, value, xz);
 }
-inline void VL_SET_SVLV_C_AB(int obits, svLogicVecVal* owp, CData value,
-                             CData xz) VL_MT_SAFE {
+inline void VL_SET_SVLV_C_AB(int obits, svLogicVecVal* owp, CData value, CData xz) VL_MT_SAFE {
     VL_SET_SVLV_I_AB(obits, owp, value, xz);
 }
-inline void VL_SET_SVLV_Q_AB(int obits, svLogicVecVal* owp, QData value,
-                             QData xz) VL_MT_SAFE {
+inline void VL_SET_SVLV_Q_AB(int obits, svLogicVecVal* owp, QData value, QData xz) VL_MT_SAFE {
     VlWide<2> valueWords;
     VlWide<2> xzWords;
     VL_SET_WQ(valueWords, value);

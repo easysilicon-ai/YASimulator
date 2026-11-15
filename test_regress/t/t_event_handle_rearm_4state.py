@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(top_filename='t/t_event_handle_rearm.v',
-             verilator_flags2=['--binary', '--stats', '--fourstate', '--protect-ids', '-Wno-FUTURE'])
+test.compile(
+    top_filename='t/t_event_handle_rearm.v',
+    verilator_flags2=['--binary', '--stats', '--fourstate', '--protect-ids', '-Wno-FUTURE'])
 test.file_grep(test.stats, r"Scheduling, 'act' event triggers registered\s+(\d+)", 1)
 test.execute()
 test.passes()

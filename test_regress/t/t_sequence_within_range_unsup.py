@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--assert', '--timing', '--lint-only',
-                               '--assert-unroll-limit', '3', '--error-limit', '100'],
+test.compile(verilator_flags2=[
+    '--assert', '--timing', '--lint-only', '--assert-unroll-limit', '3', '--error-limit', '100'
+],
              fails=True,
              expect_filename=test.golden_filename)
 

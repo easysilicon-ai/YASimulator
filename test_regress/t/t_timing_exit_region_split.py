@@ -16,10 +16,17 @@ for mode, extra_flags, expected in [
     ('two_state', [], 29),
     ('four_state', ['--fourstate', '-Wno-FUTURE', '+define+YVS_TEST_FOURSTATE'], 32),
 ]:
-    test.compile(threads=2 if test.vltmt else 1, verilator_flags2=[
-        '--binary', '--stats', '--output-split-cfuncs', '256',
-        '--comp-limit-blocks', '8', '-fno-inline-cfuncs', '-fno-reloop',
-    ] + extra_flags)
+    test.compile(threads=2 if test.vltmt else 1,
+                 verilator_flags2=[
+                     '--binary',
+                     '--stats',
+                     '--output-split-cfuncs',
+                     '256',
+                     '--comp-limit-blocks',
+                     '8',
+                     '-fno-inline-cfuncs',
+                     '-fno-reloop',
+                 ] + extra_flags)
     test.execute()
     if test.vlt_all:
         # Each compile overwrites the stats file; give the cached reader a distinct path.

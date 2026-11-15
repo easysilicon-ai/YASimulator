@@ -49,8 +49,10 @@ class RegistryFallbackVisitor final : public VNVisitorConst {
                 case VCMethod::SCHED_READY:
                     // Only calls constructed with a matching accumulator update are covered.
                     // The caller merges that accumulator before indexed move selection.
-                    if (m_coveredReady.count(nodep)) ++m_coveredCalls;
-                    else m_fallback[it->second] = true;
+                    if (m_coveredReady.count(nodep))
+                        ++m_coveredCalls;
+                    else
+                        m_fallback[it->second] = true;
                     break;
                 case VCMethod::SCHED_EMPTY:
                 case VCMethod::SCHED_MOVE_TO_RESUME_QUEUE:
@@ -89,7 +91,7 @@ struct RegistryScheduler final {
 };
 
 std::map<uint32_t, uint64_t> registryMasks(const AstSenTree* const sentreep,
-                                         const AstVarScope* const triggersp) {
+                                           const AstVarScope* const triggersp) {
     std::map<uint32_t, uint64_t> result;
     for (const AstSenItem* senp = sentreep->sensesp(); senp;
          senp = VN_AS(senp->nextp(), SenItem)) {
@@ -110,15 +112,14 @@ std::map<uint32_t, uint64_t> registryMasks(const AstSenTree* const sentreep,
 
 AstNodeStmt* TimingKit::registryCall(VCMethod method, AstNodeExpr* const argsp) const {
     AstCMethodHard* const callp = new AstCMethodHard{
-        m_registryp->fileline(), new AstVarRef{m_registryp->fileline(), m_registryp,
-                                              VAccess::READWRITE},
-        method, argsp};
+        m_registryp->fileline(),
+        new AstVarRef{m_registryp->fileline(), m_registryp, VAccess::READWRITE}, method, argsp};
     callp->dtypeSetVoid();
     return callp->makeStmt();
 }
 
 void TimingKit::createRegistry(AstNetlist* const netlistp, AstCFunc* const initFuncp,
-                                AstVarScope* const triggersp) {
+                               AstVarScope* const triggersp) {
     // Small models retain direct calls; metadata and indirect dispatch are intended for
     // large scheduler populations where scanning every empty queue dominates execution.
     static constexpr size_t MIN_SCHEDULERS = 64;
@@ -133,8 +134,8 @@ void TimingKit::createRegistry(AstNetlist* const netlistp, AstCFunc* const initF
         const uint32_t id = static_cast<uint32_t>(schedulers.size());
         UASSERT_OBJ(ids.emplace(schedulerp, id).second, schedulerp,
                     "Expected one global timing active per static scheduler");
-        schedulers.push_back({schedulerp, resumep->pinsp(),
-                              registryMasks(activep->sentreep(), triggersp)});
+        schedulers.push_back(
+            {schedulerp, resumep->pinsp(), registryMasks(activep->sentreep(), triggersp)});
     }
     if (schedulers.size() < MIN_SCHEDULERS) return;
     FileLine* const flp = netlistp->fileline();
@@ -179,15 +180,15 @@ void TimingKit::createRegistry(AstNetlist* const netlistp, AstCFunc* const initF
 // Before-await hooks are generated after resume lowering. Finalize here so their ready calls
 // are classified from construction evidence, while true/unclassified arming still falls back.
 void TimingKit::finalizeRegistry(AstNetlist* const netlistp,
-                                  const std::vector<AstCMethodHard*>& coveredReadyCalls) {
+                                 const std::vector<AstCMethodHard*>& coveredReadyCalls) {
     if (!m_registryp) return;
     std::unordered_map<const AstVarScope*, uint32_t> ids;
     for (uint32_t id = 0; id < m_registryFallbackps.size(); ++id) {
         ids.emplace(m_registryFallbackps[id].first, id);
     }
     std::vector<bool> fallback(ids.size(), false);
-    const std::unordered_set<const AstCMethodHard*> covered{
-        coveredReadyCalls.begin(), coveredReadyCalls.end()};
+    const std::unordered_set<const AstCMethodHard*> covered{coveredReadyCalls.begin(),
+                                                            coveredReadyCalls.end()};
     const RegistryFallbackVisitor visitor{netlistp, ids, fallback, covered};
     uint64_t fallbacks = 0;
     VNDeleter deleter;

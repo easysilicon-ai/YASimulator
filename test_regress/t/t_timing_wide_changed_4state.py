@@ -13,7 +13,11 @@ test.scenarios('vlt_all')
 
 test.top_filename = 't/t_timing_wide_changed.v'
 test.compile(verilator_flags2=[
-    '--binary', '--fourstate', '--replication-limit', '160256', '-Wno-FUTURE',
+    '--binary',
+    '--fourstate',
+    '--replication-limit',
+    '160256',
+    '-Wno-FUTURE',
 ])
 test.execute()
 files = test.glob_some(test.obj_dir + '/*.cpp')

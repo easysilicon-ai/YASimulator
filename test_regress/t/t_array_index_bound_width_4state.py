@@ -13,6 +13,9 @@ test.scenarios('vlt_all')
 
 test.compile(threads=2 if test.scenario == 'vltmt' else 1,
              top_filename='t/t_array_index_bound_width.v',
-             verilator_flags2=['--binary', '-Wno-FUTURE', '-Wno-WIDTHEXPAND', '--fourstate', '+define+CHECK_XZ', '--protect-ids'])
+             verilator_flags2=[
+                 '--binary', '-Wno-FUTURE', '-Wno-WIDTHEXPAND', '--fourstate', '+define+CHECK_XZ',
+                 '--protect-ids'
+             ])
 test.execute()
 test.passes()
