@@ -204,6 +204,7 @@ class VerilatedContextImpData final {
     friend class VerilatedContextImp;
 
 protected:
+    std::atomic<bool> m_mtaskSerial{false};  // Execute complete MTask graphs on the eval thread
     // Map of <scope_name, scope pointer>
     // Used by scopeInsert, scopeFind, scopeErase, scopeNameMap
     mutable VerilatedMutex m_nameMutex;  // Protect m_nameMap

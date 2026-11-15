@@ -932,6 +932,12 @@ public:
     /// Can only be called before the thread pool is created (before first model is added).
     void threads(unsigned n);
 
+    /// Return whether compiled MTask graphs execute serially on the evaluation thread.
+    bool mtaskSerial() const VL_MT_SAFE;
+    /// Select serial MTask execution between eval() calls; default is false.
+    /// This retains every task and the compiled parallel schedule.
+    void mtaskSerial(bool flag) VL_MT_SAFE;
+
     /// Use numa automatic CPU-to-thread assignment.
     bool useNumaAssign() const VL_MT_SAFE { return m_useNumaAssign; }
     /// Set numa assignment of threads to cores
