@@ -3056,7 +3056,6 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_uniformNestedRefs.clear();
             AstVarRef* domainVarp = nullptr;
             int popcount = -1;
-            std::vector<uint64_t> finiteValues;
             if (!nodep->isSoft()) {
                 if (AstEq* const eqp = VN_CAST(nodep->exprp(), Eq)) {
                     AstNodeExpr* countArgp = nullptr;
@@ -3092,8 +3091,37 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
             }
 
+            // Finite domain of a single variable, as inclusive [low, high] ranges of
+            // its bit patterns: "x inside {...}" with constant values and constant
+            // ranges, "x == c || x ==? d ...", or a conjunction of comparisons of x
+            // with constants.  A domain is only described when it is exact;
+            // anything else falls back to the solver.
             AstVarRef* finiteVarp = nullptr;
+            std::vector<std::pair<uint64_t, uint64_t>> finiteRanges;
+            bool finiteHasRange = false;
             if (!nodep->isSoft()) {
+                // Bit-pattern value of a constant compared with VARP, if it is exact
+                const auto constValue
+                    = [](const AstVarRef* varp, const AstNodeExpr* exprp, uint64_t& value) {
+                          const AstConst* const constp = VN_CAST(exprp, Const);
+                          if (!constp || constp->num().isFourState() || constp->width() > 64)
+                              return false;
+                          value = constp->toUQuad();
+                          if (constp->width() == varp->width()) return true;
+                          // A wider or narrower constant is only exact for unsigned values that
+                          // fit
+                          if (varp->isSigned() || constp->isSigned()) return false;
+                          return varp->width() >= 64 || value < (uint64_t{1} << varp->width());
+                      };
+                const auto maxValue = [](const AstVarRef* varp) {
+                    return varp->width() >= 64 ? ~uint64_t{0} : (uint64_t{1} << varp->width()) - 1;
+                };
+                // A range of a signed variable is only an interval of bit patterns when
+                // both bounds are non-negative
+                const auto rangeOk = [](const AstVarRef* varp, uint64_t low, uint64_t high) {
+                    if (low > high) return false;
+                    return !varp->isSigned() || !((high >> (varp->width() - 1)) & 1U);
+                };
                 if (AstInside* const insidep = VN_CAST(nodep->exprp(), Inside)) {
                     finiteVarp = VN_CAST(insidep->exprp(), VarRef);
                     if (!finiteVarp || finiteVarp->width() > 64) {
@@ -3101,45 +3129,144 @@ class ConstraintExprVisitor final : public VNVisitor {
                     } else {
                         for (AstNodeExpr* itemp = insidep->itemsp(); itemp;
                              itemp = VN_CAST(itemp->nextp(), NodeExpr)) {
-                            const AstConst* const valuep = VN_CAST(itemp, Const);
-                            if (!valuep || valuep->num().isFourState()) {
+                            uint64_t low = 0;
+                            uint64_t high = 0;
+                            bool ok = false;
+                            if (constValue(finiteVarp, itemp, low)) {
+                                high = low;
+                                ok = true;
+                            } else if (AstInsideRange* const rangep
+                                       = VN_CAST(itemp, InsideRange)) {
+                                ok = constValue(finiteVarp, rangep->lhsp(), low)
+                                     && constValue(finiteVarp, rangep->rhsp(), high)
+                                     && rangeOk(finiteVarp, low, high);
+                                finiteHasRange = true;
+                            }
+                            if (!ok) {
                                 finiteVarp = nullptr;
-                                finiteValues.clear();
+                                finiteRanges.clear();
                                 break;
                             }
-                            finiteValues.push_back(valuep->toUQuad());
+                            finiteRanges.emplace_back(low, high);
                         }
-                        if (finiteValues.empty()) finiteVarp = nullptr;
+                        if (finiteRanges.empty()) finiteVarp = nullptr;
                     }
                 }
+                // Interval of a variable's bit patterns allowed by a conjunction of
+                // comparisons of that one variable with constants, or nothing
+                const auto boundsOf = [&](AstNodeExpr* rootp, AstVarRef*& varRefp,
+                                          std::pair<uint64_t, uint64_t>& range) {
+                    uint64_t low = 0;
+                    uint64_t high = ~uint64_t{0};
+                    bool isSignedCompare = false;
+                    bool lowSeen = false;
+                    bool first = true;
+                    AstVarRef* boundVarp = nullptr;
+                    std::function<bool(AstNodeExpr*)> collect = [&](AstNodeExpr* exprp) {
+                        if (AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
+                            return collect(andp->lhsp()) && collect(andp->rhsp());
+                        }
+                        AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
+                        if (!biopp) return false;
+                        // Normalized as "var OP const"
+                        bool varLeft = true;
+                        AstVarRef* varp = VN_CAST(biopp->lhsp(), VarRef);
+                        AstNodeExpr* otherp = biopp->rhsp();
+                        if (!varp) {
+                            varp = VN_CAST(biopp->rhsp(), VarRef);
+                            otherp = biopp->lhsp();
+                            varLeft = false;
+                        }
+                        if (!varp || varp->width() > 64) return false;
+                        if (boundVarp && boundVarp->name() != varp->name()) return false;
+                        uint64_t value = 0;
+                        if (!constValue(varp, otherp, value)) return false;
+                        enum { GE, GT, LE, LT, EQ } op;
+                        if (VN_IS(exprp, Gte) || VN_IS(exprp, GteS)) {
+                            op = varLeft ? GE : LE;
+                        } else if (VN_IS(exprp, Gt) || VN_IS(exprp, GtS)) {
+                            op = varLeft ? GT : LT;
+                        } else if (VN_IS(exprp, Lte) || VN_IS(exprp, LteS)) {
+                            op = varLeft ? LE : GE;
+                        } else if (VN_IS(exprp, Lt) || VN_IS(exprp, LtS)) {
+                            op = varLeft ? LT : GT;
+                        } else if (VN_IS(exprp, Eq) || VN_IS(exprp, EqWild)) {
+                            op = EQ;
+                        } else {
+                            return false;
+                        }
+                        const bool isSigned = VN_IS(exprp, GteS) || VN_IS(exprp, GtS)
+                                              || VN_IS(exprp, LteS) || VN_IS(exprp, LtS);
+                        if (op != EQ) {
+                            // Do not mix signed and unsigned orderings
+                            if (!first && isSigned != isSignedCompare) return false;
+                            isSignedCompare = isSigned;
+                            first = false;
+                        }
+                        if (!boundVarp) high = maxValue(varp);
+                        boundVarp = varp;
+                        // Signed bounds must be non-negative to be intervals of bit patterns
+                        if (isSigned && ((value >> (varp->width() - 1)) & 1U)) return false;
+                        switch (op) {
+                        case GE:
+                            low = std::max(low, value);
+                            lowSeen = true;
+                            break;
+                        case GT:
+                            if (value == maxValue(varp)) return false;
+                            low = std::max(low, value + 1);
+                            lowSeen = true;
+                            break;
+                        case LE: high = std::min(high, value); break;
+                        case LT:
+                            if (value == 0) return false;
+                            high = std::min(high, value - 1);
+                            break;
+                        case EQ:
+                            low = std::max(low, value);
+                            high = std::min(high, value);
+                            lowSeen = true;
+                            break;
+                        }
+                        return true;
+                    };
+                    if (!collect(rootp) || !boundVarp) return false;
+                    // Signed comparisons: only the non-negative half is an interval of
+                    // bit patterns, and it needs a lower bound to exclude negatives
+                    if (isSignedCompare) {
+                        if (!lowSeen) return false;
+                        high = std::min(high, maxValue(boundVarp) >> 1);
+                    }
+                    if (low > high) return false;
+                    if (varRefp && varRefp->name() != boundVarp->name()) return false;
+                    varRefp = boundVarp;
+                    range = std::make_pair(low, high);
+                    return true;
+                };
                 if (!finiteVarp) {
-                    finiteValues.clear();
-                    std::function<bool(AstNodeExpr*)> collectInsideValues
-                        = [&](AstNodeExpr* exprp) {
-                              if (AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
-                                  return collectInsideValues(orp->lhsp())
-                                         && collectInsideValues(orp->rhsp());
-                              }
-                              AstEqWild* const eqp = VN_CAST(exprp, EqWild);
-                              if (!eqp) return false;
-                              AstVarRef* varp = VN_CAST(eqp->lhsp(), VarRef);
-                              AstConst* valuep = VN_CAST(eqp->rhsp(), Const);
-                              if (!varp || !valuep) {
-                                  varp = VN_CAST(eqp->rhsp(), VarRef);
-                                  valuep = VN_CAST(eqp->lhsp(), Const);
-                              }
-                              if (!varp || !valuep || valuep->num().isFourState()
-                                  || varp->width() > 64) {
-                                  return false;
-                              }
-                              if (finiteVarp && finiteVarp->name() != varp->name()) return false;
-                              finiteVarp = varp;
-                              finiteValues.push_back(valuep->toUQuad());
-                              return true;
-                          };
-                    if (!collectInsideValues(nodep->exprp()) || finiteValues.empty()) {
+                    // Disjunction of terms on one variable, each an equality with a
+                    // constant or a conjunction of bounds (how "inside" lists with
+                    // ranges are lowered), or a single such term
+                    finiteRanges.clear();
+                    finiteHasRange = false;
+                    std::function<bool(AstNodeExpr*)> collectTerms = [&](AstNodeExpr* exprp) {
+                        if (AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
+                            return collectTerms(orp->lhsp()) && collectTerms(orp->rhsp());
+                        }
+                        std::pair<uint64_t, uint64_t> range;
+                        if (!boundsOf(exprp, finiteVarp, range)) return false;
+                        // A pure value list keeps the original value-list form
+                        if (range.first != range.second
+                            || (!VN_IS(exprp, EqWild) && !VN_IS(exprp, Eq))) {
+                            finiteHasRange = true;
+                        }
+                        finiteRanges.push_back(range);
+                        return true;
+                    };
+                    if (!collectTerms(nodep->exprp()) || finiteRanges.empty()) {
                         finiteVarp = nullptr;
-                        finiteValues.clear();
+                        finiteRanges.clear();
+                        finiteHasRange = false;
                     }
                 }
             }
@@ -3158,14 +3285,21 @@ class ConstraintExprVisitor final : public VNVisitor {
             } else if (finiteVarp) {
                 FileLine* const fl = nodep->fileline();
                 bool first = true;
-                for (const uint64_t value : finiteValues) {
+                for (const auto& range : finiteRanges) {
+                    // Constant values keep the original value-list form; ranges are
+                    // sampled over the union of all items
+                    const bool isValue = range.first == range.second && !finiteHasRange;
                     AstCMethodHard* const callp = new AstCMethodHard{
                         fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE},
-                        VCMethod::RANDOMIZER_UNIFORM_VALUE};
+                        isValue ? VCMethod::RANDOMIZER_UNIFORM_VALUE
+                                : VCMethod::RANDOMIZER_UNIFORM_RANGE};
                     callp->dtypeSetVoid();
                     callp->addPinsp(new AstConst{fl, AstConst::String{}, finiteVarp->name()});
                     callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(finiteVarp->width())});
-                    callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, value});
+                    callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, range.first});
+                    if (!isValue) {
+                        callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, range.second});
+                    }
                     callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(first)});
                     uniformStmtsp = AstNode::addNext(uniformStmtsp, callp->makeStmt());
                     first = false;

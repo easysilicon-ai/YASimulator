@@ -908,6 +908,7 @@ public:
         RANDOMIZER_MARK_RANDC,
         RANDOMIZER_SOLVE_BEFORE,
         RANDOMIZER_UNIFORM_POPCOUNT,
+        RANDOMIZER_UNIFORM_RANGE,
         RANDOMIZER_UNIFORM_VALUE,
         RANDOMIZER_PIN_VAR,
         RANDOMIZER_SAVE_STATE,
@@ -1081,6 +1082,7 @@ inline std::ostream& operator<<(std::ostream& os, const VCMethod& rhs) {
            {RANDOMIZER_MARK_RANDC, "markRandc", false}, \
            {RANDOMIZER_SOLVE_BEFORE, "solveBefore", false}, \
            {RANDOMIZER_UNIFORM_POPCOUNT, "uniformPopcount", false}, \
+           {RANDOMIZER_UNIFORM_RANGE, "uniformRange", false}, \
            {RANDOMIZER_UNIFORM_VALUE, "uniformValue", false}, \
            {RANDOMIZER_PIN_VAR, "pin_var", false}, \
            {RANDOMIZER_SAVE_STATE, "saveState", false}, \

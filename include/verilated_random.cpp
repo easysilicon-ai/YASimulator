@@ -777,7 +777,38 @@ void VlRandomizer::prepareUniformPins(VlRNG& rngr) {
         }
 
         uint64_t candidate = 0;
-        if (domain.m_kind == UniformDomain::Kind::ENUM_VALUES) {
+        if (domain.m_kind == UniformDomain::Kind::ENUM_VALUES && !domain.m_ranges.empty()) {
+            // Uniform over the union of the values and ranges: merge them into
+            // disjoint intervals, then pick a position in their total size.
+            std::vector<std::pair<uint64_t, uint64_t>> ranges = domain.m_ranges;
+            for (const uint64_t value : domain.m_values) ranges.emplace_back(value, value);
+            std::sort(ranges.begin(), ranges.end());
+            std::vector<std::pair<uint64_t, uint64_t>> merged;
+            for (const auto& range : ranges) {
+                if (!merged.empty()
+                    && (range.first <= merged.back().second
+                        || range.first - 1 == merged.back().second)) {
+                    merged.back().second = std::max(merged.back().second, range.second);
+                } else {
+                    merged.push_back(range);
+                }
+            }
+            if (merged.size() == 1 && merged[0].first == 0 && merged[0].second == ~uint64_t{0}) {
+                candidate = VL_RANDOM_RNG_Q(rngr);  // Every 64-bit value
+            } else {
+                uint64_t total = 0;  // Cannot overflow unless the domain is every 64-bit value
+                for (const auto& range : merged) total += range.second - range.first + 1;
+                uint64_t position = uniformBelow(rngr, total);
+                for (const auto& range : merged) {
+                    const uint64_t size = range.second - range.first + 1;
+                    if (position < size) {
+                        candidate = range.first + position;
+                        break;
+                    }
+                    position -= size;
+                }
+            }
+        } else if (domain.m_kind == UniformDomain::Kind::ENUM_VALUES) {
             if (domain.m_values.empty()) continue;
             candidate = domain.m_values[uniformBelow(rngr, domain.m_values.size())];
         } else {
@@ -1409,6 +1440,25 @@ void VlRandomizer::uniformValue(const std::string& name, int width, uint64_t val
         == domain.m_values.end()) {
         domain.m_values.push_back(value);
     }
+}
+
+void VlRandomizer::uniformRange(const std::string& name, int width, uint64_t low, uint64_t high,
+                                bool first) {
+    if (width <= 0 || width > 64) return;
+    const uint64_t mask = width < 64 ? (uint64_t{1} << width) - 1 : ~uint64_t{0};
+    const auto found = m_uniformDomains.find(name);
+    // The compiler only describes ranges that are exact intervals of bit patterns
+    if ((first && found != m_uniformDomains.end()) || low > high || high > mask
+        || (found != m_uniformDomains.end()
+            && (found->second.m_kind != UniformDomain::Kind::ENUM_VALUES
+                || found->second.m_width != width))) {
+        m_uniformBlocked.insert(name);
+        return;
+    }
+    UniformDomain& domain = m_uniformDomains[name];
+    domain.m_kind = UniformDomain::Kind::ENUM_VALUES;
+    domain.m_width = width;
+    domain.m_ranges.emplace_back(low, high);
 }
 
 void VlRandomizer::markRandc(const char* name) { m_randcVarNames.insert(name); }

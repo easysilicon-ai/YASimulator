@@ -285,7 +285,8 @@ class VlRandomizer VL_NOT_FINAL {
         Kind m_kind = Kind::ENUM_VALUES;
         int m_width = 0;
         int m_count = 0;
-        std::vector<uint64_t> m_values;
+        std::vector<uint64_t> m_values;  // Constant values, in declaration order
+        std::vector<std::pair<uint64_t, uint64_t>> m_ranges;  // Inclusive value ranges
     };
 
     // MEMBERS
@@ -791,6 +792,7 @@ public:
     void blockUniform(const std::string& name) { m_uniformBlocked.insert(name); }
     void uniformPopcount(const std::string& name, int width, int count);
     void uniformValue(const std::string& name, int width, uint64_t value, bool first);
+    void uniformRange(const std::string& name, int width, uint64_t low, uint64_t high, bool first);
     void pin_var(const char* name, int width, uint64_t value) {
         // Skip variables not registered with the solver, e.g. a size variable
         // only referenced from a runtime-evaluated conditional constraint
