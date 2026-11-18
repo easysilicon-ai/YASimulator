@@ -281,6 +281,24 @@ private:
     // Assignments for the user-visible X transition snapshot at time zero
     AstNodeStmt* m_timingInitialsp = nullptr;
 
+public:
+    // A sense trigger word whose triggers are all edges or changes of plain variables
+    // evaluates to zero unless one of those variables was written since its last evaluation.
+    struct SenseWord final {
+        AstAssign* m_assignp = nullptr;  // The word's assignment in the base computation
+        std::vector<AstVarScope*> m_sources;  // Variables the word's triggers sample
+        bool m_eligible = true;  // All triggers are edges or changes of the sources
+    };
+    // A previous-value update of sense trigger sources, and the variables it copies
+    struct SenseUpdate final {
+        AstNodeStmt* m_updatep = nullptr;
+        std::vector<AstVarScope*> m_sources;
+    };
+
+private:
+    std::vector<SenseWord> m_senseWords;  // Indexed by word
+    std::vector<SenseUpdate> m_senseUpdates;  // Updates eligible for write tracking
+
     // The map from 'pre' input SenTree to trigger SenTree
     std::unordered_map<const AstSenTree*, AstSenTree*> m_mapPre;
     // The map from other input SenTree to trigger SenTree
@@ -306,6 +324,10 @@ public:
     TriggerKit(TriggerKit&&) = default;
     ~TriggerKit() = default;
     TriggerKit& operator=(TriggerKit&&) = delete;
+
+    const std::vector<SenseWord>& senseWords() const { return m_senseWords; }
+    const std::vector<SenseUpdate>& senseUpdates() const { return m_senseUpdates; }
+    uint32_t nPreWords() const { return m_nPreWords; }
 
     // Utility for extra trigger allocation
     class ExtraTriggers final {

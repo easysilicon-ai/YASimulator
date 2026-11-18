@@ -242,6 +242,7 @@ private:
     bool m_debugNondeterminism = false;  // main switch: --debug-nondeterminism
     bool m_debugOptions = false;    // main switch: --debug-options
     bool m_debugPartition = false;  // main switch: --debug-partition
+    bool m_debugTriggerDirty = false;  // main switch: --debug-trigger-dirty
     bool m_debugPreprocPassthru = false;  // main switch: --debug-preproc-passthru
     bool m_debugProtect = false;    // main switch: --debug-protect
     bool m_debugSelfTest = false;   // main switch: --debug-self-test
@@ -438,6 +439,7 @@ private:
     bool m_fSubstConst;  // main switch: -fno-subst-const: final constant substitution
     bool m_fTable;       // main switch: -fno-table: lookup table creation
     bool m_fTaskifyAll = false;  // main switch: --ftaskify-all-forked
+    bool m_fTriggerDirty = true;  // main switch: -fno-trigger-dirty
     bool m_fVarSplit;    // main switch: -fno-var-split: automatic variable splitting
     // clang-format on
 
@@ -547,6 +549,7 @@ public:
     bool debugLeak() const { return m_debugLeak; }
     bool debugNondeterminism() const { return m_debugNondeterminism; }
     bool debugPartition() const { return m_debugPartition; }
+    bool debugTriggerDirty() const { return m_debugTriggerDirty; }
     bool debugPreprocPassthru() const VL_MT_SAFE { return m_debugPreprocPassthru; }
     bool debugProtect() const VL_MT_SAFE { return m_debugProtect; }
     int debugRuntimeTimeout() const { return m_debugRuntimeTimeout; }
@@ -785,6 +788,7 @@ public:
     bool fSubstConst() const { return m_fSubstConst; }
     bool fTable() const { return m_fTable; }
     bool fTaskifyAll() const { return m_fTaskifyAll; }
+    bool fTriggerDirty() const { return m_fTriggerDirty; }
     bool fVarSplit() const { return m_fVarSplit; }
 
     std::string traceClassBase() const VL_MT_SAFE;  // Deprecated

@@ -683,6 +683,30 @@ AstAssign* TriggerKit::createSenTrigVecAssignment(AstVarScope* const target,
     return trigStmtsp;
 }
 
+// Collect the variables a sense expression samples. Returns false unless the expression is a
+// pure function of plain module, interface or package variables, whose writes are statements
+// visible to write tracking.
+static bool collectSenseSources(const AstNodeExpr* const exprp,
+                                std::vector<AstVarScope*>& sources) {
+    if (!const_cast<AstNodeExpr*>(exprp)->isPure()) return false;
+    bool plain = true;
+    exprp->foreach([&](const AstNode* const nodep) {
+        if (VN_IS(nodep, MemberSel) || VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, NodeCCall)
+            || VN_IS(nodep, CMethodHard) || VN_IS(nodep, CExpr)) {
+            plain = false;
+        } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            AstVarScope* const vscp = refp->varScopep();
+            const AstNodeModule* const modp = vscp ? vscp->scopep()->modp() : nullptr;
+            if (!VN_IS(modp, Module) && !VN_IS(modp, Iface) && !VN_IS(modp, Package)) {
+                plain = false;
+            } else {
+                sources.push_back(vscp);
+            }
+        }
+    });
+    return plain;
+}
+
 TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                               AstCFunc* const initFuncp,  //
                               SenExprBuilder& senExprBuilder,  //
@@ -730,6 +754,29 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             if (pair.second) senItemps.push_back(itemp);
         }
     }
+    // A sense word can only be skipped while unwritten if all its triggers are edges or
+    // changes of plain variables.  Place the others last, so they share as few words as
+    // possible with trackable triggers.  Trigger bits are only reached through
+    // 'senItem2TrigIdx', so the order of the non-pre triggers is otherwise arbitrary.
+    if (v3Global.opt.fTriggerDirty()) {
+        const auto trackable = [](const AstSenItem* const itemp) {
+            switch (itemp->edgeType()) {
+            case VEdgeType::ET_EVENT: return true;
+            case VEdgeType::ET_POSEDGE:
+            case VEdgeType::ET_NEGEDGE:
+            case VEdgeType::ET_BOTHEDGE:
+            case VEdgeType::ET_CHANGED: {
+                std::vector<AstVarScope*> sources;
+                return collectSenseSources(itemp->sensp(), sources);
+            }
+            default: return false;
+            }
+        };
+        std::stable_partition(senItemps.begin() + nPreTriggers, senItemps.end(), trackable);
+        for (size_t index = nPreTriggers; index < senItemps.size(); ++index) {
+            senItem2TrigIdx[*senItemps[index]] = index;
+        }
+    }
     const uint32_t nSenItems = senItemps.size() - nPreTriggers;
     V3Stats::addStat("Scheduling, '" + name + "' sense triggers", nSenItems + nPreSenItems);
     // Number of sense triggers, rounded up to a full word
@@ -755,6 +802,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
 
     // If there are no triggers we are done
     if (!kit.m_nVecWords) return kit;
+    kit.m_senseWords.resize(nSenseWords);
 
     FileLine* const flp = netlistp->topScopep()->fileline();
 
@@ -851,6 +899,21 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             condp->dtypeSetBit();
             trigp = condp;
         }
+        {
+            SenseWord& word = kit.m_senseWords.at(i / WORD_SIZE);
+            switch (senItemp->edgeType()) {
+            case VEdgeType::ET_EVENT: break;  // Assigned separately, constant in the word
+            case VEdgeType::ET_POSEDGE:
+            case VEdgeType::ET_NEGEDGE:
+            case VEdgeType::ET_BOTHEDGE:
+            case VEdgeType::ET_CHANGED:
+                if (!collectSenseSources(senItemp->sensp(), word.m_sources)) {
+                    word.m_eligible = false;
+                }
+                break;
+            default: word.m_eligible = false; break;
+            }
+        }
         if (senItemp->edgeType() == VEdgeType::ET_EVENT) {
             eventTrigps.at(i / WORD_SIZE)
                 .push_back({static_cast<uint32_t>(i % WORD_SIZE), trigp,
@@ -895,6 +958,13 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     V3Stats::addStat("Scheduling, '" + name + "' event triggers gated", nEventTriggers);
 
     AstAssign* const trigStmtsp = createSenTrigVecAssignment(kit.m_vscp, trigps);
+    {
+        uint32_t word = 0;
+        for (AstAssign* assignp = trigStmtsp; assignp; assignp = VN_AS(assignp->nextp(), Assign)) {
+            kit.m_senseWords.at(word++).m_assignp = assignp;
+        }
+        UASSERT(word == nSenseWords, "Inconsistent number of sense trigger words");
+    }
     AstScope* const scopep = netlistp->topScopep()->scopep();
     AstNodeStmt* registeredEventEvalStmtsp = nullptr;
     AstNodeStmt* registeredEventClearStmtsp = nullptr;
@@ -1070,13 +1140,19 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         AstCFunc* const fp = kit.m_compVecp;
         const auto addUpdates = [&](const std::vector<AstNodeStmt*>& updates,
                                     const std::vector<const AstNodeExpr*>& sources,
-                                    const std::vector<AstVarScope*>& keys) {
+                                    const std::vector<AstVarScope*>& keys, bool record) {
             UASSERT(updates.size() == sources.size(), "Trigger update/source count mismatch");
             UASSERT(updates.size() == keys.size(), "Trigger update/key count mismatch");
             for (size_t i = 0; i < updates.size(); ++i) {
                 AstNodeStmt* const updatep = updates[i];
                 const AstNodeExpr* const sourcep = sources[i];
                 const AstVarScope* const keyp = keys[i];
+                if (record) {
+                    SenseUpdate update{updatep, {}};
+                    if (collectSenseSources(sourcep, update.m_sources)) {
+                        kit.m_senseUpdates.push_back(std::move(update));
+                    }
+                }
                 const auto gateIt = keyp ? updateGates.find(keyp) : updateGates.end();
                 if (gateIt == updateGates.end() || gateIt->second.m_unconditional
                     || gateIt->second.m_schedulers.empty()) {
@@ -1106,7 +1182,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         }
         // Trigger computation
         addUpdates(senResults.m_preUpdates, senResults.m_preUpdateSources,
-                   senResults.m_preUpdateKeys);
+                   senResults.m_preUpdateKeys, false);
         fp->addStmtsp(trigStmtsp);
         if (registeredEventEvalStmtsp) fp->addStmtsp(registeredEventEvalStmtsp);
         const std::unordered_set<const AstNodeStmt*> destructiveUpdates{
@@ -1124,7 +1200,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                 std::vector<AstNodeStmt*> updates{updatep};
                 std::vector<const AstNodeExpr*> sources{senResults.m_postUpdateSources[i]};
                 std::vector<AstVarScope*> keys{senResults.m_postUpdateKeys[i]};
-                addUpdates(updates, sources, keys);
+                addUpdates(updates, sources, keys, true);
             }
         }
         if (eventIfp) {

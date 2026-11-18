@@ -648,30 +648,177 @@ class ModuleValueWrites final : public VNVisitor {
     // Use buffer identity so inlined clones retain provenance, and user `line directives
     // cannot turn arbitrary user C into trusted standard-library code.
     const VFileContent* const m_stdContentp;
-    std::unordered_map<const AstVarScope*, std::vector<AstAssign*>> m_writers;
+    std::unordered_map<const AstVarScope*, std::vector<AstNodeAssign*>> m_writers;
     std::unordered_set<const AstVarScope*> m_unsupported;
-    std::unordered_set<const AstAssign*> m_seen;
-    using IfaceMemberNames = std::unordered_map<const AstIface*, std::unordered_set<std::string>>;
+    std::unordered_map<const AstVarScope*, std::string> m_unsupportedWhy;  // First reason
+    // Sources a method call is made on (such as an event's fire()); such a call can change
+    // a value without an assignment
+    std::unordered_set<const AstVarScope*> m_methodTargets;
+    std::unordered_set<std::string> m_memberWriteNames;  // Members written through handles
+    std::unordered_set<std::string> m_unknownIfaceNames;  // ... of an unknown interface
+    size_t m_unattributedMemberWrites = 0;  // Handle writes to interfaces without sources
+    std::unordered_set<const AstNodeAssign*> m_seen;
+    // Interfaces are keyed by their original name: a parameterized interface has one
+    // AstIface per specialization, and a handle's type may name another specialization
+    // than the instance it addresses at run time.
+    using IfaceMemberNames = std::unordered_map<std::string, std::unordered_set<std::string>>;
+    using IfaceMember = std::pair<std::string, std::string>;
     IfaceMemberNames m_sourceNames;
     IfaceMemberNames m_indirectNames;
-    std::unordered_set<const AstAssign*> m_conditionalWrites;
+    // Interface member writes whose instance is chosen at run time, through a virtual
+    // interface handle or by a method dispatched through one. Such a write can change the
+    // member of every instance, so it marks every instance as possibly changed.
+    std::map<IfaceMember, std::vector<AstNodeAssign*>> m_indirectWriters;
+    std::set<std::pair<IfaceMember, const AstNodeAssign*>> m_seenIndirect;
+    std::set<IfaceMember> m_indirectUnsupported;
+    std::unordered_set<const AstCFunc*> m_vifCallables;  // Reachable through a VIF method call
+    std::unordered_set<const AstNodeAssign*> m_conditionalWrites;
+    const bool m_trackIndirect;  // Track writes through virtual interfaces
     bool m_inCoroutine = false;
+    bool m_inVifCallable = false;
     bool m_hasOpaqueWrites = false;
+    // Statistics for why sources cannot be tracked
+    size_t m_nonAssignWrites = 0;
+    std::map<std::string, size_t> m_nonAssignKinds;  // Statement kinds of unsupported writes
+    size_t m_indirectNonAssignWrites = 0;
 
     bool isStdPackageCall(const AstNode* const nodep) const {
         return m_stdContentp && nodep->fileline()->contentp() == m_stdContentp;
     }
 
+    // The interface whose instances hold this source. Members created by earlier passes (such as
+    // clocking block drive flags) are written through interface handles without sensIfacep().
+    static const AstIface* ifaceOf(const AstVarScope* const sourcep) {
+        if (const AstIface* const ifacep = sourcep->varp()->sensIfacep()) return ifacep;
+        return VN_CAST(sourcep->scopep()->modp(), Iface);
+    }
+
+    static std::string ifaceKey(const AstIface* const ifacep) {
+        return ifacep->origName().empty() ? ifacep->name() : ifacep->origName();
+    }
+
     bool hasIndirectWriter(const AstVarScope* const sourcep) const {
         const AstVar* const varp = sourcep->varp();
-        const auto found = m_indirectNames.find(varp->sensIfacep());
+        const AstIface* const ifacep = ifaceOf(sourcep);
+        if (!ifacep) return false;
+        const auto found = m_indirectNames.find(ifaceKey(ifacep));
         return found != m_indirectNames.end()
                && (found->second.count(varp->name()) || found->second.count(varp->origName()));
     }
 
+    // Names under which an interface member source can be written indirectly
+    std::vector<IfaceMember> indirectKeys(const AstVarScope* const sourcep) const {
+        std::vector<IfaceMember> keys;
+        const AstVar* const varp = sourcep->varp();
+        const AstIface* const ifacep = ifaceOf(sourcep);
+        if (!ifacep) return keys;
+        keys.emplace_back(ifaceKey(ifacep), varp->name());
+        if (!varp->origName().empty() && varp->origName() != varp->name()) {
+            keys.emplace_back(ifaceKey(ifacep), varp->origName());
+        }
+        return keys;
+    }
+
+    // The node whose child list holds 'nodep'
+    static AstNode* parentOf(AstNode* nodep) {
+        while (nodep->backp() && nodep->backp()->nextp() == nodep) nodep = nodep->backp();
+        return nodep->backp();
+    }
+    // A continuous assignment inside a statement list (as V3Dfg emits them, or after ordering)
+    // writes when it executes, so a following statement observes the write. A continuous
+    // assignment that is itself a logic block has no place for such a statement.
+    static bool isStatementAssignW(AstNodeAssign* const assignp) {
+        if (!VN_IS(assignp, AssignW) || assignp->timingControlp()) return false;
+        const AstNode* const parentp = parentOf(assignp);
+        return parentp && !VN_IS(parentp, Active) && !VN_IS(parentp, Scope)
+               && !VN_IS(parentp, NodeModule);
+    }
+    // The assignment completing a write when 'nodep' is (part of) its target, else nullptr.
+    // Forced assignments complete their write elsewhere. A non-blocking assignment still
+    // present at scheduling is one in a task or function: V3Delayed lowered all others,
+    // and V3Timing placed these after a wait for the NBA region in a forked process, so
+    // they are emitted as, and execute as, immediate writes.
+    static AstNodeAssign* lhsAssign(AstNode* const nodep) {
+        AstNode* childp = nodep;
+        while (AstNode* const abovep = childp->firstAbovep()) {
+            if (AstNodeAssign* const assignp = VN_CAST(abovep, NodeAssign)) {
+                if (assignp->lhsp() != childp) return nullptr;
+                const bool immediateDly = VN_IS(assignp, AssignDly) && !assignp->timingControlp();
+                if (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignCompound)
+                    && !isStatementAssignW(assignp) && !immediateDly) {
+                    return nullptr;
+                }
+                return assignp;
+            }
+            if (!VN_IS(abovep, NodeExpr)) return nullptr;
+            childp = abovep;
+        }
+        return nullptr;
+    }
+
+    void addIndirectWrite(const AstIface* const ifacep, const AstVar* const varp,
+                          AstNode* const writep) {
+        // Every interface member name written through a handle: a never-written source
+        // must not share one (see isNeverWritten)
+        m_memberWriteNames.emplace(varp->name());
+        if (!varp->origName().empty()) m_memberWriteNames.emplace(varp->origName());
+        if (!ifacep) {
+            // Interface not known: the write may target any source of this member name
+            m_unknownIfaceNames.emplace(varp->name());
+            if (!varp->origName().empty()) m_unknownIfaceNames.emplace(varp->origName());
+            return;
+        }
+        const std::string ifaceName = ifaceKey(ifacep);
+        IfaceMemberNames::const_iterator found = m_sourceNames.find(ifaceName);
+        if (found == m_sourceNames.end()) {
+            ++m_unattributedMemberWrites;  // No source in any specialization: irrelevant
+            return;
+        }
+        std::vector<std::string> names;
+        if (found->second.count(varp->name())) names.push_back(varp->name());
+        if (!varp->origName().empty() && varp->origName() != varp->name()
+            && found->second.count(varp->origName())) {
+            names.push_back(varp->origName());
+        }
+        if (names.empty()) return;
+        AstNodeAssign* const assignp = m_trackIndirect ? lhsAssign(writep) : nullptr;
+        if (m_trackIndirect && !assignp) ++m_indirectNonAssignWrites;
+        for (const std::string& name : names) {
+            m_indirectNames[ifaceName].emplace(name);
+            const IfaceMember key{ifaceName, name};
+            if (!assignp) {
+                m_indirectUnsupported.emplace(key);
+            } else if (m_seenIndirect.emplace(key, assignp).second) {
+                m_indirectWriters[key].push_back(assignp);
+            }
+        }
+    }
+
+    void collectVifCallables(AstNode* const rootp) {
+        std::vector<AstCFunc*> worklist;
+        rootp->foreach([&](AstCMethodCall* const callp) {
+            const AstIfaceRefDType* const dtypep
+                = VN_CAST(callp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
+            if (dtypep && dtypep->isVirtual() && m_vifCallables.emplace(callp->funcp()).second) {
+                worklist.push_back(callp->funcp());
+            }
+        });
+        while (!worklist.empty()) {
+            AstCFunc* const funcp = worklist.back();
+            worklist.pop_back();
+            funcp->foreach([&](AstNodeCCall* const callp) {
+                if (m_vifCallables.emplace(callp->funcp()).second) {
+                    worklist.push_back(callp->funcp());
+                }
+            });
+        }
+    }
+
     void visit(AstCFunc* const funcp) override {
         VL_RESTORER(m_inCoroutine);
+        VL_RESTORER(m_inVifCallable);
         m_inCoroutine = funcp->isCoroutine();
+        m_inVifCallable = m_vifCallables.count(funcp);
         iterateChildren(funcp);
     }
     void visit(AstAlways* const nodep) override {
@@ -688,8 +835,45 @@ class ModuleValueWrites final : public VNVisitor {
         if (!refp->access().isWriteOrRW()) return;
         const auto found = m_writers.find(refp->varScopep());
         if (found == m_writers.end()) return;
-        AstAssign* const assignp = VN_CAST(refp->backp(), Assign);
-        if (!assignp || assignp->lhsp() != refp) {
+        // An assignment cannot write its own whole right-hand side. Clocking block output
+        // initializers copy their write-marked drive expression there.
+        if (const AstNodeAssign* const assignp = VN_CAST(refp->firstAbovep(), NodeAssign)) {
+            if (m_trackIndirect && assignp->rhsp() == refp) return;
+        }
+        const AstVar* const varp = refp->varp();
+        if (m_trackIndirect && m_inVifCallable
+            && VN_IS(refp->varScopep()->scopep()->modp(), Iface)) {
+            // A method dispatched through a VIF writes the instance it was called on.
+            addIndirectWrite(ifaceOf(refp->varScopep()), varp, refp);
+            return;
+        }
+        AstNodeAssign* assignp = nullptr;
+        if (m_trackIndirect) {
+            // A partial write (bit, element or member select) completes with its assignment.
+            assignp = lhsAssign(refp);
+        } else if (AstAssign* const directp = VN_CAST(refp->backp(), Assign)) {
+            if (directp->lhsp() == refp) assignp = directp;
+        }
+        if (!assignp) {
+            ++m_nonAssignWrites;
+            if (m_trackIndirect) {
+                std::string path;
+                AstNode* childp = refp;
+                AstNode* stmtp = refp->firstAbovep();
+                while (stmtp && VN_IS(stmtp, NodeExpr)) {
+                    path += std::string{stmtp->typeName()} + "<";
+                    childp = stmtp;
+                    stmtp = stmtp->firstAbovep();
+                }
+                std::string where = stmtp ? stmtp->typeName() : "list";
+                if (const AstNodeAssign* const ap = VN_CAST(stmtp, NodeAssign)) {
+                    where += ap->lhsp() == childp   ? "(lhs)"
+                             : ap->rhsp() == childp ? "(rhs)"
+                                                    : "(other)";
+                }
+                ++m_nonAssignKinds[path + where];
+                m_unsupportedWhy.emplace(refp->varScopep(), path + where);
+            }
             m_unsupported.emplace(refp->varScopep());
         } else {
             if (m_seen.emplace(assignp).second) found->second.push_back(assignp);
@@ -704,19 +888,28 @@ class ModuleValueWrites final : public VNVisitor {
                 = VN_CAST(memberp->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
                 // All instances of this interface may alias a VIF. An unrelated interface or
                 // ordinary module with the same member name cannot be written through it.
-                const auto found = m_sourceNames.find(dtypep->ifacep());
-                if (found != m_sourceNames.end()) {
-                    const AstVar* const varp = memberp->varp();
-                    if (found->second.count(varp->name())) {
-                        m_indirectNames[dtypep->ifacep()].emplace(varp->name());
-                    }
-                    if (!varp->origName().empty() && found->second.count(varp->origName())) {
-                        m_indirectNames[dtypep->ifacep()].emplace(varp->origName());
-                    }
-                }
+                // The cell, when known (such as an interface instance nested in another
+                // interface), names the actual interface; ifacep() alone may be absent.
+                addIndirectWrite(dtypep->ifaceViaCellp(), memberp->varp(), memberp);
             }
         }
         iterateChildren(memberp);
+    }
+    void visit(AstCMethodHard* const nodep) override {
+        nodep->fromp()->foreach([&](const AstNodeVarRef* const refp) {
+            if (refp->varScopep() && m_writers.count(refp->varScopep())) {
+                m_methodTargets.emplace(refp->varScopep());
+            }
+        });
+        iterateChildren(nodep);
+    }
+    void visit(AstCMethodCall* const nodep) override {
+        nodep->fromp()->foreach([&](const AstNodeVarRef* const refp) {
+            if (refp->varScopep() && m_writers.count(refp->varScopep())) {
+                m_methodTargets.emplace(refp->varScopep());
+            }
+        });
+        iterateChildren(nodep);
     }
     void visit(AstCStmtUser* const nodep) override {
         if (!isStdPackageCall(nodep)) m_hasOpaqueWrites = true;
@@ -737,39 +930,137 @@ public:
     ModuleValueWrites(const std::vector<AstVarScope*>& sources, const std::vector<AstNode*>& roots)
         : m_stdContentp{v3Global.rootp()->stdPackagep()
                             ? v3Global.rootp()->stdPackagep()->fileline()->contentp()
-                            : nullptr} {
+                            : nullptr}
+        , m_trackIndirect{v3Global.opt.fTriggerDirty()} {
         for (AstVarScope* const sourcep : sources) {
-            m_writers.emplace(sourcep, std::vector<AstAssign*>{});
+            m_writers.emplace(sourcep, std::vector<AstNodeAssign*>{});
             const AstVar* const varp = sourcep->varp();
-            if (const AstIface* const ifacep = varp->sensIfacep()) {
-                std::unordered_set<std::string>& names = m_sourceNames[ifacep];
+            if (const AstIface* const ifacep = ifaceOf(sourcep)) {
+                std::unordered_set<std::string>& names = m_sourceNames[ifaceKey(ifacep)];
                 names.emplace(varp->name());
                 if (!varp->origName().empty()) names.emplace(varp->origName());
             }
             if (varp->isSigPublic() || varp->isPrimaryInish() || varp->isForced()
                 || varp->isWrittenByDpi() || varp->isSc()) {
                 m_unsupported.emplace(sourcep);
+                m_unsupportedWhy.emplace(sourcep, varp->isForced()         ? "forced"
+                                                  : varp->isSigPublic()    ? "public"
+                                                  : varp->isWrittenByDpi() ? "dpi"
+                                                                           : "port/sc");
             }
+        }
+        if (m_trackIndirect) {
+            for (AstNode* const rootp : roots) collectVifCallables(rootp);
         }
         for (AstNode* const rootp : roots) iterate(rootp);
         size_t trackable = 0;
         size_t missing = 0;
         size_t indirect = 0;
+        size_t indirectTracked = 0;
+        size_t indirectBlocked = 0;
+        size_t unsupported = 0;
         for (const auto& entry : m_writers) {
-            if (canTrack(entry.first)) ++trackable;
-            if (entry.second.empty()) ++missing;
-            if (hasIndirectWriter(entry.first)) ++indirect;
+            const bool tracked = canTrack(entry.first);
+            if (tracked) ++trackable;
+            if (!hasWriters(entry.first)) ++missing;
+            if (m_unsupported.count(entry.first)) ++unsupported;
+            if (hasIndirectWriter(entry.first)) {
+                ++indirect;
+                if (tracked) ++indirectTracked;
+                if (isIndirectBlocked(entry.first)) ++indirectBlocked;
+            }
         }
         V3Stats::addStat("Scheduling, Module snapshot trackable sources", trackable);
         V3Stats::addStat("Scheduling, Module snapshot sources missing direct writers", missing);
         V3Stats::addStat("Scheduling, Module snapshot sources with interface writers", indirect);
         V3Stats::addStat("Scheduling, Module snapshot opaque write fallback", m_hasOpaqueWrites);
+        V3Stats::addStat("Scheduling, Module snapshot interface writes without sources",
+                         m_unattributedMemberWrites);
+        if (m_trackIndirect) {
+            V3Stats::addStat("Scheduling, Module snapshot interface-written sources tracked",
+                             indirectTracked);
+            V3Stats::addStat("Scheduling, Module snapshot interface-written sources blocked",
+                             indirectBlocked);
+            V3Stats::addStat("Scheduling, Module snapshot sources with unsupported writers",
+                             unsupported);
+            V3Stats::addStat("Scheduling, Module snapshot non-assignment writes",
+                             m_nonAssignWrites);
+            V3Stats::addStat("Scheduling, Module snapshot non-assignment interface writes",
+                             m_indirectNonAssignWrites);
+            V3Stats::addStat("Scheduling, Module snapshot VIF-dispatched callables",
+                             m_vifCallables.size());
+            for (const auto& entry : m_nonAssignKinds) {
+                V3Stats::addStat("Scheduling, Module snapshot non-assignment writes in "
+                                     + entry.first,
+                                 entry.second);
+            }
+        }
+    }
+
+    bool isIndirectBlocked(const AstVarScope* const sourcep) const {
+        for (const IfaceMember& key : indirectKeys(sourcep)) {
+            if (m_indirectUnsupported.count(key)) return true;
+        }
+        return false;
+    }
+
+    bool hasWriters(const AstVarScope* const sourcep) const {
+        const auto found = m_writers.find(sourcep);
+        if (found != m_writers.end() && !found->second.empty()) return true;
+        for (const IfaceMember& key : indirectKeys(sourcep)) {
+            if (m_indirectWriters.count(key)) return true;
+        }
+        return false;
+    }
+
+    // A plain value with no write anywhere in the design (and none of the external writers
+    // excluded above) keeps the value it had at initialization, before the first trigger
+    // evaluation, which computes every word.  Events, handles and other values a method
+    // call can change are excluded.
+    bool isNeverWritten(const AstVarScope* const sourcep) const {
+        if (m_methodTargets.count(sourcep) || hasMemberWriteName(sourcep, m_memberWriteNames)) {
+            return false;
+        }
+        const AstBasicDType* const basicp = VN_CAST(sourcep->dtypep()->skipRefp(), BasicDType);
+        return basicp && !basicp->isEvent() && !basicp->isString() && !basicp->isOpaque();
+    }
+
+    // Why a source cannot be tracked (diagnostics)
+    std::string whyNot(const AstVarScope* const sourcep) const {
+        if (m_hasOpaqueWrites) return "opaque writes in design";
+        if (!m_writers.count(sourcep)) return "not a source";
+        if (hasMemberWriteName(sourcep, m_unknownIfaceNames)) {
+            return "member written through a handle of unknown interface";
+        }
+        if (m_unsupported.count(sourcep)) {
+            const auto why = m_unsupportedWhy.find(sourcep);
+            return "unsupported write: " + (why != m_unsupportedWhy.end() ? why->second : "?");
+        }
+        if (hasIndirectWriter(sourcep)) {
+            if (!m_trackIndirect) return "interface writer (indirect tracking off)";
+            if (isIndirectBlocked(sourcep)) return "interface writer blocked";
+        }
+        if (!hasWriters(sourcep)) return "no writers";
+        return "trackable";
+    }
+
+    static bool hasMemberWriteName(const AstVarScope* const sourcep,
+                                   const std::unordered_set<std::string>& names) {
+        const AstVar* const varp = sourcep->varp();
+        return names.count(varp->name())
+               || (!varp->origName().empty() && names.count(varp->origName()));
     }
 
     bool canTrack(const AstVarScope* const sourcep) const {
+        if (hasMemberWriteName(sourcep, m_unknownIfaceNames)) return false;
         const auto found = m_writers.find(sourcep);
-        return !m_hasOpaqueWrites && found != m_writers.end() && !found->second.empty()
-               && !m_unsupported.count(sourcep) && !hasIndirectWriter(sourcep);
+        if (m_hasOpaqueWrites || found == m_writers.end() || m_unsupported.count(sourcep)) {
+            return false;
+        }
+        if (!hasIndirectWriter(sourcep)) {
+            return !found->second.empty() || isNeverWritten(sourcep);
+        }
+        return m_trackIndirect && !isIndirectBlocked(sourcep) && hasWriters(sourcep);
     }
 
     AstVarScope* track(AstVarScope* const sourcep, AstCFunc* const initp,
@@ -778,13 +1069,35 @@ public:
         dirtyp->varp()->isInternal(true);
         dirtyp->varp()->noReset(true);
         initp->addStmtsp(util::setVar(dirtyp, 1));
-        for (AstAssign* const assignp : m_writers.at(sourcep)) {
-            AstNodeStmt* markp = util::setVar(dirtyp, 1);
+        mark(sourcep, {dirtyp});
+        return dirtyp;
+    }
+
+    // Set every flag in FLAGPS after each write of SOURCEP
+    void mark(AstVarScope* const sourcep, const std::vector<AstVarScope*>& flagps) const {
+        const auto makeMarks = [&flagps]() {
+            AstNodeStmt* marksp = nullptr;
+            for (AstVarScope* const flagp : flagps) {
+                marksp = AstNode::addNext(marksp, util::setVar(flagp, 1));
+            }
+            return marksp;
+        };
+        for (const IfaceMember& key : indirectKeys(sourcep)) {
+            const auto found = m_indirectWriters.find(key);
+            if (found == m_indirectWriters.end()) continue;
+            for (AstNodeAssign* const assignp : found->second) {
+                assignp->addNextHere(makeMarks());
+            }
+        }
+        for (AstNodeAssign* const assignp : m_writers.at(sourcep)) {
+            AstNodeStmt* markp = makeMarks();
             // Avoid dirtying on repeated constant/copy assignments. Do not duplicate calls
             // or complex RHS calculations, or read storage whose reset was suppressed.
             // An old-value read in combinational or NBA post logic would add feedback
             // ordering edges. Only coroutine writers can use the conditional form.
-            if (m_conditionalWrites.count(assignp) && !sourcep->varp()->noReset()
+            const AstVarRef* const wholep = VN_CAST(assignp->lhsp(), VarRef);
+            if (m_conditionalWrites.count(assignp) && VN_IS(assignp, Assign) && wholep
+                && wholep->varScopep() == sourcep && !sourcep->varp()->noReset()
                 && !sourcep->varp()->noCReset()
                 && (VN_IS(assignp->rhsp(), Const) || VN_IS(assignp->rhsp(), VarRef))) {
                 AstNodeExpr* oldp = new AstVarRef{assignp->fileline(), sourcep, VAccess::READ};
@@ -803,16 +1116,20 @@ public:
                 assignp->addNextHere(markp);
             }
         }
-        return dirtyp;
     }
 };
 
 // Pack independent module-value samples with the ordinary trigger-word builder.
 // All comparisons precede previous-value updates, which read disjoint snapshots.
+// 'namePrefix' keeps the snapshot and flag names of separate trigger kits distinct. With
+// 'singleSample', the words are sampled at one point only, so write tracking needs no
+// accumulate argument: an unwritten word simply has none of its owned bits set.
 void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targetp,
                                  const std::vector<AstAssign*>& samples, bool accumulate,
                                  AstVarScope* const accumulateVscp, AstCFunc* const initp,
-                                 const std::vector<AstNode*>& writerRoots) {
+                                 const std::vector<AstNode*>& writerRoots,
+                                 const std::string& namePrefix = "__Vmodule",
+                                 bool singleSample = false) {
     if (samples.empty()) return;
     struct WordValues final {
         std::vector<AstNodeExpr*> bits{TriggerKit::WORD_SIZE, nullptr};
@@ -824,7 +1141,7 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
     std::unordered_set<const AstVarScope*> previousScopes;
     std::unordered_set<const AstVarScope*> sourceScopes;
     size_t guardedCopies = 0;
-    V3UniqueNames previousNames{"__VmoduleSamplePrev"};
+    V3UniqueNames previousNames{namePrefix + "SamplePrev"};
     VNDeleter deleter;
     for (AstAssign* const samplep : samples) {
         AstSel* const selp = VN_AS(samplep->lhsp(), Sel);
@@ -887,6 +1204,16 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
         const uint32_t word = entry.first;
         WordValues& values = entry.second;
         FileLine* const flp = funcp->fileline();
+        // With --debug-trigger-dirty, a skipped word still checks its exact comparisons
+        AstNodeExpr* checkp = nullptr;
+        if (v3Global.opt.debugTriggerDirty()) {
+            for (AstNodeExpr* const bitp : values.bits) {
+                if (!bitp) continue;
+                AstNodeExpr* const clonep = bitp->cloneTreePure(false);
+                checkp = checkp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, checkp, clonep})
+                                : clonep;
+            }
+        }
         for (AstNodeExpr*& bitp : values.bits) {
             if (!bitp) bitp = new AstConst{flp, AstConst::BitFalse{}};
         }
@@ -933,7 +1260,7 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
         // A large word can amortize the flag reads; leave small words on the direct path.
         static constexpr size_t kMinimumDirtyWordSources = 8;
         const bool trackWrites
-            = accumulateVscp && values.sources.size() >= kMinimumDirtyWordSources
+            = (accumulateVscp || singleSample) && values.sources.size() >= kMinimumDirtyWordSources
               && std::all_of(values.sources.begin(), values.sources.end(),
                              [&](const AstVarScope* const sourcep) {
                                  return sourceUses.at(sourcep) == 1 && writers.canTrack(sourcep);
@@ -942,7 +1269,7 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
             AstNodeExpr* dirtyp = nullptr;
             for (AstVarScope* const sourcep : values.sources) {
                 AstVarScope* const flagp = writers.track(
-                    sourcep, initp, "__VmoduleSampleDirty" + cvtToStr(dirtySources++));
+                    sourcep, initp, namePrefix + "SampleDirty" + cvtToStr(dirtySources++));
                 AstNodeExpr* const refp = new AstVarRef{flp, flagp, VAccess::READ};
                 dirtyp
                     = dirtyp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, dirtyp, refp}) : refp;
@@ -956,18 +1283,159 @@ void coalesceModuleValueTriggers(AstCFunc* const funcp, AstVarScope* const targe
                 new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE},
                                 static_cast<int>(word)},
                 new AstAnd{flp, oldp, new AstConst{flp, AstConst::Unsized64{}, ~values.mask}}};
-            idleStmtsp = new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ}},
-                clearp};
+            if (accumulateVscp) {
+                idleStmtsp = new AstIf{
+                    flp, new AstLogNot{flp, new AstVarRef{flp, accumulateVscp, VAccess::READ}},
+                    clearp};
+            } else {
+                idleStmtsp = clearp;
+            }
+            if (checkp) {
+                AstCStmt* const fatalp = new AstCStmt{flp};
+                fatalp->add("VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Internal Error: trigger"
+                            " dirty tracking missed a write to a word of "
+                            + targetp->prettyName() + " (word " + cvtToStr(word) + ")\");");
+                idleStmtsp = AstNode::addNextNull(idleStmtsp, new AstIf{flp, checkp, fatalp});
+                checkp = nullptr;
+            }
             wordStmtsp = new AstIf{flp, dirtyp, wordStmtsp, idleStmtsp};
             ++dirtyWords;
         }
+        if (checkp) VL_DO_DANGLING(checkp->deleteTree(), checkp);
         statementsp = AstNode::addNextNull(statementsp, wordStmtsp);
     }
     V3Stats::addStat("Scheduling, Module snapshot dirty words", dirtyWords);
     V3Stats::addStat("Scheduling, Module snapshot dirty sources", dirtySources);
     if (funcp->stmtsp()) statementsp->addNext(funcp->stmtsp()->unlinkFrBackWithNext());
     funcp->addStmtsp(statementsp);
+}
+
+// Skip sense trigger words, and their previous-value updates, whose variables were not
+// written since the last evaluation: every trigger in such a word is an edge or change of a
+// variable equal to its previous value, so the word is zero and each update would copy equal
+// values.  Each tracked word has one flag, set by every write of its variables and cleared
+// after the computation, so an evaluation costs one test per word, and a write a few stores.
+// Writes during the computation itself (from dynamic trigger evaluation) set the flags before
+// the updates run, so the updates absorb them exactly as before.
+void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
+                     const std::vector<AstNode*>& writerRoots) {
+    if (!v3Global.opt.fTriggerDirty()) return;
+    std::vector<AstVarScope*> sources;
+    std::unordered_set<const AstVarScope*> seen;
+    for (const TriggerKit::SenseWord& word : trigKit.senseWords()) {
+        if (!word.m_eligible || !word.m_assignp) continue;
+        for (AstVarScope* const vscp : word.m_sources) {
+            if (seen.emplace(vscp).second) sources.push_back(vscp);
+        }
+    }
+    if (sources.empty()) return;
+    const ModuleValueWrites writers{sources, writerRoots};
+    // Why eligible words are not tracked: words per blocking reason
+    std::map<std::string, size_t> wordReasons;
+    // Words whose every source is trackable, each with its flag
+    std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> sourceFlags;
+    std::vector<AstVarScope*> wordFlags;
+    size_t eligibleWords = 0;
+    for (size_t index = trigKit.nPreWords(); index < trigKit.senseWords().size(); ++index) {
+        const TriggerKit::SenseWord& word = trigKit.senseWords()[index];
+        if (!word.m_eligible || !word.m_assignp || word.m_sources.empty()) continue;
+        ++eligibleWords;
+        if (!std::all_of(word.m_sources.begin(), word.m_sources.end(),
+                         [&](const AstVarScope* const vscp) { return writers.canTrack(vscp); })) {
+            std::set<std::string> reasons;
+            for (const AstVarScope* const vscp : word.m_sources) {
+                if (writers.canTrack(vscp)) continue;
+                const std::string why = writers.whyNot(vscp);
+                UINFO(5, "Sense word " << index << " untracked: " << why << ": "
+                                       << vscp->prettyName());
+                reasons.emplace(why);
+            }
+            for (const std::string& why : reasons) ++wordReasons[why];
+            continue;
+        }
+        AstVarScope* const flagp
+            = initp->scopep()->createTemp("__VsenseWordDirty" + cvtToStr(wordFlags.size()), 1);
+        flagp->varp()->isInternal(true);
+        flagp->varp()->noReset(true);
+        // The first evaluation computes every word
+        initp->addStmtsp(util::setVar(flagp, 1));
+        wordFlags.push_back(flagp);
+        std::unordered_set<const AstVarScope*> used;
+        for (AstVarScope* const vscp : word.m_sources) {
+            if (used.emplace(vscp).second) sourceFlags[vscp].push_back(flagp);
+        }
+        AstAssign* const assignp = word.m_assignp;
+        FileLine* const flp = assignp->fileline();
+        AstNode* idlep = new AstAssign{flp, assignp->lhsp()->cloneTree(false),
+                                       new AstConst{flp, AstConst::Unsized64{}, 0}};
+        if (v3Global.opt.debugTriggerDirty()) {
+            AstCStmt* const fatalp = new AstCStmt{flp};
+            fatalp->add("VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Internal Error: trigger"
+                        " dirty tracking missed a write to sense word "
+                        + cvtToStr(index) + "\");");
+            idlep = AstNode::addNextNull(
+                idlep, new AstIf{flp,
+                                 new AstNeq{flp, assignp->rhsp()->cloneTreePure(false),
+                                            new AstConst{flp, AstConst::Unsized64{}, 0}},
+                                 fatalp});
+        }
+        AstIf* const ifp
+            = new AstIf{flp, new AstVarRef{flp, flagp, VAccess::READ}, nullptr, idlep};
+        assignp->replaceWith(ifp);
+        ifp->addThensp(assignp);
+    }
+    // Every write of a tracked source sets the flag of each word containing it
+    for (AstVarScope* const vscp : sources) {
+        const auto it = sourceFlags.find(vscp);
+        if (it != sourceFlags.end()) writers.mark(vscp, it->second);
+    }
+    // A previous-value update copies its sources: guard it with one flag per source (any
+    // word containing the source, as every write sets them all)
+    size_t trackedUpdates = 0;
+    for (const TriggerKit::SenseUpdate& update : trigKit.senseUpdates()) {
+        if (update.m_sources.empty()) continue;
+        AstNodeExpr* condp = nullptr;
+        bool tracked = true;
+        std::unordered_set<const AstVarScope*> usedFlags;
+        FileLine* const flp = update.m_updatep->fileline();
+        for (AstVarScope* const vscp : update.m_sources) {
+            const auto it = sourceFlags.find(vscp);
+            if (it == sourceFlags.end()) {
+                tracked = false;
+                break;
+            }
+            AstVarScope* const flagp = it->second.front();
+            if (!usedFlags.emplace(flagp).second) continue;
+            AstNodeExpr* const refp = new AstVarRef{flp, flagp, VAccess::READ};
+            condp = condp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, condp, refp}) : refp;
+        }
+        if (!tracked) {
+            if (condp) VL_DO_DANGLING(condp->deleteTree(), condp);
+            continue;
+        }
+        AstNodeStmt* const updatep = update.m_updatep;
+        AstIf* const ifp = new AstIf{flp, condp};
+        updatep->replaceWith(ifp);
+        ifp->addThensp(updatep);
+        ++trackedUpdates;
+    }
+    // Writes from here to the next evaluation remain pending
+    for (AstVarScope* const flagp : wordFlags) {
+        trigKit.compBasep()->addStmtsp(util::setVar(flagp, 0));
+    }
+    for (const auto& item : wordReasons) {
+        V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger words blocked by "
+                             + item.first,
+                         item.second);
+    }
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger words eligible",
+                     eligibleWords);
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger words tracked",
+                     wordFlags.size());
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger updates tracked",
+                     trackedUpdates);
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger tracked sources",
+                     sourceFlags.size());
 }
 
 // Emit one body for the pure module comparisons and their disjoint private snapshots.
@@ -1041,20 +1509,52 @@ AstAssign* addPostResumeValueAssignment(const TriggerKit& trigKit, AstCFunc* con
 //============================================================================
 // Helper that creates virtual interface value-change triggers
 
+// A virtual interface member sample can join the shared module value sampler, and with it
+// write-driven dirty tracking, when it has the same scalar or packed form as module values.
+bool isSharedValueSample(const AstVarScope* const vscp) {
+    static constexpr int kMaxValueBits = 128;
+    const AstNodeDType* const dtypep = vscp->dtypep()->skipRefp();
+    const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+    if (basicp && (basicp->isEvent() || basicp->isString())) return false;
+    const bool isReal = basicp && basicp->isDouble();
+    if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
+        || VN_IS(dtypep, QueueDType) || (!dtypep->isIntegralOrPacked() && !isReal)) {
+        return false;
+    }
+    return dtypep->width() <= kMaxValueBits;
+}
+
 void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
                                     const VirtIfaceTriggers& virtIfaceTriggers,
                                     uint32_t firstIndex, const TriggerKit& trigKit,
                                     bool clearEvents,
                                     AstCFunc* const postResumeValueFuncp = nullptr,
-                                    const std::set<const AstVarScope*>* coveredp = nullptr) {
+                                    const std::set<const AstVarScope*>* coveredp = nullptr,
+                                    std::vector<AstAssign*>* const sharedSamplesp = nullptr,
+                                    std::vector<AstAssign*>* const sharedPostSamplesp = nullptr) {
     uint32_t index = firstIndex;
+    size_t shared = 0;
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
         trigKit.addValueChangeTriggerAssignment(netlistp, initFuncp, entry.m_vscp, index);
         normalizeRealValueTrigger(trigKit, entry.m_vscp);
         if (postResumeValueFuncp && coveredp->count(entry.m_vscp)) {
-            addPostResumeValueAssignment(trigKit, postResumeValueFuncp);
+            AstAssign* const samplep = VN_AS(trigKit.compBasep()->stmtsp(), Assign);
+            AstAssign* const latep = addPostResumeValueAssignment(trigKit, postResumeValueFuncp);
+            if (sharedSamplesp && isSharedValueSample(entry.m_vscp)) {
+                sharedSamplesp->push_back(samplep);
+                sharedPostSamplesp->push_back(latep);
+                ++shared;
+            }
+        } else if (!postResumeValueFuncp && sharedSamplesp && !sharedPostSamplesp
+                   && isSharedValueSample(entry.m_vscp)) {
+            // Single sampling point: no post-resume copy to pair with
+            sharedSamplesp->push_back(VN_AS(trigKit.compBasep()->stmtsp(), Assign));
+            ++shared;
         }
         ++index;
+    }
+    if (sharedSamplesp) {
+        V3Stats::addStat("Scheduling, virtual interface triggers in shared value samples", shared);
     }
 
     // Event VIF triggers read the event's fired flag directly.  Unlike ordinary event
@@ -1144,7 +1644,8 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
 
 AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
                              SenExprBuilder& senExprBuilder, LogicByScope& logic,
-                             const VirtIfaceTriggers& virtIfaceTriggers) {
+                             const VirtIfaceTriggers& virtIfaceTriggers,
+                             const std::vector<AstNode*>& writerRoots) {
     // Nothing to do if no combinational logic is sensitive to top level inputs
     if (logic.empty()) return nullptr;
 
@@ -1226,8 +1727,17 @@ AstNode* createInputCombLoop(AstNetlist* netlistp, AstCFunc* const initFuncp,
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
     }
+    std::vector<AstAssign*> icoSamples;
     addVirtIfaceTriggerAssignments(netlistp, initFuncp, referencedVirtIfaceTriggers,
-                                   firstVifTriggerIndex, trigKit, false);
+                                   firstVifTriggerIndex, trigKit, false, nullptr, nullptr,
+                                   v3Global.opt.fTriggerDirty() ? &icoSamples : nullptr, nullptr);
+    if (!icoSamples.empty()) {
+        // The 'ico' logic is ordered below, so it is still among the writer roots
+        std::vector<AstNode*> roots = writerRoots;
+        for (const auto& entry : logic) roots.push_back(entry.second);
+        coalesceModuleValueTriggers(trigKit.compBasep(), trigKit.vscp(), icoSamples, false,
+                                    nullptr, initFuncp, roots, "__Vico", true);
+    }
 
     // Remap sensitivities
     remapSensitivities(logic, trigKit.mapVec());
@@ -1807,8 +2317,21 @@ void schedule(AstNetlist* netlistp) {
     }
 
     // Step 7: Create input combinational logic loop
-    AstNode* const icoLoopp = createInputCombLoop(netlistp, staticp, senExprBuilder,
-                                                  logicReplicas.m_ico, virtIfaceTriggers);
+    std::vector<AstNode*> icoWriterRoots{netlistp};
+    {
+        std::unordered_set<AstNode*> seenRoots{netlistp};
+        for (const LogicByScope* const lbsp :
+             {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
+              &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba,
+              &logicReplicas.m_obs, &logicReplicas.m_react, &timingKit.m_lbs,
+              &logicClasses.m_postponed}) {
+            for (const auto& entry : *lbsp) {
+                if (seenRoots.emplace(entry.second).second) icoWriterRoots.push_back(entry.second);
+            }
+        }
+    }
+    AstNode* const icoLoopp = createInputCombLoop(
+        netlistp, staticp, senExprBuilder, logicReplicas.m_ico, virtIfaceTriggers, icoWriterRoots);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-ico");
 
     // Step 8: Create the triggers
@@ -1885,11 +2408,13 @@ void schedule(AstNetlist* netlistp) {
         = valueChangeCoveredVscps.empty()
               ? nullptr
               : util::makeTopFunction(netlistp, "_eval_triggers_post_resume", false);
-    addVirtIfaceTriggerAssignments(netlistp, staticp, referencedVirtIfaceTriggers,
-                                   firstVifTriggerIndex, trigKit, true, postResumeValueFuncp,
-                                   &valueChangeCoveredVscps);
     std::vector<AstAssign*> moduleSamples;
     std::vector<AstAssign*> modulePostSamples;
+    const bool shareVifSamples = v3Global.opt.fTriggerDirty();
+    addVirtIfaceTriggerAssignments(
+        netlistp, staticp, referencedVirtIfaceTriggers, firstVifTriggerIndex, trigKit, true,
+        postResumeValueFuncp, &valueChangeCoveredVscps, shareVifSamples ? &moduleSamples : nullptr,
+        shareVifSamples ? &modulePostSamples : nullptr);
     for (size_t index = 0; index < coroutineValueVscps.size(); ++index) {
         trigKit.addValueChangeTriggerAssignment(netlistp, staticp, coroutineValueVscps[index],
                                                 firstCoroutineValueIndex
@@ -1898,8 +2423,8 @@ void schedule(AstNetlist* netlistp) {
         moduleSamples.push_back(VN_AS(trigKit.compBasep()->stmtsp(), Assign));
         modulePostSamples.push_back(addPostResumeValueAssignment(trigKit, postResumeValueFuncp));
     }
-    if (!moduleSamples.empty()) {
-        std::vector<AstNode*> writerRoots{netlistp};
+    std::vector<AstNode*> writerRoots{netlistp};
+    {
         std::unordered_set<AstNode*> seenRoots{netlistp};
         for (const LogicByScope* const lbsp :
              {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
@@ -1910,10 +2435,13 @@ void schedule(AstNetlist* netlistp) {
                 if (seenRoots.emplace(entry.second).second) writerRoots.push_back(entry.second);
             }
         }
+    }
+    if (!moduleSamples.empty()) {
         shareModuleValueTriggers(netlistp, trigKit.compBasep(), postResumeValueFuncp,
                                  trigKit.vscp(), moduleSamples, modulePostSamples, staticp,
                                  writerRoots);
     }
+    trackSenseWords(trigKit, staticp, writerRoots);
     if (postResumeValueFuncp) util::splitCheck(postResumeValueFuncp);
     util::splitCheck(trigKit.compBasep());
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-triggers");

@@ -856,6 +856,14 @@ Summary:
    are typically used only when recommended by a maintainer to help debug
    or work around an issue.
 
+.. option:: -fno-trigger-dirty
+
+   Rarely needed. Disables write tracking for value-change triggers of
+   interface members written through virtual interfaces. With the
+   optimization, a trigger word whose sources were not written since its
+   last evaluation is not compared again. Disabling it compares every such
+   trigger on each evaluation, which can help isolate a scheduling issue.
+
 .. option:: -fno-var-split
 
    Rarely needed. Do not attempt to split variables
