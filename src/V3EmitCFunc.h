@@ -138,6 +138,10 @@ protected:
     EmitCLazyDecls m_lazyDecls{*this};  // Visitor for emitting lazy declarations
     bool m_useSelfForThis = false;  // Replace "this" with "vlSelf"
     bool m_usevlSelfRef = false;  // Use vlSelfRef reference instead of vlSelf pointer
+    // Hoisted base pointers of unpacked arrays that the current function indexes often.
+    // Unoptimized C++ would otherwise compute each element address through an
+    // out-of-line VlUnpacked::operator[] call or a chain of member offsets.
+    std::map<std::pair<const AstVar*, std::string>, std::string> m_arrayBases;
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
     const AstCFunc* m_cfuncp = nullptr;  // Current function being emitted
     bool m_instantiatesOwnProcess = false;
@@ -591,11 +595,14 @@ public:
             iterateAndNextConstNull(nodep->varsp());
         }
 
+        if (!nodep->isCoroutine() && nodep->stmtsp()) emitArrayBases(nodep);
+
         if (nodep->stmtsp()) {
             putsDecoration(nodep, "// Body\n");
             iterateAndNextConstNull(nodep->stmtsp());
         }
 
+        m_arrayBases.clear();
         m_usevlSelfRef = false;
 
         if (nodep->isCoroutine()) {
@@ -656,6 +663,44 @@ public:
         emitOpName(nodep, nodep->emitC(), nodep->fromp(), elemDTypep, nullptr);
     }
 
+    // Emit 's = {s, a, b}' as 's.append(a).append(b)'. Rebuilding the whole string for each
+    // appended piece makes repeated appends, as in UVM printers, quadratic in its length.
+    // The appended operands are pure and do not read 's', so the result is the same.
+    bool emitStringAppend(AstNodeAssign* const nodep) {
+        if (!VN_IS(nodep, Assign)) return false;
+        const AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!lhsp || !lhsp->isString()) return false;
+        std::vector<AstNodeExpr*> pieces;  // Appended operands, outermost first
+        AstNodeExpr* leftp = nodep->rhsp();
+        while (AstConcatN* const catp = VN_CAST(leftp, ConcatN)) {
+            pieces.push_back(catp->rhsp());
+            leftp = catp->lhsp();
+        }
+        if (pieces.empty()) return false;
+        const AstVarRef* const basep = VN_CAST(leftp, VarRef);
+        if (!basep || basep->varp() != lhsp->varp()
+            || basep->selfPointerProtect(m_useSelfForThis)
+                   != lhsp->selfPointerProtect(m_useSelfForThis)) {
+            return false;
+        }
+        for (AstNodeExpr* const piecep : pieces) {
+            if (!piecep->isPure() || !piecep->isString()) return false;
+            if (piecep->exists([&](const AstNodeVarRef* const refp) {
+                    return refp->varp() == lhsp->varp();
+                })) {
+                return false;
+            }
+        }
+        iterateConst(nodep->lhsp());
+        for (auto it = pieces.rbegin(); it != pieces.rend(); ++it) {
+            puts(".append(");
+            iterateConst(*it);
+            puts(")");
+        }
+        puts(";\n");
+        return true;
+    }
+
     void visit(AstNodeAssign* nodep) override {
         if (AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset)) {
             // TODO get rid of emitVarReset and instead let AstNodeAssign understand how to init
@@ -689,6 +734,7 @@ public:
             }
             return;
         }
+        if (emitStringAppend(nodep)) return;
         bool paren = true;
         bool decind = false;
         bool rhs = true;
@@ -1954,7 +2000,50 @@ public:
     }
     void visit(AstInitItem* nodep) override { iterateChildrenConst(nodep); }
     // Terminals
+    static bool isArrayBaseCandidate(const AstVarRef* const refp) {
+        const AstVar* const varp = refp->varp();
+        if (!VN_IS(varp->dtypep()->skipRefp(), UnpackArrayDType)) return false;
+        // Function locals other than arguments are declared after the hoisted pointers
+        if (varp->isFuncLocal() && !varp->isIO()) return false;
+        return !varp->isIfaceRef() && !varp->isSc() && !refp->selfPointer().isVarAccessor();
+    }
+    void emitArrayBases(AstCFunc* const funcp) {
+        static constexpr int kMinUses = 4;
+        using Key = std::pair<const AstVar*, std::string>;
+        std::map<Key, std::pair<int, const AstVarRef*>> uses;
+        std::vector<Key> order;
+        funcp->foreach([&](const AstArraySel* const selp) {
+            const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+            if (!refp || !isArrayBaseCandidate(refp)) return;
+            const Key key{refp->varp(), refp->selfPointerProtect(m_useSelfForThis)};
+            std::pair<int, const AstVarRef*>& entry = uses[key];
+            if (!entry.first++) {
+                entry.second = refp;
+                order.push_back(key);
+            }
+        });
+        for (const Key& key : order) {
+            const std::pair<int, const AstVarRef*>& entry = uses.at(key);
+            if (entry.first < kMinUses) continue;
+            const std::string name = "__VarrayBase" + cvtToStr(m_arrayBases.size());
+            puts("auto* const " + name + " VL_ATTR_UNUSED = ");
+            iterateConst(const_cast<AstVarRef*>(entry.second));
+            puts(".data();\n");
+            m_arrayBases.emplace(key, name);
+        }
+    }
     void visit(AstVarRef* nodep) override {
+        if (!m_arrayBases.empty()) {
+            const AstArraySel* const selp = VN_CAST(nodep->backp(), ArraySel);
+            if (selp && selp->fromp() == nodep) {
+                const auto it = m_arrayBases.find(
+                    {nodep->varp(), nodep->selfPointerProtect(m_useSelfForThis)});
+                if (it != m_arrayBases.end()) {
+                    putns(nodep, it->second);
+                    return;
+                }
+            }
+        }
         const AstVar* const varp = nodep->varp();
         const AstNodeModule* const varModp = EmitCParentModule::get(varp);
         if (nodep->selfPointer().isVarAccessor()) {
