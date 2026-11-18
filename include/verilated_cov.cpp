@@ -104,8 +104,9 @@ public:
 class VerilatedCovImp final : public VerilatedCovContext {
 private:
     // TYPES
-    using ValueIndexMap = std::map<const std::string, int>;
-    using IndexValueMap = std::map<int, std::string>;
+    // Index numbers come from m_nextIndex in insertion order; neither map is iterated
+    using ValueIndexMap = std::unordered_map<std::string, int>;
+    using IndexValueMap = std::unordered_map<int, std::string>;
     using ItemList = std::deque<VerilatedCovImpItem*>;
     using CountItemMap = std::unordered_multimap<const void*, VerilatedCovImpItem*>;
 
@@ -146,6 +147,19 @@ private:
         m_indexValues.emplace(m_nextIndex, value);
         return m_nextIndex;
     }
+    using TextCache = std::unordered_map<int, std::string>;
+    // Short form of the key with the given index, computed once per write()
+    const std::string& cachedShortKey(TextCache& cache, int index) VL_REQUIRES(m_mutex) {
+        const auto it = cache.find(index);
+        if (it != cache.end()) return it->second;
+        return cache.emplace(index, VerilatedCovKey::shortKey(m_indexValues[index])).first->second;
+    }
+    // Formatted value with the given index, computed once per write()
+    const std::string& cachedValueText(TextCache& cache, int index) VL_REQUIRES(m_mutex) {
+        const auto it = cache.find(index);
+        if (it != cache.end()) return it->second;
+        return cache.emplace(index, valueText(m_indexValues[index])).first->second;
+    }
     static std::string dequote(const std::string& text) VL_PURE {
         // Quote any special characters
         std::string rtn;
@@ -170,16 +184,18 @@ private:
         if (key.length() == 2 && std::isdigit(key[1])) return false;
         return true;
     }
+    // Key part of keyValueFormatter
+    static std::string keyText(const std::string& key) VL_PURE {
+        if (key.length() == 1 && std::isalpha(key[0])) return "\001"s + key;
+        return "\001"s + dequote(key);
+    }
+    // Value part of keyValueFormatter
+    static std::string valueText(const std::string& value) VL_PURE {
+        return "\002"s + dequote(value);
+    }
     static std::string keyValueFormatter(const std::string& key,
                                          const std::string& value) VL_PURE {
-        std::string name;
-        if (key.length() == 1 && std::isalpha(key[0])) {
-            name += "\001"s + key;
-        } else {
-            name += "\001"s + dequote(key);
-        }
-        name += "\002"s + dequote(value);
-        return name;
+        return keyText(key) + valueText(value);
     }
     static std::string combineHier(const std::string& old, const std::string& add) VL_PURE {
         // (foo.a.x, foo.b.x) => foo.*.x
@@ -410,6 +426,16 @@ public:
         }
         os << "# SystemC::Coverage-3\n";
 
+        // Keys and values repeat across items; escape each distinct string only once
+        TextCache shortKeys;
+        TextCache keyTexts;  // Formatted key part of a key/value
+        TextCache valueTexts;  // Formatted value part
+        const auto keyTextOf = [&](int index, const std::string& key) -> const std::string& {
+            const auto it = keyTexts.find(index);
+            if (it != keyTexts.end()) return it->second;
+            return keyTexts.emplace(index, keyText(key)).first->second;
+        };
+
         // Build list of events; totalize if collapsing hierarchy
         std::map<const std::string, std::pair<std::string, uint64_t>> eventCounts;
         for (const auto& itemp : m_items) {
@@ -420,9 +446,8 @@ public:
 
             for (int i = 0; i < VerilatedCovConst::MAX_KEYS; ++i) {
                 if (itemp->m_keys[i] != VerilatedCovConst::KEY_UNDEF) {
-                    const std::string key
-                        = VerilatedCovKey::shortKey(m_indexValues[itemp->m_keys[i]]);
-                    const std::string val = m_indexValues[itemp->m_vals[i]];
+                    const std::string& key = cachedShortKey(shortKeys, itemp->m_keys[i]);
+                    const std::string& val = m_indexValues[itemp->m_vals[i]];
                     if (key == VL_CIK_PER_INSTANCE) {
                         if (val != "0") per_instance = true;
                     }
@@ -434,7 +459,8 @@ public:
                             const std::string type = val.substr(2, val.find('/') - 2);
                             name += keyValueFormatter(VL_CIK_TYPE, type);
                         }
-                        name += keyValueFormatter(key, val);
+                        name += keyTextOf(itemp->m_keys[i], key);
+                        name += cachedValueText(valueTexts, itemp->m_vals[i]);
                     }
                 }
             }

@@ -241,8 +241,9 @@ protected:
             assert(stateIt != m_attemptCounts.end());
             const auto timeIt = stateIt->second.find(entry.startTime);
             assert(timeIt != stateIt->second.end() && timeIt->second);
+            // Keep the per-state map: attempts of a clocked assertion start and finish
+            // every cycle, and rebuilding the map each time dominates the bookkeeping.
             if (--timeIt->second == 0) stateIt->second.erase(timeIt);
-            if (stateIt->second.empty()) m_attemptCounts.erase(stateIt);
         }
         void checkCounts() const {
 #ifdef VL_DEBUG
@@ -252,7 +253,11 @@ protected:
                 const AssertionProcess& entry = pair.second;
                 if (entry.statep && entry.exactAttempt) ++expected[entry.statep][entry.startTime];
             }
-            assert(expected == m_attemptCounts);
+            AttemptCounts actual;
+            for (const auto& pair : m_attemptCounts) {
+                if (!pair.second.empty()) actual.emplace(pair.first, pair.second);
+            }
+            assert(expected == actual);
 #endif
         }
 

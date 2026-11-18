@@ -4153,7 +4153,6 @@ bool VerilatedContext::assertionStepCtl(VlAssertionState* statep, QData startTim
         attemptMap[startTime].enabled = true;
     } else if (it != attemptMap.end()) {
         attemptMap.erase(it);
-        if (attemptMap.empty()) m_impdatap->m_assertSteps.erase(statep);
     }
     return true;
 }
@@ -4169,8 +4168,9 @@ void VerilatedContext::assertionAttemptComplete(VlAssertionState* statep,
     const VerilatedLockGuard lock{m_impdatap->m_assertStepMutex};
     const auto stateIt = m_impdatap->m_assertSteps.find(statep);
     if (stateIt == m_impdatap->m_assertSteps.end()) return;
+    // Keep the per-state map: clocked assertions start and complete attempts every cycle,
+    // and an empty map is equivalent to no map for every lookup.
     stateIt->second.erase(startTime);
-    if (stateIt->second.empty()) m_impdatap->m_assertSteps.erase(stateIt);
 }
 
 void VerilatedContext::assertionStep(VlAssertionState* statep, const VlAssertionAttempt& attempt,
