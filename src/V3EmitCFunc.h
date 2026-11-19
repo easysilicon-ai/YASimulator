@@ -595,11 +595,21 @@ public:
             iterateAndNextConstNull(nodep->varsp());
         }
 
-        if (!nodep->isCoroutine() && nodep->stmtsp()) emitArrayBases(nodep);
-
         if (nodep->stmtsp()) {
+            AstNode* stmtp = nodep->stmtsp();
+            // Leading C statements can declare what the hoisted pointers refer to, e.g. vlSelf
+            // and vlSymsp in trace functions, so the pointers must follow them
+            const bool leadingCStmt = !nodep->isCoroutine() && VN_IS(stmtp, CStmt);
+            if (!nodep->isCoroutine() && !leadingCStmt) emitArrayBases(nodep);
             putsDecoration(nodep, "// Body\n");
-            iterateAndNextConstNull(nodep->stmtsp());
+            if (leadingCStmt) {
+                do {
+                    iterateConst(stmtp);
+                    stmtp = stmtp->nextp();
+                } while (stmtp && VN_IS(stmtp, CStmt));
+                emitArrayBases(nodep);
+            }
+            iterateAndNextConstNull(stmtp);
         }
 
         m_arrayBases.clear();
