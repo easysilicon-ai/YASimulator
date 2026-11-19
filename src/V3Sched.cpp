@@ -673,6 +673,9 @@ class ModuleValueWrites final : public VNVisitor {
     std::set<IfaceMember> m_indirectUnsupported;
     std::unordered_set<const AstCFunc*> m_vifCallables;  // Reachable through a VIF method call
     std::unordered_set<const AstNodeAssign*> m_conditionalWrites;
+    // Call statements writing a source through a reference argument of a non-coroutine
+    // function: the write completes when the call returns
+    std::unordered_map<const AstVarScope*, std::vector<AstNodeStmt*>> m_callWriters;
     const bool m_trackIndirect;  // Track writes through virtual interfaces
     bool m_inCoroutine = false;
     bool m_inVifCallable = false;
@@ -854,6 +857,15 @@ class ModuleValueWrites final : public VNVisitor {
         } else if (AstAssign* const directp = VN_CAST(refp->backp(), Assign)) {
             if (directp->lhsp() == refp) assignp = directp;
         }
+        if (!assignp && m_trackIndirect) {
+            if (AstNodeStmt* const callStmtp = callArgWriter(refp)) {
+                std::vector<AstNodeStmt*>& stmts = m_callWriters[refp->varScopep()];
+                if (std::find(stmts.begin(), stmts.end(), callStmtp) == stmts.end()) {
+                    stmts.push_back(callStmtp);
+                }
+                return;
+            }
+        }
         if (!assignp) {
             ++m_nonAssignWrites;
             if (m_trackIndirect) {
@@ -1009,9 +1021,21 @@ public:
         return false;
     }
 
+    // The statement calling a non-coroutine function with 'refp' as an argument, if any
+    static AstNodeStmt* callArgWriter(const AstNodeVarRef* const refp) {
+        AstCCall* const callp = VN_CAST(refp->aboveLoopp(), CCall);
+        if (!callp || callp->funcp()->isCoroutine()) return nullptr;
+        bool isArg = false;
+        for (const AstNode* argp = callp->argsp(); argp; argp = argp->nextp()) {
+            if (argp == refp) isArg = true;
+        }
+        if (!isArg) return nullptr;
+        return VN_CAST(callp->backp(), StmtExpr);
+    }
     bool hasWriters(const AstVarScope* const sourcep) const {
         const auto found = m_writers.find(sourcep);
         if (found != m_writers.end() && !found->second.empty()) return true;
+        if (m_callWriters.count(sourcep)) return true;
         for (const IfaceMember& key : indirectKeys(sourcep)) {
             if (m_indirectWriters.count(key)) return true;
         }
@@ -1026,6 +1050,8 @@ public:
         if (m_methodTargets.count(sourcep) || hasMemberWriteName(sourcep, m_memberWriteNames)) {
             return false;
         }
+        // Constants (such as constant pool lookup tables) are initialized before any trigger
+        if (sourcep->varp()->isConst()) return true;
         const AstBasicDType* const basicp = VN_CAST(sourcep->dtypep()->skipRefp(), BasicDType);
         return basicp && !basicp->isEvent() && !basicp->isString() && !basicp->isOpaque();
     }
@@ -1063,7 +1089,8 @@ public:
             return false;
         }
         if (!hasIndirectWriter(sourcep)) {
-            return !found->second.empty() || isNeverWritten(sourcep);
+            return !found->second.empty() || m_callWriters.count(sourcep)
+                   || isNeverWritten(sourcep);
         }
         return m_trackIndirect && !isIndirectBlocked(sourcep) && hasWriters(sourcep);
     }
@@ -1093,6 +1120,10 @@ public:
             for (AstNodeAssign* const assignp : found->second) {
                 assignp->addNextHere(makeMarks());
             }
+        }
+        const auto calls = m_callWriters.find(sourcep);
+        if (calls != m_callWriters.end()) {
+            for (AstNodeStmt* const stmtp : calls->second) stmtp->addNextHere(makeMarks());
         }
         for (AstNodeAssign* const assignp : m_writers.at(sourcep)) {
             AstNodeStmt* markp = makeMarks();
