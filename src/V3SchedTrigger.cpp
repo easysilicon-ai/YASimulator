@@ -684,27 +684,96 @@ AstAssign* TriggerKit::createSenTrigVecAssignment(AstVarScope* const target,
 }
 
 // Collect the variables a sense expression samples. Returns false unless the expression is a
-// pure function of plain module, interface or package variables, whose writes are statements
-// visible to write tracking.
+// function of plain module, interface or package variables, whose writes are statements
+// visible to write tracking. Statement expressions may assign temporaries (as four-state
+// lowering does) if the expression reads each only after assigning it: these are local to
+// the evaluation, so not samples.
+class SenseSourceCollector final {
+    std::vector<AstVarScope*>& m_sources;
+    std::unordered_set<const AstVarScope*> m_locals;  // Assigned by a statement expression
+    using Written = std::unordered_set<const AstVarScope*>;
+
+    static bool unsupportedNode(const AstNode* const nodep) {
+        return VN_IS(nodep, MemberSel) || VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, NodeCCall)
+               || VN_IS(nodep, CMethodHard) || VN_IS(nodep, CExpr);
+    }
+    bool addRead(const AstVarRef* const refp, const Written& written) {
+        if (refp->access().isWriteOrRW()) return false;
+        AstVarScope* const vscp = refp->varScopep();
+        if (!vscp) return false;
+        if (m_locals.count(vscp)) return written.count(vscp);
+        const AstNodeModule* const modp = vscp->scopep()->modp();
+        if (!VN_IS(modp, Module) && !VN_IS(modp, Iface) && !VN_IS(modp, Package)) return false;
+        m_sources.push_back(vscp);
+        return true;
+    }
+    bool check(AstNodeExpr* const nodep, Written written) {
+        if (AstExprStmt* const stmtp = VN_CAST(nodep, ExprStmt)) {
+            for (AstNode* itemp = stmtp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                AstAssign* const assignp = VN_CAST(itemp, Assign);
+                if (!assignp) return false;
+                if (!check(assignp->rhsp(), written)) return false;
+                written.emplace(VN_AS(assignp->lhsp(), VarRef)->varScopep());
+            }
+            return check(stmtp->resultp(), written);
+        }
+        if (unsupportedNode(nodep)) return false;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return addRead(refp, written);
+        const bool hasStmt = nodep->exists([](const AstExprStmt*) { return true; });
+        if (!hasStmt) {
+            // No temporaries assigned below: the usual purity rules apply
+            if (!nodep->isPure()) return false;
+            bool ok = true;
+            nodep->foreach([&](const AstNode* const subp) {
+                if (!ok) return;
+                if (unsupportedNode(subp)) {
+                    ok = false;
+                } else if (const AstVarRef* const refp = VN_CAST(subp, VarRef)) {
+                    ok = addRead(refp, written);
+                }
+            });
+            return ok;
+        }
+        // Only operators whose evaluation is that of their operands may contain statements
+        if (!VN_IS(nodep, NodeUniop) && !VN_IS(nodep, NodeBiop) && !VN_IS(nodep, NodeTriop)
+            && !VN_IS(nodep, FourstateExpr)) {
+            return false;
+        }
+        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            if (!opp) continue;
+            if (opp->nextp()) return false;
+            AstNodeExpr* const exprp = VN_CAST(opp, NodeExpr);
+            if (!exprp || !check(exprp, written)) return false;
+        }
+        return true;
+    }
+
+public:
+    explicit SenseSourceCollector(std::vector<AstVarScope*>& sources)
+        : m_sources{sources} {}
+    bool collect(AstNodeExpr* const exprp) {
+        bool ok = true;
+        exprp->foreach([&](const AstExprStmt* const stmtp) {
+            for (const AstNode* itemp = stmtp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                const AstAssign* const assignp = VN_CAST(itemp, Assign);
+                const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+                if (!lhsp || !lhsp->varScopep()) {
+                    ok = false;
+                    return;
+                }
+                m_locals.emplace(lhsp->varScopep());
+            }
+        });
+        return ok && check(exprp, {});
+    }
+};
+
 static bool collectSenseSources(const AstNodeExpr* const exprp,
                                 std::vector<AstVarScope*>& sources) {
-    if (!const_cast<AstNodeExpr*>(exprp)->isPure()) return false;
-    bool plain = true;
-    exprp->foreach([&](const AstNode* const nodep) {
-        if (VN_IS(nodep, MemberSel) || VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, NodeCCall)
-            || VN_IS(nodep, CMethodHard) || VN_IS(nodep, CExpr)) {
-            plain = false;
-        } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            AstVarScope* const vscp = refp->varScopep();
-            const AstNodeModule* const modp = vscp ? vscp->scopep()->modp() : nullptr;
-            if (!VN_IS(modp, Module) && !VN_IS(modp, Iface) && !VN_IS(modp, Package)) {
-                plain = false;
-            } else {
-                sources.push_back(vscp);
-            }
-        }
-    });
-    return plain;
+    std::vector<AstVarScope*> found;
+    if (!SenseSourceCollector{found}.collect(const_cast<AstNodeExpr*>(exprp))) return false;
+    sources.insert(sources.end(), found.begin(), found.end());
+    return true;
 }
 
 TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
@@ -1182,7 +1251,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         }
         // Trigger computation
         addUpdates(senResults.m_preUpdates, senResults.m_preUpdateSources,
-                   senResults.m_preUpdateKeys, false);
+                   senResults.m_preUpdateKeys, true);
         fp->addStmtsp(trigStmtsp);
         if (registeredEventEvalStmtsp) fp->addStmtsp(registeredEventEvalStmtsp);
         const std::unordered_set<const AstNodeStmt*> destructiveUpdates{

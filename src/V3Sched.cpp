@@ -866,6 +866,11 @@ class ModuleValueWrites final : public VNVisitor {
                     stmtp = stmtp->firstAbovep();
                 }
                 std::string where = stmtp ? stmtp->typeName() : "list";
+                if (!stmtp) {
+                    // Later in a list: name the actual parent for diagnostics
+                    const AstNode* const parentp = childp->aboveLoopp();
+                    where += std::string{"@"} + (parentp ? parentp->typeName() : "?");
+                }
                 if (const AstNodeAssign* const ap = VN_CAST(stmtp, NodeAssign)) {
                     where += ap->lhsp() == childp   ? "(lhs)"
                              : ap->rhsp() == childp ? "(rhs)"
@@ -1375,7 +1380,8 @@ void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
                         + cvtToStr(index) + "\");");
             idlep = AstNode::addNextNull(
                 idlep, new AstIf{flp,
-                                 new AstNeq{flp, assignp->rhsp()->cloneTreePure(false),
+                                 // Statement expressions only assign local temporaries
+                                 new AstNeq{flp, assignp->rhsp()->cloneTree(false),
                                             new AstConst{flp, AstConst::Unsized64{}, 0}},
                                  fatalp});
         }
@@ -1417,6 +1423,20 @@ void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
         AstIf* const ifp = new AstIf{flp, condp};
         updatep->replaceWith(ifp);
         ifp->addThensp(updatep);
+        const AstAssign* const assignp = VN_CAST(updatep, Assign);
+        const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+        if (v3Global.opt.debugTriggerDirty() && lhsp
+            && lhsp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            // A skipped update must leave the value it would have stored
+            AstCStmt* const fatalp = new AstCStmt{flp};
+            fatalp->add("VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Internal Error: trigger"
+                        " dirty tracking missed a write to a sense trigger update source\");");
+            ifp->addElsesp(
+                new AstIf{flp,
+                          new AstNeq{flp, new AstVarRef{flp, lhsp->varScopep(), VAccess::READ},
+                                     assignp->rhsp()->cloneTree(false)},
+                          fatalp});
+        }
         ++trackedUpdates;
     }
     // Writes from here to the next evaluation remain pending
