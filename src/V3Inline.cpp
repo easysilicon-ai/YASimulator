@@ -954,6 +954,9 @@ void V3Inline::inlineAll(AstNetlist* nodep) {
     // of AST without improving the generated model materially.  Task/function inlining is a
     // separate pass and remains enabled.
     const bool conservative = v3Global.opt.inlineMult() == 1;
+    // Number of instantiation sites per module. Counting the edge list for each cell is
+    // quadratic in the number of instances of a module.
+    std::unordered_map<const InlineModModuleVertex*, size_t> siteCounts;
     for (V3GraphVertex& vtx : graphp->vertices()) {
         if (InlineModModuleVertex* const mVtxp = vtx.cast<InlineModModuleVertex>()) {
             // If this module is less than 10% of the design, flatten this module
@@ -999,7 +1002,9 @@ void V3Inline::inlineAll(AstNetlist* nodep) {
         // If inlineMult is 0, inline it
         if (v3Global.opt.inlineMult() < 1) cVtx.setDoInline("inlineMult < 1");
         // If it would yield less than the given number of ops, inline it
-        const size_t inlinedSize = mVtx.inEdges().size() * mVtx.size();
+        const auto pair = siteCounts.emplace(&mVtx, 0);
+        if (pair.second) pair.first->second = mVtx.inEdges().size();
+        const size_t inlinedSize = pair.first->second * mVtx.size();
         const size_t limit = v3Global.opt.inlineMult();
         if (inlinedSize < limit) cVtx.setDoInline("inlinedSize < inlineMult");
     }

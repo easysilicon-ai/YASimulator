@@ -232,6 +232,9 @@ class TraceDeclVisitor final : public VNVisitor {
     std::vector<TraceEntry> m_entries;  // Trace entries under current scope
     std::map<const AstVar*, AstVarScope*>
         m_varxzToVscp;  // Map from variable with xz part to its variable scope
+    // Cells directly under each module. Every scope of a module is also in its statement
+    // list, so scanning it per scope is quadratic in the number of instances.
+    std::unordered_map<const AstNodeModule*, std::vector<AstCell*>> m_modCellps;
     AstVarScope* m_traVscp = nullptr;  // Current AstVarScope we are constructing AstTraceDecls for
     AstNodeExpr* m_traValuep = nullptr;  // Value expression for current signal
     AstNodeExpr* m_traValueXZp = nullptr;  // ValueXZ expression for current signal
@@ -656,9 +659,14 @@ class TraceDeclVisitor final : public VNVisitor {
         iterateChildrenConst(nodep);
 
         // Gather cells under this scope
-        for (AstNode* stmtp = nodep->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            if (AstCell* const cellp = VN_CAST(stmtp, Cell)) m_entries.emplace_back(nodep, cellp);
+        const auto pair = m_modCellps.emplace(nodep->modp(), std::vector<AstCell*>{});
+        std::vector<AstCell*>& cellps = pair.first->second;
+        if (pair.second) {
+            for (AstNode* stmtp = nodep->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (AstCell* const cellp = VN_CAST(stmtp, Cell)) cellps.push_back(cellp);
+            }
         }
+        for (AstCell* const cellp : cellps) m_entries.emplace_back(nodep, cellp);
 
         if (!m_entries.empty()) {
             // Sort trace entries, by enclosing instance (necessary for single traversal of

@@ -100,23 +100,39 @@ class DeadVisitor final : public VNVisitor {
         std::set<Requirement> seen;
         std::multimap<AstNodeModule*, AstNodeModule*> parentModules;
 
-        for (AstNodeModule* modp = nodep->modulesp(); modp;
-             modp = VN_AS(modp->nextp(), NodeModule)) {
-            modp->foreach([&](AstCell* cellp) {
-                AstNode* ownerp = cellp;
-                while (ownerp && !VN_IS(ownerp, NodeModule)) ownerp = ownerp->backp();
-                AstNodeModule* const ownerModp = VN_CAST(ownerp, NodeModule);
-                if (ownerModp == modp) parentModules.emplace(cellp->modp(), modp);
-            });
-            modp->foreach([&](AstNodeFTaskRef* refp) {
-                if (!refp->upward()) return;
-                AstNode* ownerp = refp;
-                while (ownerp && !VN_IS(ownerp, NodeModule)) ownerp = ownerp->backp();
-                if (AstNodeModule* const ownerModp = VN_CAST(ownerp, NodeModule)) {
-                    workList.emplace_back(ownerModp, refp->name(), refp->taskp());
+        // Track the innermost enclosing module while descending. Searching upwards with
+        // backp() instead walks every earlier sibling, quadratic in large flat netlists.
+        class OwnerCollector final : public VNVisitorConst {
+            std::vector<Requirement>& m_workList;
+            std::multimap<AstNodeModule*, AstNodeModule*>& m_parentModules;
+            AstNodeModule* m_modp = nullptr;  // Innermost enclosing module
+
+            void visit(AstNodeModule* nodep) override {
+                VL_RESTORER(m_modp);
+                m_modp = nodep;
+                iterateChildrenConst(nodep);
+            }
+            void visit(AstCell* nodep) override {
+                m_parentModules.emplace(nodep->modp(), m_modp);
+                iterateChildrenConst(nodep);
+            }
+            void visit(AstNodeFTaskRef* nodep) override {
+                if (nodep->upward()) {
+                    m_workList.emplace_back(m_modp, nodep->name(), nodep->taskp());
                 }
-            });
-        }
+                iterateChildrenConst(nodep);
+            }
+            void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+        public:
+            OwnerCollector(AstNetlist* nodep, std::vector<Requirement>& workList,
+                           std::multimap<AstNodeModule*, AstNodeModule*>& parentModules)
+                : m_workList{workList}
+                , m_parentModules{parentModules} {
+                iterateAndNextConstNull(nodep->modulesp());
+            }
+        };
+        { OwnerCollector{nodep, workList, parentModules}; }
 
         while (!workList.empty()) {
             const Requirement requirement = workList.back();
