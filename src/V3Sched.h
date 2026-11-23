@@ -293,6 +293,8 @@ public:
     struct SenseUpdate final {
         AstNodeStmt* m_updatep = nullptr;
         std::vector<AstVarScope*> m_sources;
+        AstNodeStmt* m_stmtp = nullptr;  // m_updatep, or the scheduler gate containing it
+        bool m_post = false;  // Runs after the word computation
     };
 
 private:

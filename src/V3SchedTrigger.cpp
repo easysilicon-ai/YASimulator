@@ -1209,17 +1209,19 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         AstCFunc* const fp = kit.m_compVecp;
         const auto addUpdates = [&](const std::vector<AstNodeStmt*>& updates,
                                     const std::vector<const AstNodeExpr*>& sources,
-                                    const std::vector<AstVarScope*>& keys, bool record) {
+                                    const std::vector<AstVarScope*>& keys, bool post) {
             UASSERT(updates.size() == sources.size(), "Trigger update/source count mismatch");
             UASSERT(updates.size() == keys.size(), "Trigger update/key count mismatch");
             for (size_t i = 0; i < updates.size(); ++i) {
                 AstNodeStmt* const updatep = updates[i];
                 const AstNodeExpr* const sourcep = sources[i];
                 const AstVarScope* const keyp = keys[i];
-                if (record) {
-                    SenseUpdate update{updatep, {}};
+                SenseUpdate* recordp = nullptr;
+                {
+                    SenseUpdate update{updatep, {}, updatep, post};
                     if (collectSenseSources(sourcep, update.m_sources)) {
                         kit.m_senseUpdates.push_back(std::move(update));
+                        recordp = &kit.m_senseUpdates.back();
                     }
                 }
                 const auto gateIt = keyp ? updateGates.find(keyp) : updateGates.end();
@@ -1241,7 +1243,9 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                                       : waitingp;
                 }
                 UASSERT_OBJ(activep, sourcep, "Gated trigger update has no scheduler");
-                fp->addStmtsp(new AstIf{sourcep->fileline(), activep, updatep});
+                AstIf* const gatep = new AstIf{sourcep->fileline(), activep, updatep};
+                if (recordp) recordp->m_stmtp = gatep;
+                fp->addStmtsp(gatep);
                 ++gatedUpdates;
             }
         };
@@ -1251,7 +1255,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         }
         // Trigger computation
         addUpdates(senResults.m_preUpdates, senResults.m_preUpdateSources,
-                   senResults.m_preUpdateKeys, true);
+                   senResults.m_preUpdateKeys, false);
         fp->addStmtsp(trigStmtsp);
         if (registeredEventEvalStmtsp) fp->addStmtsp(registeredEventEvalStmtsp);
         const std::unordered_set<const AstNodeStmt*> destructiveUpdates{

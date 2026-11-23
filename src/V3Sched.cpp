@@ -1428,13 +1428,17 @@ void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
     }
     // A previous-value update copies its sources: guard it with one flag per source (any
     // word containing the source, as every write sets them all)
-    size_t trackedUpdates = 0;
+    std::unordered_map<const AstVarScope*, size_t> flagIndex;
+    for (size_t i = 0; i < wordFlags.size(); ++i) flagIndex.emplace(wordFlags[i], i);
+    struct Guarded final {
+        const TriggerKit::SenseUpdate* m_updatep;
+        std::vector<AstVarScope*> m_flags;  // Ordered by word
+    };
+    std::vector<Guarded> guarded;
     for (const TriggerKit::SenseUpdate& update : trigKit.senseUpdates()) {
         if (update.m_sources.empty()) continue;
-        AstNodeExpr* condp = nullptr;
+        std::vector<AstVarScope*> flags;
         bool tracked = true;
-        std::unordered_set<const AstVarScope*> usedFlags;
-        FileLine* const flp = update.m_updatep->fileline();
         for (AstVarScope* const vscp : update.m_sources) {
             const auto it = sourceFlags.find(vscp);
             if (it == sourceFlags.end()) {
@@ -1442,33 +1446,154 @@ void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
                 break;
             }
             AstVarScope* const flagp = it->second.front();
-            if (!usedFlags.emplace(flagp).second) continue;
+            if (std::find(flags.begin(), flags.end(), flagp) == flags.end()) {
+                flags.push_back(flagp);
+            }
+        }
+        if (!tracked) continue;
+        std::sort(flags.begin(), flags.end(), [&](AstVarScope* ap, AstVarScope* bp) {
+            return flagIndex.at(ap) < flagIndex.at(bp);
+        });
+        guarded.push_back({&update, std::move(flags)});
+    }
+    // Post updates run after the word computation and most words are clean, so the post
+    // updates sharing a condition are moved into one test, ahead of any scheduler gate, at the
+    // first one's place.  An update only moves earlier, past statements that must neither
+    // write what it reads nor read what it writes.
+    AstCFunc* const compp = trigKit.compBasep();
+    std::unordered_map<const AstNode*, size_t> topIndex;
+    {
+        size_t i = 0;
+        for (AstNode* nodep = compp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            topIndex.emplace(nodep, i++);
+        }
+    }
+    // Statements whose effects are not all visible as variable references
+    const auto isOpaque = [](const AstNode* nodep) {
+        return nodep->exists([](const AstNode* np) {
+            return VN_IS(np, NodeCCall) || VN_IS(np, CMethodHard) || VN_IS(np, CStmt)
+                   || VN_IS(np, CExpr) || VN_IS(np, CMethodCall) || VN_IS(np, ExprStmt);
+        });
+    };
+    // Movable post updates, each with the group segment it belongs to
+    std::unordered_map<const TriggerKit::SenseUpdate*, size_t> movable;
+    std::unordered_set<const AstNode*> movableStmts;
+    size_t firstMovable = std::numeric_limits<size_t>::max();
+    for (const Guarded& entry : guarded) {
+        const TriggerKit::SenseUpdate& update = *entry.m_updatep;
+        if (!update.m_post) continue;
+        const auto it = topIndex.find(update.m_stmtp);
+        if (it == topIndex.end() || isOpaque(update.m_stmtp)) continue;
+        movable.emplace(&update, 0);
+        movableStmts.emplace(update.m_stmtp);
+        firstMovable = std::min(firstMovable, it->second);
+    }
+    if (!movable.empty()) {
+        // Top level statements, from the first movable one on, accessing each variable
+        std::unordered_map<const AstVarScope*, std::vector<size_t>> varWriters;
+        std::unordered_map<const AstVarScope*, std::vector<size_t>> varReaders;
+        std::unordered_map<const AstNode*, size_t> segment;
+        size_t barriers = 0;
+        for (AstNode* nodep = compp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const size_t index = topIndex.at(nodep);
+            if (index < firstMovable) continue;
+            if (!movableStmts.count(nodep) && isOpaque(nodep)) ++barriers;
+            segment[nodep] = barriers;
+            nodep->foreach([&](const AstVarRef* refp) {
+                for (auto* mapp : {&varWriters, &varReaders}) {
+                    const bool isAccess = mapp == &varWriters ? refp->access().isWriteOrRW()
+                                                           : refp->access().isReadOrRW();
+                    if (!isAccess) continue;
+                    std::vector<size_t>& indices = (*mapp)[refp->varScopep()];
+                    if (indices.empty() || indices.back() != index) indices.push_back(index);
+                }
+            });
+        }
+        // Moving within the region reorders it against every other statement there that
+        // writes what it reads or accesses what it writes
+        const auto onlySelf = [](const std::vector<size_t>* indicesp, size_t index) {
+            return !indicesp || (indicesp->size() == 1 && indicesp->front() == index);
+        };
+        for (auto it = movable.begin(); it != movable.end();) {
+            const AstNodeStmt* const stmtp = it->first->m_stmtp;
+            const size_t index = topIndex.at(stmtp);
+            bool ok = true;
+            stmtp->foreach([&](const AstVarRef* refp) {
+                const auto wit = varWriters.find(refp->varScopep());
+                const auto rit = varReaders.find(refp->varScopep());
+                const std::vector<size_t>* const wp = wit == varWriters.end() ? nullptr : &wit->second;
+                const std::vector<size_t>* const rp = rit == varReaders.end() ? nullptr : &rit->second;
+                if (!onlySelf(wp, index)) ok = false;
+                if (refp->access().isWriteOrRW() && !onlySelf(rp, index)) ok = false;
+            });
+            if (ok) {
+                it->second = segment.at(stmtp);
+                ++it;
+            } else {
+                it = movable.erase(it);
+            }
+        }
+    }
+    const auto newCond = [&](FileLine* flp, const std::vector<AstVarScope*>& flags) {
+        AstNodeExpr* condp = nullptr;
+        for (AstVarScope* const flagp : flags) {
             AstNodeExpr* const refp = new AstVarRef{flp, flagp, VAccess::READ};
             condp = condp ? static_cast<AstNodeExpr*>(new AstLogOr{flp, condp, refp}) : refp;
         }
-        if (!tracked) {
-            if (condp) VL_DO_DANGLING(condp->deleteTree(), condp);
+        return condp;
+    };
+    // A skipped update must leave the value it would have stored
+    const auto newCheck = [&](const TriggerKit::SenseUpdate& update) -> AstNodeStmt* {
+        if (!v3Global.opt.debugTriggerDirty()) return nullptr;
+        const AstAssign* const assignp = VN_CAST(update.m_updatep, Assign);
+        const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+        if (!lhsp || !lhsp->dtypep()->skipRefp()->isIntegralOrPacked()) return nullptr;
+        FileLine* const flp = update.m_updatep->fileline();
+        AstCStmt* const fatalp = new AstCStmt{flp};
+        fatalp->add("VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Internal Error: trigger"
+                    " dirty tracking missed a write to a sense trigger update source\");");
+        return new AstIf{flp,
+                         new AstNeq{flp, new AstVarRef{flp, lhsp->varScopep(), VAccess::READ},
+                                    assignp->rhsp()->cloneTree(false)},
+                         fatalp};
+    };
+    size_t trackedUpdates = 0;
+    size_t groupedUpdates = 0;
+    std::map<std::vector<size_t>, AstIf*> groups;
+    for (const Guarded& entry : guarded) {
+        const TriggerKit::SenseUpdate& update = *entry.m_updatep;
+        FileLine* const flp = update.m_updatep->fileline();
+        ++trackedUpdates;
+        const auto mit = movable.find(&update);
+        if (mit == movable.end()) {
+            AstNodeStmt* const updatep = update.m_updatep;
+            AstIf* const ifp = new AstIf{flp, newCond(flp, entry.m_flags)};
+            updatep->replaceWith(ifp);
+            ifp->addThensp(updatep);
+            if (AstNodeStmt* const checkp = newCheck(update)) ifp->addElsesp(checkp);
             continue;
         }
-        AstNodeStmt* const updatep = update.m_updatep;
-        AstIf* const ifp = new AstIf{flp, condp};
-        updatep->replaceWith(ifp);
-        ifp->addThensp(updatep);
-        const AstAssign* const assignp = VN_CAST(updatep, Assign);
-        const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
-        if (v3Global.opt.debugTriggerDirty() && lhsp
-            && lhsp->dtypep()->skipRefp()->isIntegralOrPacked()) {
-            // A skipped update must leave the value it would have stored
-            AstCStmt* const fatalp = new AstCStmt{flp};
-            fatalp->add("VL_FATAL_MT(__FILE__, __LINE__, \"\", \"Internal Error: trigger"
-                        " dirty tracking missed a write to a sense trigger update source\");");
-            ifp->addElsesp(
-                new AstIf{flp,
-                          new AstNeq{flp, new AstVarRef{flp, lhsp->varScopep(), VAccess::READ},
-                                     assignp->rhsp()->cloneTree(false)},
-                          fatalp});
+        ++groupedUpdates;
+        std::vector<size_t> key{mit->second};
+        for (AstVarScope* const flagp : entry.m_flags) key.push_back(flagIndex.at(flagp));
+        AstNodeStmt* const stmtp = update.m_stmtp;
+        AstIf*& groupp = groups[key];
+        if (!groupp) {
+            groupp = new AstIf{flp, newCond(flp, entry.m_flags)};
+            stmtp->replaceWith(groupp);
+        } else {
+            stmtp->unlinkFrBack();
         }
-        ++trackedUpdates;
+        groupp->addThensp(stmtp);
+        if (AstNodeStmt* checkp = newCheck(update)) {
+            // Updates behind a scheduler gate are checked only where they would run
+            if (const AstIf* const gatep = VN_CAST(stmtp, If)) {
+                if (stmtp != update.m_updatep) {
+                    checkp = new AstIf{flp, gatep->condp()->cloneTree(false), checkp};
+                }
+            }
+            groupp->addElsesp(checkp);
+        }
     }
     // Writes from here to the next evaluation remain pending
     for (AstVarScope* const flagp : wordFlags) {
@@ -1485,6 +1610,10 @@ void trackSenseWords(const TriggerKit& trigKit, AstCFunc* const initp,
                      wordFlags.size());
     V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger updates tracked",
                      trackedUpdates);
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger updates grouped",
+                     groupedUpdates);
+    V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger update groups",
+                     groups.size());
     V3Stats::addStat("Scheduling, '" + trigKit.name() + "' sense trigger tracked sources",
                      sourceFlags.size());
 }

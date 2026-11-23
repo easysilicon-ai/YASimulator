@@ -14,6 +14,9 @@ test.scenarios('simulator')
 test.compile(verilator_flags2=['--binary', '--timing', '-fno-inline-funcs', '-Wno-IMPURE', '--stats'])
 
 test.file_grep(test.stats, r"Scheduling, 'act' sense trigger words tracked\s+4")
+# Post updates behind scheduler gates are grouped under one test per word
+test.file_grep(test.stats, r"Scheduling, 'act' sense trigger updates grouped\s+255")
+test.file_grep(test.stats, r"Scheduling, 'act' sense trigger update groups\s+5")
 
 test.execute()
 
