@@ -1543,6 +1543,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-ftable", FOnOff, &m_fTable);
     DECL_OPTION("-ftaskify-all-forked", FOnOff, &m_fTaskifyAll).undocumented();  // Debug
     DECL_OPTION("-ftrigger-dirty", FOnOff, &m_fTriggerDirty);
+    DECL_OPTION("-ftrigger-fanout", FOnOff, &m_fTriggerFanout);
     DECL_OPTION("-fvar-split", FOnOff, &m_fVarSplit);
     DECL_OPTION("-G", CbPartialMatch, [this](const char* optp) { addParameter(optp, false); });
     DECL_OPTION("-gate-stmts", Set, &m_gateStmts);

@@ -440,6 +440,7 @@ private:
     bool m_fTable;       // main switch: -fno-table: lookup table creation
     bool m_fTaskifyAll = false;  // main switch: --ftaskify-all-forked
     bool m_fTriggerDirty = true;  // main switch: -fno-trigger-dirty
+    bool m_fTriggerFanout = true;  // main switch: -fno-trigger-fanout
     bool m_fVarSplit;    // main switch: -fno-var-split: automatic variable splitting
     // clang-format on
 
@@ -789,6 +790,7 @@ public:
     bool fTable() const { return m_fTable; }
     bool fTaskifyAll() const { return m_fTaskifyAll; }
     bool fTriggerDirty() const { return m_fTriggerDirty; }
+    bool fTriggerFanout() const { return m_fTriggerFanout; }
     bool fVarSplit() const { return m_fVarSplit; }
 
     std::string traceClassBase() const VL_MT_SAFE;  // Deprecated

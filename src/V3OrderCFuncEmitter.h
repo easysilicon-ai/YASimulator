@@ -37,6 +37,8 @@
 class V3OrderCFuncEmitter final {
     static constexpr size_t WORD_GUARD_BATCH_SIZE = 64;
     static constexpr size_t WORD_GUARD_MIN_DOMAINS = 8;
+    // Upper bound on fanout tests emitted into one helper function
+    static constexpr size_t FANOUT_HELPER_TESTS = 1024;
 
     struct TriggerWord final {
         AstVarScope* m_vscp;
@@ -48,6 +50,15 @@ class V3OrderCFuncEmitter final {
         AstIf* m_ifp;
         std::vector<TriggerWord> m_words;
         bool m_cacheable;
+    };
+
+    // A run of adjacent domains guarded and evaluated together
+    struct PendingBatch final {
+        AstNodeStmt* m_stmtsp = nullptr;  // The domains' exact predicate AstIfs, in order
+        std::vector<AstIf*> m_ifps;  // Same AstIfs, indexed by position in the batch
+        std::vector<std::vector<TriggerWord>> m_domainWords;  // Words read by each domain
+        std::vector<TriggerWord> m_words;  // Union of words read by the batch
+        bool m_cacheable = true;  // Exact predicates may move into a helper function
     };
 
     using WordCaches = std::map<const AstVarScope*, std::map<uint32_t, AstVarScope*>>;
@@ -232,6 +243,161 @@ class V3OrderCFuncEmitter final {
         return outerp;
     }
 
+    // Unique suffix for a batch condition vector, shared across all emitters of a region
+    static unsigned nextCondVectorNum(const std::string& tag) {
+        static std::map<std::string, unsigned> s_nums;
+        return s_nums[tag]++;
+    }
+
+    static AstVarScope* newLocalWord(AstCFunc* const funcp, AstScope* const scopep,
+                                     FileLine* const flp, const std::string& name,
+                                     AstNodeDType* const dtypep) {
+        AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP, name, dtypep};
+        varp->funcLocal(true);
+        varp->isInternal(true);
+        varp->noReset(true);
+        funcp->addVarsp(varp);
+        AstVarScope* const vscp = new AstVarScope{flp, scopep, varp};
+        scopep->addVarsp(vscp);
+        return vscp;
+    }
+
+    // Trigger vectors remain unchanged while ordered logic executes, so which exact
+    // predicates hold is known before the first of them is evaluated. Visit only the set
+    // bits of the trigger words: each set bit marks, in one condition word per batch,
+    // the domains whose predicates it satisfies. Batches then test single bits, and an
+    // inactive batch costs one word test, independent of how many masks it holds.
+    // Return the statements computing the condition words, and set 'condsp'.
+    AstNodeStmt* buildFanout(const std::vector<PendingBatch>& batches, AstVarScope*& condsp) {
+        AstNetlist* const netlistp = v3Global.rootp();
+        AstScope* const scopep = netlistp->topScopep()->scopep();
+        FileLine* const flp = batches.front().m_stmtsp->fileline();
+        AstNodeDType* const wordDTypep
+            = VN_AS(batches.front().m_words.front().m_vscp->dtypep()->skipRefp(),
+                    UnpackArrayDType)
+                  ->subDTypep();
+        AstRange* const rangep = new AstRange{flp, static_cast<int>(batches.size() - 1), 0};
+        AstUnpackArrayDType* const vecDTypep = new AstUnpackArrayDType{flp, wordDTypep, rangep};
+        netlistp->typeTablep()->addTypesp(vecDTypep);
+        condsp = scopep->createTemp(
+            "__V" + m_tag + "BatchConds__" + cvtToStr(nextCondVectorNum(m_tag)), vecDTypep);
+        condsp->varp()->isInternal(true);
+
+        // Fanout entries per trigger word, in order of first use for stable output.
+        // Within a word, key (batch, mask) -> domain bits of that batch.
+        std::vector<const TriggerWord*> wordOrder;
+        std::map<std::pair<const AstVarScope*, uint32_t>, size_t> wordSlot;
+        std::vector<std::map<std::pair<size_t, uint64_t>, uint64_t>> entries;
+        for (size_t batch = 0; batch < batches.size(); ++batch) {
+            const PendingBatch& pending = batches[batch];
+            for (size_t domain = 0; domain < pending.m_domainWords.size(); ++domain) {
+                for (const TriggerWord& word : pending.m_domainWords[domain]) {
+                    const auto pair = wordSlot.emplace(std::make_pair(word.m_vscp, word.m_index),
+                                                       wordOrder.size());
+                    if (pair.second) {
+                        wordOrder.push_back(&word);
+                        entries.emplace_back();
+                    }
+                    entries[pair.first->second][{batch, word.m_mask}] |= uint64_t{1} << domain;
+                }
+            }
+        }
+
+        const auto condSel = [&](size_t batch, VAccess access) {
+            return new AstArraySel{flp, new AstVarRef{flp, condsp, access},
+                                   static_cast<int>(batch)};
+        };
+        const auto word64 = [&](uint64_t value) {
+            return new AstConst{flp, AstConst::Unsized64{}, value};
+        };
+
+        AstNodeStmt* stmtsp = nullptr;
+        AstCFunc* funcp = nullptr;
+        AstVarScope* localp = nullptr;
+        size_t helperTests = 0;
+        size_t nEntries = 0;
+        const std::string prefix = "_" + m_tag + "_trigger_fanout";
+        const auto newHelper = [&]() {
+            const std::string name
+                = prefix + "__" + cvtToStr(m_funcNums[{scopep->modp(), prefix}]++);
+            funcp = V3Sched::util::makeSubFunction(netlistp, name, m_slow);
+            funcp->noLife(true);
+            localp = newLocalWord(funcp, scopep, flp, "__Vfword", wordDTypep);
+            AstCCall* const callp = new AstCCall{flp, funcp};
+            callp->dtypeSetVoid();
+            stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+            helperTests = 0;
+        };
+        newHelper();
+        for (size_t batch = 0; batch < batches.size(); ++batch) {
+            funcp->addStmtsp(new AstAssign{flp, condSel(batch, VAccess::WRITE),
+                                           new AstConst{flp, AstConst::DTyped{}, wordDTypep}});
+        }
+        for (size_t slot = 0; slot < wordOrder.size(); ++slot) {
+            if (helperTests >= FANOUT_HELPER_TESTS) newHelper();
+            const TriggerWord& word = *wordOrder[slot];
+            funcp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, localp, VAccess::WRITE},
+                new AstArraySel{flp, new AstVarRef{flp, word.m_vscp, VAccess::READ},
+                                static_cast<int>(word.m_index)}});
+            AstIf* const anyp = new AstIf{flp, new AstVarRef{flp, localp, VAccess::READ}};
+            for (const auto& entry : entries[slot]) {
+                const size_t batch = entry.first.first;
+                const uint64_t mask = entry.first.second;
+                AstNodeStmt* const setp = new AstAssign{
+                    flp, condSel(batch, VAccess::WRITE),
+                    new AstOr{flp, condSel(batch, VAccess::READ), word64(entry.second)}};
+                if (mask == ~uint64_t{0}) {
+                    anyp->addThensp(setp);
+                } else {
+                    AstIf* const testp = new AstIf{
+                        flp,
+                        new AstAnd{flp, word64(mask), new AstVarRef{flp, localp, VAccess::READ}}};
+                    testp->addThensp(setp);
+                    anyp->addThensp(testp);
+                }
+            }
+            funcp->addStmtsp(anyp);
+            helperTests += entries[slot].size() + 1;
+            nEntries += entries[slot].size();
+        }
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger fanout batches", batches.size());
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger fanout words", wordOrder.size());
+        V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger fanout entries", nEntries);
+        return stmtsp;
+    }
+
+    // Emit a batch under its coarse guard, reading the trigger words directly
+    AstNodeStmt* emitWordBatch(const PendingBatch& batch) {
+        if (batch.m_cacheable) return cacheBatchWords(batch.m_stmtsp, batch.m_words);
+        AstIf* const guardp
+            = new AstIf{batch.m_stmtsp->fileline(),
+                        wordGuardExpr(batch.m_stmtsp->fileline(), batch.m_words)};
+        guardp->addThensp(batch.m_stmtsp);
+        return guardp;
+    }
+
+    // Emit a batch whose exact predicates were precomputed into condition word 'index'
+    AstNodeStmt* emitCondBatch(const PendingBatch& batch, size_t index,
+                               AstVarScope* const condsp) {
+        UASSERT_OBJ(batch.m_ifps.size() <= 64, batch.m_stmtsp, "Batch exceeds condition word");
+        for (size_t domain = 0; domain < batch.m_ifps.size(); ++domain) {
+            AstIf* const ifp = batch.m_ifps[domain];
+            FileLine* const flp = ifp->fileline();
+            AstNodeExpr* const oldp = ifp->condp()->unlinkFrBack();
+            VL_DO_DANGLING(oldp->deleteTree(), oldp);
+            ifp->condp(new AstAnd{
+                flp, new AstConst{flp, AstConst::Unsized64{}, uint64_t{1} << domain},
+                new AstArraySel{flp, new AstVarRef{flp, condsp, VAccess::READ},
+                                static_cast<int>(index)}});
+        }
+        PendingBatch condBatch;
+        condBatch.m_stmtsp = batch.m_stmtsp;
+        condBatch.m_cacheable = batch.m_cacheable;
+        condBatch.m_words.push_back({condsp, static_cast<uint32_t>(index), ~uint64_t{0}});
+        return emitWordBatch(condBatch);
+    }
+
     // Create a unique name for a new function
     std::string cfuncName(FileLine* flp, AstScope* scopep, AstNodeModule* modp,
                           AstSenTree* domainp) {
@@ -286,63 +452,71 @@ public:
 
         // Batch adjacent domains under a coarse whole-word guard.  On a sparse trigger vector
         // this skips most of the exact mask checks while preserving their order and semantics.
-        AstNodeStmt* stmtsp = nullptr;
-        AstNodeStmt* batchp = nullptr;
-        std::vector<TriggerWord> batchWords;
-        size_t batchDomains = 0;
-        bool batchCacheable = true;
+        // Statements are collected first: the condition vector is sized by the batch count.
+        std::vector<PendingBatch> batches;
+        // Output in order: a statement, or (nullptr, index into 'batches')
+        std::vector<std::pair<AstNodeStmt*, size_t>> items;
+        PendingBatch current;
         size_t guardedDomains = 0;
         size_t guardGroups = 0;
         const auto flushBatch = [&]() {
-            if (!batchp) return;
-            if (batchDomains >= WORD_GUARD_MIN_DOMAINS) {
+            if (!current.m_stmtsp) return;
+            if (current.m_ifps.size() >= WORD_GUARD_MIN_DOMAINS) {
                 size_t maskedWords = 0;
-                for (const TriggerWord& word : batchWords) {
+                for (const TriggerWord& word : current.m_words) {
                     if (word.m_mask != ~uint64_t{0}) ++maskedWords;
                 }
                 V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word guard masked loads",
                                     maskedWords);
-                if (batchCacheable) {
-                    stmtsp = AstNode::addNext(stmtsp, cacheBatchWords(batchp, batchWords));
-                } else {
-                    AstIf* const guardp = new AstIf{batchp->fileline(),
-                                                    wordGuardExpr(batchp->fileline(), batchWords)};
-                    guardp->addThensp(batchp);
-                    stmtsp = AstNode::addNext(stmtsp, guardp);
-                }
-                guardedDomains += batchDomains;
+                guardedDomains += current.m_ifps.size();
                 ++guardGroups;
+                items.emplace_back(nullptr, batches.size());
+                batches.push_back(std::move(current));
             } else {
-                stmtsp = AstNode::addNext(stmtsp, batchp);
+                items.emplace_back(current.m_stmtsp, 0);
             }
-            batchp = nullptr;
-            batchWords.clear();
-            batchDomains = 0;
-            batchCacheable = true;
+            current = PendingBatch{};
         };
         for (DomainCall& domain : domains) {
             if (domain.m_words.empty()) {
                 flushBatch();
-                stmtsp = AstNode::addNext(stmtsp, domain.m_ifp);
+                items.emplace_back(domain.m_ifp, 0);
                 continue;
             }
-            if (batchDomains >= WORD_GUARD_BATCH_SIZE) flushBatch();
-            batchp = AstNode::addNext(batchp, domain.m_ifp);
-            ++batchDomains;
-            batchCacheable &= domain.m_cacheable;
+            if (current.m_ifps.size() >= WORD_GUARD_BATCH_SIZE) flushBatch();
+            current.m_stmtsp = AstNode::addNext(current.m_stmtsp,
+                                                static_cast<AstNodeStmt*>(domain.m_ifp));
+            current.m_ifps.push_back(domain.m_ifp);
+            current.m_cacheable &= domain.m_cacheable;
             for (const TriggerWord& word : domain.m_words) {
                 bool seen = false;
-                for (TriggerWord& existing : batchWords) {
+                for (TriggerWord& existing : current.m_words) {
                     if (existing.m_vscp == word.m_vscp && existing.m_index == word.m_index) {
                         existing.m_mask |= word.m_mask;
                         seen = true;
                         break;
                     }
                 }
-                if (!seen) batchWords.push_back(word);
+                if (!seen) current.m_words.push_back(word);
             }
+            current.m_domainWords.push_back(std::move(domain.m_words));
         }
         flushBatch();
+        AstNodeStmt* stmtsp = nullptr;
+        AstVarScope* condsp = nullptr;
+        if (v3Global.opt.fTriggerFanout() && !batches.empty()) {
+            stmtsp = buildFanout(batches, condsp);
+        }
+        for (const auto& item : items) {
+            if (item.first) {
+                stmtsp = AstNode::addNext(stmtsp, item.first);
+            } else if (condsp) {
+                stmtsp = AstNode::addNext(stmtsp,
+                                          emitCondBatch(batches[item.second], item.second, condsp));
+            } else {
+                stmtsp = AstNode::addNext(stmtsp, emitWordBatch(batches[item.second]));
+            }
+        }
         V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word guard groups", guardGroups);
         V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger domains word guarded",
                             guardedDomains);

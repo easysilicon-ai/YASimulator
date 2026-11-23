@@ -20,6 +20,10 @@ if test.vlt:
     test.file_grep(test.stats, r"Scheduling, 'nba' trigger word guard groups\s+(\d+)", 4)
     test.file_grep(test.stats, r"Scheduling, 'nba' trigger word guard masked loads\s+(\d+)", 6)
     test.file_grep(test.stats, r"Scheduling, 'nba' trigger domains word guarded\s+(\d+)", 228)
+    # Set trigger bits mark the active domains of each batch before dispatch
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger fanout batches\s+(\d+)", 4)
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger fanout words\s+(\d+)", 5)
+    test.file_grep(test.stats, r"Scheduling, 'nba' trigger fanout entries\s+(\d+)", 232)
 
 test.execute()
 test.passes()

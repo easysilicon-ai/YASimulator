@@ -864,6 +864,15 @@ Summary:
    last evaluation is not compared again. Disabling it compares every such
    trigger on each evaluation, which can help isolate a scheduling issue.
 
+.. option:: -fno-trigger-fanout
+
+   Rarely needed. Disables precomputing which batched trigger conditions
+   are active. With the optimization, each set trigger bit marks the
+   conditions it activates before the triggered logic runs, so the
+   dispatch cost follows the number of set trigger bits instead of the
+   number of conditions. Disabling it tests every condition mask on each
+   evaluation, which can help isolate a scheduling issue.
+
 .. option:: -fno-var-split
 
    Rarely needed. Do not attempt to split variables
