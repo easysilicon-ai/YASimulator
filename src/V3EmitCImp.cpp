@@ -38,9 +38,37 @@ class EmitCImp final : public EmitCFunc {
     const bool m_slow;  // Creating __Slow file
     const bool m_reusableLibrary;  // Implementation may enter the cross-project cache
     V3UniqueNames m_uniqueNames;  // Generates unique file names
+    // Function files include, before each function, only the headers it needs
+    bool m_funcIncludes = false;
+    std::set<std::string> m_fileIncludes;  // Includes already in the current file
     const std::string m_fileBaseName = EmitCUtil::prefixNameProtect(m_fileModp);
 
     // METHODS
+    bool funcIncludes() const {
+        return m_funcIncludes && v3Global.opt.outputGroupsStable()
+               && !(v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(m_modp));
+    }
+    void emitFuncIncludes(const AstCFunc* funcp) {
+        bool nl = false;
+        const auto add = [&](const std::string& entry) {
+            if (m_fileIncludes.emplace(entry).second) {
+                puts(entry);
+                nl = true;
+            }
+        };
+        if (funcp->isConstructor() || funcp->isDestructor()) {
+            // Member construction and destruction is implicit: include all the module uses
+            forModCUse(m_fileModp, VUseType::IMP_INCLUDE, add);
+            if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
+                forModCUse(packagep->classp(), VUseType::IMP_INCLUDE, add);
+            }
+        } else {
+            for (const AstCUse* const usep : funcp->impUses()) {
+                add("#include \"" + EmitCUtil::prefixNameProtect(usep) + ".h\"\n");
+            }
+        }
+        if (nl) puts("\n");
+    }
     bool usesLibraryAbi(const AstNodeModule* modp) const {
         return v3Global.opt.outputGroupsLibrary() > 0 && EmitCUtil::modInLibrary(modp)
                && !EmitCUtil::modNeedsProjectSyms(modp);
@@ -66,11 +94,14 @@ class EmitCImp final : public EmitCFunc {
                 puts("#include \"" + EmitCUtil::libraryProjectAbiClassName() + ".h\"\n");
             }
         }
+        m_fileIncludes.clear();
         if (v3Global.opt.outputGroupsStable() || libraryDeclaration) {
             puts("#include \"" + m_fileBaseName + ".h\"\n");
-            emitModCUse(m_fileModp, VUseType::IMP_INCLUDE);
-            if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
-                emitModCUse(packagep->classp(), VUseType::IMP_INCLUDE);
+            if (!funcIncludes()) {
+                emitModCUse(m_fileModp, VUseType::IMP_INCLUDE);
+                if (const AstClassPackage* const packagep = VN_CAST(m_fileModp, ClassPackage)) {
+                    emitModCUse(packagep->classp(), VUseType::IMP_INCLUDE);
+                }
             }
         }
         emitSystemCSection(m_fileModp, VSystemCSectionType::IMP_HDR);
@@ -541,6 +572,8 @@ class EmitCImp final : public EmitCFunc {
         }
 
         // Open output file
+        VL_RESTORER(m_funcIncludes);
+        m_funcIncludes = true;
         openNextOutputFile(m_uniqueNames.get(m_fileBaseName));
         // Emit all functions
         for (AstCFunc* const funcp : funcps) {
@@ -562,6 +595,7 @@ class EmitCImp final : public EmitCFunc {
             // Open a new file
             openNextOutputFile(m_uniqueNames.get(m_fileBaseName));
         }
+        if (funcIncludes()) emitFuncIncludes(nodep);
 
         EmitCFunc::visit(nodep);
     }

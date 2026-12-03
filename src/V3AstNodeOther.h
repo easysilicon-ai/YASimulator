@@ -542,6 +542,8 @@ class AstCFunc final : public AstNode {
     string m_argTypes;  // Argument types
     string m_ifdef;  // #ifdef symbol around this function
     string m_cDecl;  // Custom DPI-C function declaration
+    // Implementation includes of the parent module the body needs (V3CUse, stable output)
+    std::vector<const AstCUse*> m_impUses;
     VBoolOrUnknown m_isConst;  // Function is declared const (*this not changed)
     bool m_isStatic : 1;  // Function is static (no need for a 'this' pointer)
     bool m_isTrace : 1;  // Function is related to tracing
@@ -651,6 +653,8 @@ public:
     void funcPublic(bool flag) { m_funcPublic = flag; }
     void argTypes(const string& str) { m_argTypes = str; }
     string argTypes() const { return m_argTypes; }
+    const std::vector<const AstCUse*>& impUses() const { return m_impUses; }
+    void impUses(std::vector<const AstCUse*>&& uses) { m_impUses = std::move(uses); }
     void ifdef(const string& str) { m_ifdef = str; }
     string ifdef() const { return m_ifdef; }
     bool isConstructor() const { return m_isConstructor; }

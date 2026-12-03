@@ -24,6 +24,7 @@
 #include "V3Stats.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <set>
@@ -119,11 +120,16 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     // Single VlScopeTableEntry[] table for all scopes, built in getSymCtorStmts()
     std::string m_scopeTableName;
     std::vector<std::string> m_scopeTableRows;
+    // Identifier naming a stable class package (its class or class store member) -> the package
+    std::unordered_map<std::string, const AstNodeModule*> m_classPackageTokens;
 
     // METHODS
     void emitSymHdr();
     void emitClassStoreHdr();
-    void emitSymImpPreamble();
+    // With 'includesp', a split file includes only those class package include lines
+    void emitSymImpPreamble(const std::set<std::string>* includesp = nullptr);
+    std::set<std::string> classPackageIncludes(const std::vector<std::string>& stmts,
+                                               size_t begin, size_t end) const;
     void emitVarTables();
     void emitScopeHier(std::vector<std::string>& stmts, bool destroy);
     void emitSymImp(const AstNetlist* netlistp);
@@ -1217,17 +1223,54 @@ void EmitCSyms::emitClassStoreHdr() {
     closeOutputFile();
 }
 
-void EmitCSyms::emitSymImpPreamble() {
+std::set<std::string> EmitCSyms::classPackageIncludes(const std::vector<std::string>& stmts,
+                                                       size_t begin, size_t end) const {
+    std::set<std::string> includes;
+    for (size_t i = begin; i < end; ++i) {
+        const std::string& stmt = stmts[i];
+        for (size_t pos = 0; pos < stmt.size();) {
+            if (!std::isalnum(static_cast<unsigned char>(stmt[pos])) && stmt[pos] != '_') {
+                ++pos;
+                continue;
+            }
+            size_t endPos = pos;
+            while (endPos < stmt.size()
+                   && (std::isalnum(static_cast<unsigned char>(stmt[endPos]))
+                       || stmt[endPos] == '_')) {
+                ++endPos;
+            }
+            const auto it = m_classPackageTokens.find(stmt.substr(pos, endPos - pos));
+            if (it != m_classPackageTokens.end()) {
+                const AstNodeModule* const modp = it->second;
+                includes.emplace("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
+                // Implicit member construction and destruction needs the member classes
+                const auto add = [&](const std::string& entry) { includes.emplace(entry); };
+                forModCUse(modp, VUseType::IMP_INCLUDE, add);
+                if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+                    forModCUse(packagep->classp(), VUseType::IMP_INCLUDE, add);
+                }
+            }
+            pos = endPos;
+        }
+    }
+    return includes;
+}
+
+void EmitCSyms::emitSymImpPreamble(const std::set<std::string>* includesp) {
     puts("\n");
 
     // Includes
     puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
     if (v3Global.opt.outputGroupsStable()) {
         puts("#include \"" + EmitCUtil::classStoreClassName() + ".h\"\n");
-        for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
-             modp = VN_AS(modp->nextp(), NodeModule)) {
-            if (VN_IS(modp, ClassPackage)) {
-                puts("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
+        if (includesp) {
+            for (const std::string& include : *includesp) puts(include);
+        } else {
+            for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+                 modp = VN_AS(modp->nextp(), NodeModule)) {
+                if (VN_IS(modp, ClassPackage)) {
+                    puts("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
+                }
             }
         }
     }
@@ -1653,8 +1696,10 @@ void EmitCSyms::emitSplit(std::vector<std::string>& stmts, const std::string& na
             m_splitFuncNames.emplace_back(funcName);
             // Open split file
             openNewOutputSourceFile(funcName, true, true, "Symbol table implementation internals");
-            // Emit header
-            emitSymImpPreamble();
+            // Emit header: the split statements construct or destroy only some class packages
+            const std::set<std::string> includes
+                = classPackageIncludes(stmts, splitStart, splitEnd);
+            emitSymImpPreamble(v3Global.opt.outputGroupsStable() ? &includes : nullptr);
             // Open sub-function definition in the split file
             puts("void " + symClassName() + "::" + funcName + "() {\n");
 
@@ -1689,6 +1734,15 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
             if (EmitCUtil::modInLibrary(modp)) libraryModules.emplace(modp);
         }
         libraryAbiVarps = EmitCUtil::libraryAbiVarps(libraryModules);
+    }
+
+    if (v3Global.opt.outputGroupsStable()) {
+        for (const ScopeModPair& itpair : m_scopes) {
+            if (!indirectClassPackage(itpair.second)) continue;
+            const AstNodeModule* const modp = itpair.second;
+            m_classPackageTokens.emplace(scopeMemberName(itpair.first) + "p", modp);
+            m_classPackageTokens.emplace(EmitCUtil::prefixNameProtect(modp), modp);
+        }
     }
 
     // Get the body of the constructor and destructor

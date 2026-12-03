@@ -26,6 +26,9 @@
 
 #include "V3CUse.h"
 
+#include <unordered_map>
+#include <vector>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -167,6 +170,24 @@ class CUseVisitor final : public VNVisitorConst {
     }
 
 public:
+    // Uses of one function's body, named as the module's CUse nodes
+    CUseVisitor(AstCFunc* funcp,
+                const std::map<const AstCFunc*, const AstNodeModule*>& funcOwners,
+                const std::map<const AstVar*, const AstNodeModule*>& varOwners,
+                const std::unordered_map<std::string, const AstCUse*>& modUses)
+        : m_modp{nullptr}
+        , m_funcOwners{funcOwners}
+        , m_varOwners{varOwners} {
+        iterateConst(funcp);
+        std::vector<const AstCUse*> uses;
+        for (const auto& used : m_didUse) {
+            if (!used.second.second.containsAny(VUseType::IMP_INCLUDE)) continue;
+            const auto it = modUses.find(used.first);
+            UASSERT_OBJ(it != modUses.end(), funcp, "Function use missing from its module");
+            uses.push_back(it->second);
+        }
+        funcp->impUses(std::move(uses));
+    }
     // CONSTRUCTORS
     CUseVisitor(AstNodeModule* modp,
                 const std::map<const AstCFunc*, const AstNodeModule*>& funcOwners,
@@ -207,6 +228,22 @@ void V3CUse::cUseAll() {
         // Insert under this module; someday we should e.g. make Ast
         // for each output file and put under that
         CUseVisitor{modp, funcOwners, varOwners};
+        // Stable output splits a module's functions over many files: record what each
+        // function needs, so a file includes only the headers of its own functions
+        if (!v3Global.opt.outputGroupsStable()) continue;
+        std::unordered_map<std::string, const AstCUse*> modUses;
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            if (const AstCUse* const usep = VN_CAST(nodep, CUse)) {
+                if (usep->useType().containsAny(VUseType::IMP_INCLUDE)) {
+                    modUses.emplace(usep->name(), usep);
+                }
+            }
+        }
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            if (AstCFunc* const funcp = VN_CAST(nodep, CFunc)) {
+                CUseVisitor{funcp, funcOwners, varOwners, modUses};
+            }
+        }
     }
     V3Global::dumpCheckGlobalTree("cuse", 0, dumpTreeEitherLevel() >= 3);
 }
