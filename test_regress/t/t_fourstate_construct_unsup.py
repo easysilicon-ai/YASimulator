@@ -10,9 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.compile(
-    verilator_flags2=['--cc', '--fourstate', '--timing', '-Wno-FUTURE',
-                      '-Wno-DECLFILENAME', '-Wno-MULTIDRIVEN'],
-    fails=True,
-    expect_filename=test.golden_filename)
+test.compile(verilator_flags2=[
+    '--cc', '--fourstate', '--timing', '-Wno-FUTURE', '-Wno-DECLFILENAME', '-Wno-MULTIDRIVEN'
+],
+             fails=True,
+             expect_filename=test.golden_filename)
 test.passes()

@@ -6,8 +6,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.compile(verilator_flags2=['--binary', '--fourstate', '-Wno-FUTURE',
-                               '-CFLAGS', '-fsanitize=address',
-                               '-LDFLAGS', '-fsanitize=address'])
+test.compile(verilator_flags2=[
+    '--binary', '--fourstate', '-Wno-FUTURE', '-CFLAGS', '-fsanitize=address', '-LDFLAGS',
+    '-fsanitize=address'
+])
 test.execute()
 test.passes()

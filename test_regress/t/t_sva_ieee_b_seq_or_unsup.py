@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import vltest_bootstrap
+
 test.scenarios('vlt')
 test.compile(verilator_flags2=['--assert', '--binary', '--coverage-user', '--timing'])
 test.execute(all_run_flags=['+verilator+quiet'], expect_filename=test.golden_filename)

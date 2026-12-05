@@ -16,7 +16,8 @@ test.compile(verilator_flags2=['--binary', '--timing'])
 test.execute()
 
 if test.vlt:
-    test.compile(verilator_flags2=['--binary', '--timing', '--fourstate', '-DFOURSTATE', '-Wno-FUTURE'])
+    test.compile(
+        verilator_flags2=['--binary', '--timing', '--fourstate', '-DFOURSTATE', '-Wno-FUTURE'])
     test.execute()
 
 test.passes()

@@ -17,8 +17,9 @@ test.compile(make_top_shell=False,
              make_main=False,
              make_pli=True,
              v_flags2=['+define+USE_VPI_NOT_DPI'],
-             verilator_flags2=['--exe', '--fourstate', '-Wno-FUTURE', '--vpi', '--no-l2name',
-                               test.pli_filename])
+             verilator_flags2=[
+                 '--exe', '--fourstate', '-Wno-FUTURE', '--vpi', '--no-l2name', test.pli_filename
+             ])
 
 test.execute(use_libvpi=True, expect_filename='t/t_vpi_param.out')
 

@@ -314,7 +314,8 @@ class VlAssertionCallback VL_NOT_FINAL {
 public:
     virtual ~VlAssertionCallback() = default;
     virtual void invoke(VlAssertionCallbackReason reason, const VlAssertionAttempt* attemptp,
-                        const VlAssertionStep* stepp) = 0;
+                        const VlAssertionStep* stepp)
+        = 0;
 };
 
 /// Per-instance runtime state for one SystemVerilog assertion directive.

@@ -11,7 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 test.compile(verilator_flags2=['--binary'],
-             v_other_filenames=[test.t_dir + '/t_timing_trigger_registry.cpp',
-                                test.t_dir + '/t_timing_trigger_registry_dpi.cpp'])
+             v_other_filenames=[
+                 test.t_dir + '/t_timing_trigger_registry.cpp',
+                 test.t_dir + '/t_timing_trigger_registry_dpi.cpp'
+             ])
 test.execute()
 test.passes()

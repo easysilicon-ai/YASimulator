@@ -53,7 +53,9 @@ def compiler_identity(compiler: str) -> bytes:
     resolved = shutil.which(compiler) or compiler
     realpath = os.path.realpath(resolved)
     try:
-        version = subprocess.run([resolved, "--version"], check=True, capture_output=True,
+        version = subprocess.run([resolved, "--version"],
+                                 check=True,
+                                 capture_output=True,
                                  timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         version = b""
@@ -153,8 +155,8 @@ def generate_dependencies(args: argparse.Namespace) -> None:
             skip_next = True
         elif argument not in ("-E", "-M", "-MD", "-MMD", "-MM", "-c"):
             command.append(argument)
-    command.extend(["-E", "-MD", "-MF", args.depfile, "-MT", args.pch,
-                    args.header, "-o", os.devnull])
+    command.extend(
+        ["-E", "-MD", "-MF", args.depfile, "-MT", args.pch, args.header, "-o", os.devnull])
     subprocess.run(command, check=True)
 
 

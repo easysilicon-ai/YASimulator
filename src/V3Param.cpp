@@ -1838,8 +1838,7 @@ class ParamProcessor final {
                 }
                 // Pin's op1p is a VarRef (e.g. SelBit/ArraySel into an iface array).
                 if (!pinIrefp && exprp) {
-                    if (const AstNodeVarRef* const vrp
-                        = VN_CAST(exprp->op1p(), NodeVarRef)) {
+                    if (const AstNodeVarRef* const vrp = VN_CAST(exprp->op1p(), NodeVarRef)) {
                         if (vrp->varp()) {
                             pinIrefp = VN_CAST(arraySubDTypeDeepp(vrp->varp()->subDTypep()),
                                                IfaceRefDType);
@@ -1850,8 +1849,8 @@ class ParamProcessor final {
                         // container.bus[0].  The select's immediate base is then a MemberSel,
                         // whose resolved member variable carries the interface element type.
                         if (memberp->varp()) {
-                            pinIrefp = VN_CAST(
-                                arraySubDTypeDeepp(memberp->varp()->subDTypep()), IfaceRefDType);
+                            pinIrefp = VN_CAST(arraySubDTypeDeepp(memberp->varp()->subDTypep()),
+                                               IfaceRefDType);
                         }
                     }
                 }

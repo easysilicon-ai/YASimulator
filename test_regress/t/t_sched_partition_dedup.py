@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary', '--stats', '-fno-dfg', '-fno-split',
-                               '-fno-reorder', '-fno-table'])
+test.compile(verilator_flags2=[
+    '--binary', '--stats', '-fno-dfg', '-fno-split', '-fno-reorder', '-fno-table'
+])
 
 test.file_grep(test.stats, r'Scheduling, partition graph duplicate edges\s+(\d+)', 9)
 

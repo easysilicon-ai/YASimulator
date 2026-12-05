@@ -164,15 +164,15 @@ class V3OrderCFuncEmitter final {
 
     // Only bits tested by the batch can activate its guard. Unrelated bits in the same
     // trigger words must not force the helper to check every exact predicate.
-    static AstNodeExpr* wordGuardExpr(FileLine* const flp,
-                                      const std::vector<TriggerWord>& words) {
+    static AstNodeExpr* wordGuardExpr(FileLine* const flp, const std::vector<TriggerWord>& words) {
         AstNodeExpr* guardp = nullptr;
         for (const TriggerWord& word : words) {
             AstNodeExpr* onep
                 = new AstArraySel{flp, new AstVarRef{flp, word.m_vscp, VAccess::READ},
                                   static_cast<int>(word.m_index)};
             if (word.m_mask != ~uint64_t{0}) {
-                onep = new AstAnd{flp, new AstConst{flp, AstConst::Unsized64{}, word.m_mask}, onep};
+                onep
+                    = new AstAnd{flp, new AstConst{flp, AstConst::Unsized64{}, word.m_mask}, onep};
             }
             guardp = guardp ? static_cast<AstNodeExpr*>(new AstOr{flp, guardp, onep}) : onep;
         }
@@ -184,13 +184,12 @@ class V3OrderCFuncEmitter final {
     // words once, so calls between exact predicates cannot force repeated loads through
     // the model pointer. The original exact masks and call order remain in the helper.
     AstNodeStmt* cacheBatchWords(AstNodeStmt* const batchp,
-                                const std::vector<TriggerWord>& words) {
+                                 const std::vector<TriggerWord>& words) {
         AstNetlist* const netlistp = v3Global.rootp();
         AstScope* const scopep = netlistp->topScopep()->scopep();
         FileLine* const flp = batchp->fileline();
         const std::string prefix = "_" + m_tag + "_trigger_word_batch";
-        const std::string name
-            = prefix + "__" + cvtToStr(m_funcNums[{scopep->modp(), prefix}]++);
+        const std::string name = prefix + "__" + cvtToStr(m_funcNums[{scopep->modp(), prefix}]++);
         AstCFunc* const funcp = V3Sched::util::makeSubFunction(netlistp, name, m_slow);
         funcp->noLife(true);
         WordCaches caches;
@@ -200,8 +199,7 @@ class V3OrderCFuncEmitter final {
                 = new AstArraySel{flp, new AstVarRef{flp, word.m_vscp, VAccess::READ},
                                   static_cast<int>(word.m_index)};
             AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
-                                          "__Vword" + cvtToStr(ordinal),
-                                          loadp->dtypep()};
+                                            "__Vword" + cvtToStr(ordinal), loadp->dtypep()};
             ++ordinal;
             varp->funcLocal(true);
             varp->isInternal(true);
@@ -211,7 +209,8 @@ class V3OrderCFuncEmitter final {
             scopep->addVarsp(localp);
             const bool inserted = caches[word.m_vscp].emplace(word.m_index, localp).second;
             UASSERT_OBJ(inserted, batchp, "Batch trigger words must be unique");
-            funcp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, localp, VAccess::WRITE}, loadp});
+            funcp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, localp, VAccess::WRITE}, loadp});
         }
         // The call site already checks the coarse guard. Keep only the exact
         // predicates here; the captured words remain unchanged throughout the batch.
@@ -223,7 +222,7 @@ class V3OrderCFuncEmitter final {
         V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache functions", 1);
         V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache loads", words.size());
         V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word cache reads reused",
-                           replacements - words.size());
+                            replacements - words.size());
         AstCCall* const callp = new AstCCall{flp, funcp};
         callp->dtypeSetVoid();
         // Skip the helper call entirely for an inactive batch. The helper still
@@ -302,12 +301,12 @@ public:
                     if (word.m_mask != ~uint64_t{0}) ++maskedWords;
                 }
                 V3Stats::addStatSum("Scheduling, '" + m_tag + "' trigger word guard masked loads",
-                                   maskedWords);
+                                    maskedWords);
                 if (batchCacheable) {
                     stmtsp = AstNode::addNext(stmtsp, cacheBatchWords(batchp, batchWords));
                 } else {
-                    AstIf* const guardp = new AstIf{
-                        batchp->fileline(), wordGuardExpr(batchp->fileline(), batchWords)};
+                    AstIf* const guardp = new AstIf{batchp->fileline(),
+                                                    wordGuardExpr(batchp->fileline(), batchWords)};
                     guardp->addThensp(batchp);
                     stmtsp = AstNode::addNext(stmtsp, guardp);
                 }

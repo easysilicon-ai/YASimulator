@@ -4,6 +4,7 @@
 #ifndef VERILATOR_V3SCHEDCALLTREE_H_
 #define VERILATOR_V3SCHEDCALLTREE_H_
 #include "V3Ast.h"
+
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -14,6 +15,7 @@ namespace util {
 class LogicCallTree final {
     std::unordered_map<const AstCFunc*, std::vector<AstCFunc*>> m_overrides;
     std::unordered_set<const AstCFunc*> m_virtualMethods;
+
 public:
     explicit LogicCallTree(AstNetlist* netlistp);
     bool isDynamicCall(const AstNodeCCall* const callp) const {
@@ -56,9 +58,8 @@ public:
             item.first->foreach([&](AstNode* const currentp) {
                 callback(currentp, item.second);
                 if (const AstNodeCCall* const callp = VN_CAST(currentp, NodeCCall))
-                    visitCall(callp, visited, expanded, [&](AstCFunc* const funcp) {
-                        workps.emplace_back(funcp, true);
-                    });
+                    visitCall(callp, visited, expanded,
+                              [&](AstCFunc* const funcp) { workps.emplace_back(funcp, true); });
             });
         }
     }

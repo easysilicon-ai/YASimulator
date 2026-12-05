@@ -67,9 +67,12 @@ absent = root / 'absent_source'
 absent.mkdir()
 shutil.copytree(source / 'src', absent / 'src')
 test.run(cmd=[
-    make, '-f', str(makefile), 'installdata-uvm-cache', 'srcdir=' + str(absent),
+    make, '-f',
+    str(makefile), 'installdata-uvm-cache', 'srcdir=' + str(absent),
     'DESTDIR=' + str(root / 'absent_stage'), 'pkgdatadir=/share/yvs'
-], logfile=str(root / 'absent_install.log'), tee=False)
+],
+         logfile=str(root / 'absent_install.log'),
+         tee=False)
 if (root / 'absent_stage/share/yvs/cache').exists():
     test.error('A source-only installation created an empty seed cache')
 

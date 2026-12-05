@@ -12,8 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_property_until_implication.v'
 
-test.compile(verilator_flags2=['--assert'],
-             fails=True,
-             expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--assert'], fails=True, expect_filename=test.golden_filename)
 
 test.passes()

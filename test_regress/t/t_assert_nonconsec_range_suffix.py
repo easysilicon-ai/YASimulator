@@ -11,9 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=[
-    '--assert', '--assert-unroll-limit', '2', '--coverage-user', '--timing'
-])
+test.compile(
+    verilator_flags2=['--assert', '--assert-unroll-limit', '2', '--coverage-user', '--timing'])
 
 test.execute()
 

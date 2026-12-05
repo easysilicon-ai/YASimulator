@@ -14,7 +14,8 @@ test.scenarios('vlt')
 test.compile(verilator_flags2=['--binary', '--timing', '--fourstate', '-Wno-FUTURE'])
 test.execute()
 
-test.compile(verilator_flags2=['--binary', '--timing', '--fourstate', '--protect-ids', '-Wno-FUTURE'])
+test.compile(
+    verilator_flags2=['--binary', '--timing', '--fourstate', '--protect-ids', '-Wno-FUTURE'])
 test.execute()
 
 test.passes()

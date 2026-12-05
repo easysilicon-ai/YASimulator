@@ -153,9 +153,8 @@ int main(int argc, char** argv) {
         previousB = currentB;
         if (top.pos_parity_o != referencePos || top.neg_parity_o != referenceNeg
             || top.change_parity_o != referenceChange) {
-            VL_PRINTF("cycle=%" PRIu64
-                      " pos=%016" PRIx64 "/%016" PRIx64 " neg=%016" PRIx64 "/%016" PRIx64
-                      " change=%016" PRIx64 "/%016" PRIx64 "\n",
+            VL_PRINTF("cycle=%" PRIu64 " pos=%016" PRIx64 "/%016" PRIx64 " neg=%016" PRIx64
+                      "/%016" PRIx64 " change=%016" PRIx64 "/%016" PRIx64 "\n",
                       cycle, static_cast<uint64_t>(top.pos_parity_o), referencePos,
                       static_cast<uint64_t>(top.neg_parity_o), referenceNeg,
                       static_cast<uint64_t>(top.change_parity_o), referenceChange);

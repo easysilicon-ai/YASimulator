@@ -13,7 +13,12 @@ test.scenarios('vlt_all')
 
 test.top_filename = 't/t_sched_indexed_trigger.v'
 test.compile(verilator_flags2=[
-    '--binary', '--stats', '--fourstate', '--output-split-cfuncs', '5', '-Wno-FUTURE',
+    '--binary',
+    '--stats',
+    '--fourstate',
+    '--output-split-cfuncs',
+    '5',
+    '-Wno-FUTURE',
 ])
 test.execute()
 test.file_grep(test.stats, r"Scheduling, indexed trigger schedulers\s+(\d+)", 193)

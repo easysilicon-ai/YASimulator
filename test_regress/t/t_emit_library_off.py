@@ -20,10 +20,19 @@ for enabled in [0, 1]:
     test.main_filename = test.obj_dir + '/' + test.vm_prefix + '__main.cpp'
     test.verilator_flags = ['-cc', '-Mdir', test.obj_dir, '--debug-check']
     test.compile(verilator_flags2=[
-        '--binary', '--stats', '--output-groups', '4', '--output-groups-stable',
-        '--output-split', '16', '--output-split-cfuncs', '8',
-        '--output-groups-library', str(enabled),
-    ], v_flags2=['-v', 't/t_emit_library_off_lib.sv'])
+        '--binary',
+        '--stats',
+        '--output-groups',
+        '4',
+        '--output-groups-stable',
+        '--output-split',
+        '16',
+        '--output-split-cfuncs',
+        '8',
+        '--output-groups-library',
+        str(enabled),
+    ],
+                 v_flags2=['-v', 't/t_emit_library_off_lib.sv'])
     stats = test.obj_dir + '/' + test.vm_prefix + '__stats.txt'
     if enabled:
         test.file_grep(stats, r'EmitC, Library include module searches\s+[1-9][0-9]*')

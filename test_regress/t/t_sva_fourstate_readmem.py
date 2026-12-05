@@ -13,11 +13,8 @@ test.scenarios('vlt')
 
 test.compile(verilator_flags2=['--binary --fourstate --timing -Wno-FUTURE'])
 test.execute()
-test.files_identical(test.obj_dir + '/readmem_b.mem',
-                     't/t_sva_fourstate_readmem_b.mem.out')
-test.files_identical(test.obj_dir + '/readmem_h.mem',
-                     't/t_sva_fourstate_readmem_h.mem.out')
-test.files_identical(test.obj_dir + '/readmem_w.mem',
-                     't/t_sva_fourstate_readmem_w.mem.out')
+test.files_identical(test.obj_dir + '/readmem_b.mem', 't/t_sva_fourstate_readmem_b.mem.out')
+test.files_identical(test.obj_dir + '/readmem_h.mem', 't/t_sva_fourstate_readmem_h.mem.out')
+test.files_identical(test.obj_dir + '/readmem_w.mem', 't/t_sva_fourstate_readmem_w.mem.out')
 
 test.passes()

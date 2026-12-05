@@ -153,8 +153,8 @@ class LegacyDepthBlockVisitor final : public VNVisitor {
     // from a fresh depth root so safe nested regions can still be split.  Ordinary functions keep
     // the legacy jump boundary; traversing their return wrappers disrupts commoning across large
     // generated class libraries.  Nested jump blocks belong to break, continue, or disable scopes;
-    // keep those as boundaries.  CONTROL_NONLOCAL below keeps every JumpGo together with its target
-    // scope.
+    // keep those as boundaries.  CONTROL_NONLOCAL below keeps every JumpGo together with its
+    // target scope.
     void visit(AstJumpBlock* nodep) override {
         if (!m_cfuncp->isCoroutine() || m_inJumpBlock) return;
         VL_RESTORER(m_depth);
@@ -166,8 +166,7 @@ class LegacyDepthBlockVisitor final : public VNVisitor {
     void visit(AstLoopTest*) override {}  // Keep a loop exit inside its loop
     void visit(AstNodeStmt* nodep) override {
         ++m_depth;
-        if (m_depth > v3Global.opt.compLimitBlocks()
-            && !(nodep->user1() & CONTROL_NONLOCAL)) {
+        if (m_depth > v3Global.opt.compLimitBlocks() && !(nodep->user1() & CONTROL_NONLOCAL)) {
             UINFO(4, "DeepBlocks " << m_depth << " " << nodep);
             const AstNode* const backp = nodep->backp();  // Only for debug
             UINFOTREE(9, backp, "", "pre ");
@@ -227,7 +226,7 @@ class WideBlockControlVisitor final : public VNVisitor {
         const int outerSize = m_size;
         auto outerExitTargets = std::move(m_exitTargets);
         m_exitTargets.clear();
-        m_control = VN_IS(nodep, CReturn) ? CONTROL_FUNC_RETURN
+        m_control = VN_IS(nodep, CReturn)  ? CONTROL_FUNC_RETURN
                     : VN_IS(nodep, CAwait) ? CONTROL_AWAIT
                                            : 0;
         m_size = 1;
@@ -279,9 +278,8 @@ class WideBlockExitVisitor final : public VNVisitor {
     void visit(AstJumpGo* nodep) override {
         if (nodep->blockp() != m_targetp) return;
         FileLine* const flp = nodep->fileline();
-        AstAssign* const assignp = new AstAssign{
-            flp, new AstVarRef{flp, m_flagp, VAccess::WRITE},
-            new AstConst{flp, AstConst::BitTrue{}}};
+        AstAssign* const assignp = new AstAssign{flp, new AstVarRef{flp, m_flagp, VAccess::WRITE},
+                                                 new AstConst{flp, AstConst::BitTrue{}}};
         AstCLocalScope* const scopep = new AstCLocalScope{flp, assignp};
         scopep->addStmtsp(new AstJumpGo{flp, m_helperExitp});
         nodep->replaceWith(scopep);
@@ -337,7 +335,7 @@ class WideBlockVisitor final : public VNVisitor {
         AstJumpBlock* helperExitp = nullptr;
         if (exitTargetp) {
             exitFlagp = new AstVar{nodep->fileline(), VVarType::BLOCKTEMP,
-                                  "__VwideExit" + cvtToStr(m_wideNum), nodep->findBitDType()};
+                                   "__VwideExit" + cvtToStr(m_wideNum), nodep->findBitDType()};
             exitFlagp->funcLocal(true);
             helperExitp = new AstJumpBlock{nodep->fileline(), nodep};
             WideBlockExitVisitor{nodep, exitTargetp, helperExitp, exitFlagp, m_singleExitTargets};
@@ -388,13 +386,11 @@ class WideBlockVisitor final : public VNVisitor {
         if (exitFlagp) {
             FileLine* const flp = nodep->fileline();
             AstCLocalScope* const callScopep = new AstCLocalScope{flp, exitFlagp};
-            callScopep->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, exitFlagp, VAccess::WRITE},
-                new AstConst{flp, AstConst::BitFalse{}}});
+            callScopep->addStmtsp(new AstAssign{flp, new AstVarRef{flp, exitFlagp, VAccess::WRITE},
+                                                new AstConst{flp, AstConst::BitFalse{}}});
             callScopep->addStmtsp(callStmtp);
-            callScopep->addStmtsp(new AstIf{
-                flp, new AstVarRef{flp, exitFlagp, VAccess::READ},
-                new AstJumpGo{flp, exitTargetp}});
+            callScopep->addStmtsp(new AstIf{flp, new AstVarRef{flp, exitFlagp, VAccess::READ},
+                                            new AstJumpGo{flp, exitTargetp}});
             callStmtp = callScopep;
         }
         if (nodep->user1() & CONTROL_FINISH)
@@ -440,12 +436,10 @@ class WideBlockVisitor final : public VNVisitor {
             AstNode* const nextp = nodep->nextp();
             AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt);
             const auto it = m_singleExitTargets.find(nodep);
-            const bool eligible
-                = stmtp && it != m_singleExitTargets.end()
-                  && !(nodep->user1() & (CONTROL_AWAIT | CONTROL_FUNC_RETURN))
-                  && nodep->user2() <= limit;
-            if (!eligible || (targetp && targetp != it->second)
-                || size + nodep->user2() > limit) {
+            const bool eligible = stmtp && it != m_singleExitTargets.end()
+                                  && !(nodep->user1() & (CONTROL_AWAIT | CONTROL_FUNC_RETURN))
+                                  && nodep->user2() <= limit;
+            if (!eligible || (targetp && targetp != it->second) || size + nodep->user2() > limit) {
                 flush();
             }
             if (eligible) {
@@ -523,9 +517,8 @@ class WideBlockVisitor final : public VNVisitor {
         const bool oversized = splitLimit > 0 && nodep->user2() > splitLimit;
         const bool deeplyNested
             = !m_cfuncp->isCoroutine() && m_depth > v3Global.opt.compLimitBlocks();
-        const bool extractRegion
-            = (oversized || deeplyNested)
-              && !(nodep->user1() & (CONTROL_AWAIT | CONTROL_NONLOCAL));
+        const bool extractRegion = (oversized || deeplyNested)
+                                   && !(nodep->user1() & (CONTROL_AWAIT | CONTROL_NONLOCAL));
         if (extractRegion) {
             UINFO(4, "WideBlock " << m_depth << " " << nodep);
             const AstNode* const backp = nodep->backp();  // Only for debug

@@ -115,8 +115,7 @@ class LiftedTempScopeVisitor final : public VNVisitor {
                 for (const AstNode* backp = refp->backp(); backp && backp != stmtps[stmtIndex];
                      backp = backp->backp()) {
                     const AstNodeCCall* const callp = VN_CAST(backp, NodeCCall);
-                    if (callp && callp->funcp()->isCoroutine()
-                        && !VN_IS(callp->backp(), CAwait)) {
+                    if (callp && callp->funcp()->isCoroutine() && !VN_IS(callp->backp(), CAwait)) {
                         info.m_escapesCoroutine = true;
                         break;
                     }
@@ -144,8 +143,7 @@ class LiftedTempScopeVisitor final : public VNVisitor {
         std::vector<std::vector<AstVar*>> nestedVars(stmtps.size());
         for (size_t varIndex = 0; varIndex < vars.size(); ++varIndex) {
             const VarInfo& info = vars[varIndex];
-            if (info.m_escapesCoroutine
-                || info.m_first == std::numeric_limits<size_t>::max()
+            if (info.m_escapesCoroutine || info.m_first == std::numeric_limits<size_t>::max()
                 || info.m_first != info.m_last || referencedInDecl[varIndex]) {
                 continue;
             }
@@ -181,8 +179,7 @@ class LiftedTempScopeVisitor final : public VNVisitor {
             std::vector<AstVar*> elseVars;
             for (size_t varIndex = 0; varIndex < vars.size(); ++varIndex) {
                 const VarInfo& info = vars[varIndex];
-                if (info.m_escapesCoroutine || descended[varIndex]
-                    || info.m_first != stmtIndex
+                if (info.m_escapesCoroutine || descended[varIndex] || info.m_first != stmtIndex
                     || info.m_first != info.m_last || condRefs[varIndex]) {
                     continue;
                 }
@@ -206,13 +203,13 @@ class LiftedTempScopeVisitor final : public VNVisitor {
                 referenced.push_back(i);
             }
         }
-        std::stable_sort(
-            referenced.begin(), referenced.end(), [&](const size_t lhs, const size_t rhs) {
-                if (vars[lhs].m_first != vars[rhs].m_first) {
-                    return vars[lhs].m_first < vars[rhs].m_first;
-                }
-                return vars[lhs].m_last < vars[rhs].m_last;
-            });
+        std::stable_sort(referenced.begin(), referenced.end(),
+                         [&](const size_t lhs, const size_t rhs) {
+                             if (vars[lhs].m_first != vars[rhs].m_first) {
+                                 return vars[lhs].m_first < vars[rhs].m_first;
+                             }
+                             return vars[lhs].m_last < vars[rhs].m_last;
+                         });
 
         std::vector<Group> groups;
         for (const size_t index : referenced) {
@@ -797,7 +794,8 @@ public:
                          m_extractedToConstPool);
         V3Stats::addStat("Optimizations, Prelim temporary variables created",
                          m_temporaryVarsCreated);
-        V3Stats::addStat("Optimizations, Prelim temporary variables reused", m_temporaryVarsReused);
+        V3Stats::addStat("Optimizations, Prelim temporary variables reused",
+                         m_temporaryVarsReused);
     }
 };
 

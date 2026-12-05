@@ -14,15 +14,17 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=[
-    '--binary', '--stats', '--fourstate', '--output-split-cfuncs', '1',
+    '--binary',
+    '--stats',
+    '--fourstate',
+    '--output-split-cfuncs',
+    '1',
     '-Wno-FUTURE',
 ])
 
 test.file_grep(test.stats, r"Scheduling, 'act' scheduler-empty caches\s+(\d+)", 1)
-test.file_grep(test.stats,
-               r"Scheduling, 'act' scheduler-empty checks avoided\s+(\d+)", 23)
-test.file_grep_any(glob.glob(test.obj_dir + "/" + test.vm_prefix + "*.cpp"),
-                   r'\.trackEmpty\(')
+test.file_grep(test.stats, r"Scheduling, 'act' scheduler-empty checks avoided\s+(\d+)", 23)
+test.file_grep_any(glob.glob(test.obj_dir + "/" + test.vm_prefix + "*.cpp"), r'\.trackEmpty\(')
 
 test.execute()
 

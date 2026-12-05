@@ -11,10 +11,13 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(make_top_shell=False,
-             make_main=False,
-             verilator_flags2=["--assert --exe --fourstate --timing --vpi --no-l2name -Wno-FUTURE -Wno-UNOPTFLAT",
-                               test.pli_filename, "t/TestVpiMain.cpp"])
+test.compile(
+    make_top_shell=False,
+    make_main=False,
+    verilator_flags2=[
+        "--assert --exe --fourstate --timing --vpi --no-l2name -Wno-FUTURE -Wno-UNOPTFLAT",
+        test.pli_filename, "t/TestVpiMain.cpp"
+    ])
 
 test.execute()
 

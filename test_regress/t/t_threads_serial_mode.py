@@ -9,7 +9,9 @@ import vltest_bootstrap
 test.scenarios('vltmt')
 test.compile(make_main=False,
              threads=2,
-             verilator_flags2=['--exe', test.pli_filename, '--no-threads-coarsen',
-                               '--threads-dpi', 'all', '-CFLAGS', '-std=c++14'])
+             verilator_flags2=[
+                 '--exe', test.pli_filename, '--no-threads-coarsen', '--threads-dpi', 'all',
+                 '-CFLAGS', '-std=c++14'
+             ])
 test.execute()
 test.passes()

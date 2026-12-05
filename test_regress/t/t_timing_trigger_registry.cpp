@@ -34,7 +34,7 @@ static VlCoroutine crossing(VlTriggerScheduler& first, VlTriggerScheduler& secon
 }
 
 static VlCoroutine stop(VlTriggerScheduler& scheduler, VerilatedContext& context,
-                       std::vector<unsigned>& trace, unsigned token) {
+                        std::vector<unsigned>& trace, unsigned token) {
     co_await scheduler.trigger(false, nullptr);
     trace.push_back(token);
     context.gotFinish(true);
@@ -46,9 +46,7 @@ static std::vector<unsigned> run(bool sparse) {
     VlTriggerSchedulerRegistry registry;
     std::array<VlTriggerScheduler, 193> schedulers;
     std::array<CData, 193> empty{};
-    for (unsigned id = 0; id < schedulers.size(); ++id) {
-        schedulers[id].trackEmpty(empty[id]);
-    }
+    for (unsigned id = 0; id < schedulers.size(); ++id) { schedulers[id].trackEmpty(empty[id]); }
     registry.initialize(193, 5);
     for (unsigned id = 0; id < schedulers.size(); ++id) {
         registry.addScheduler(schedulers[id], id == 1 || id == 64 || id == 128 || id == 192);
@@ -58,22 +56,26 @@ static std::vector<unsigned> run(bool sparse) {
     }
     registry.addTrigger(129, 4, 1);
     std::vector<unsigned> trace;
-    const auto cycle = [&](const std::vector<unsigned>& ids,
-                           const std::vector<unsigned>& merged, unsigned finishAt) {
+    const auto cycle = [&](const std::vector<unsigned>& ids, const std::vector<unsigned>& merged,
+                           unsigned finishAt) {
         if (sparse) {
             std::array<QData, 5> readyWords{};
             std::array<QData, 5> moveWords{};
             for (unsigned id : ids) {
-                if (id == 129) readyWords[4] |= 1;
-                else readyWords[id / 64] |= QData{1} << (id % 64);
+                if (id == 129)
+                    readyWords[4] |= 1;
+                else
+                    readyWords[id / 64] |= QData{1} << (id % 64);
             }
             registry.ready(readyWords);
             for (unsigned id : merged) {
 #ifdef YVS_REGISTRY_NEGATIVE_NO_MERGE
                 if (id == 65 && ids.empty()) continue;
 #endif
-                if (id == 129) moveWords[4] |= 1;
-                else moveWords[id / 64] |= QData{1} << (id % 64);
+                if (id == 129)
+                    moveWords[4] |= 1;
+                else
+                    moveWords[id / 64] |= QData{1} << (id % 64);
             }
             registry.moveToResumeQueue(moveWords);
             for (unsigned end : {63U, 64U, 65U, 128U, 129U, 192U, 193U}) {

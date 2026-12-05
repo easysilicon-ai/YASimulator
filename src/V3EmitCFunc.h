@@ -425,9 +425,9 @@ public:
                     text = VString::replaceSubstr(text, "vlSymsp->fireEvent(",
                                                   EmitCUtil::symsFireEventAccessorName()
                                                       + "(vlSymsp, ");
-                    text = VString::replaceSubstr(
-                        text, "vlSymsp->eventGeneration()",
-                        EmitCUtil::symsEventGenerationAccessorName() + "(vlSymsp)");
+                    text = VString::replaceSubstr(text, "vlSymsp->eventGeneration()",
+                                                  EmitCUtil::symsEventGenerationAccessorName()
+                                                      + "(vlSymsp)");
                 }
                 if (tracking) {
                     puts(text);

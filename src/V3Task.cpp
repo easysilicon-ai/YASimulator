@@ -882,8 +882,7 @@ class TaskVisitor final : public VNVisitor {
             // temporaries inside case items.  Localize every declaration in the cloned body,
             // rather than only declarations at the top level of the function.
             std::vector<AstVar*> localVarps;
-            beginp->foreachAndNext(
-                [&](AstVar* const varp) { localVarps.push_back(varp); });
+            beginp->foreachAndNext([&](AstVar* const varp) { localVarps.push_back(varp); });
             for (AstVar* const varp : localVarps) {
                 // Any I/O variables that fell out of the connection loop were already linked.
                 if (varp->user2p()) continue;
@@ -967,8 +966,8 @@ class TaskVisitor final : public VNVisitor {
             }
         }
         // First argument is symbol table, then output if a function
-        const bool needSyms = !cfuncp->internalFTask()
-                              && (!refp->taskp()->dpiImport() || v3Global.opt.profExec());
+        const bool needSyms
+            = !cfuncp->internalFTask() && (!refp->taskp()->dpiImport() || v3Global.opt.profExec());
         if (needSyms) ccallp->argTypes("vlSymsp");
 
         if (refp->taskp()->dpiContext()) {
@@ -2490,8 +2489,7 @@ V3TaskConnects V3Task::taskConnects(AstNodeFTaskRef* nodep, AstNode* taskStmtsp,
             } else if (AstConsQueue* const queuep = VN_CAST(portp->valuep(), ConsQueue)) {
                 // Widthing may already have lowered '{} into an empty ConsQueue.
                 if (!queuep->lhsp() && !queuep->rhsp()) newvaluep = queuep;
-            } else if (AstConsDynArray* const arrayp
-                       = VN_CAST(portp->valuep(), ConsDynArray)) {
+            } else if (AstConsDynArray* const arrayp = VN_CAST(portp->valuep(), ConsDynArray)) {
                 // Likewise for an empty dynamic-array literal.
                 if (!arrayp->lhsp() && !arrayp->rhsp()) newvaluep = arrayp;
             }

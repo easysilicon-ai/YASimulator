@@ -253,8 +253,8 @@ private:
                 m_results.m_postUpdates.push_back(
                     wrapStmtWithNullCheck(flp, cmhp->makeStmt(), exprp));
             } else {
-                m_results.m_postUpdates.push_back(wrapStmtWithNullCheck(
-                    flp, new AstAssign{flp, wrPrev(), rdCurr()}, exprp));
+                m_results.m_postUpdates.push_back(
+                    wrapStmtWithNullCheck(flp, new AstAssign{flp, wrPrev(), rdCurr()}, exprp));
             }
             m_results.m_postUpdateSources.push_back(exprp);
             m_results.m_postUpdateKeys.push_back(prevp);
@@ -271,12 +271,11 @@ private:
             FileLine* const flp = exprp->fileline();
             AstVarScope* const capturep = crateTemp(exprp);
             pair.first->second = capturep;
-            m_results.m_inits.push_back(
-                wrapStmtWithNullCheck(flp,
-                                      new AstAssign{flp,
-                                                    new AstVarRef{flp, capturep, VAccess::WRITE},
-                                                    exprp->cloneTree(false)},
-                                      exprp));
+            m_results.m_inits.push_back(wrapStmtWithNullCheck(
+                flp,
+                new AstAssign{flp, new AstVarRef{flp, capturep, VAccess::WRITE},
+                              exprp->cloneTree(false)},
+                exprp));
         }
         return pair.first->second;
     }
@@ -340,8 +339,7 @@ private:
             // however, starts by waiting for a change and must not run at time zero.
             const bool fireAtInitialization
                 = senItemp->edgeType() == VEdgeType::ET_HYBRID
-                  || (senItemp->staticEvent()
-                      && (fourstateExpr || senp->dtypep()->isFourstate()));
+                  || (senItemp->staticEvent() && (fourstateExpr || senp->dtypep()->isFourstate()));
             if (fourstateExpr) {
                 UASSERT_OBJ(!VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType), fourstateExpr,
                             "Unpacked arrays containing a four-state type are not supported");
@@ -375,9 +373,8 @@ private:
                             senp),
                         false};
             }
-            return {
-                wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), senp),
-                false};
+            return {wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), senp),
+                    false};
         case VEdgeType::ET_POSEDGE:  //
             if (fourstateExpr) {
                 return {wrapExprWithNullCheck(
@@ -390,9 +387,8 @@ private:
                             senp),
                         false};
             }
-            return {wrapExprWithNullCheck(flp,
-                                          lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}),
-                                          senp),
+            return {wrapExprWithNullCheck(
+                        flp, lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}), senp),
                     false};
         case VEdgeType::ET_NEGEDGE:  //
             if (fourstateExpr) {
@@ -406,9 +402,8 @@ private:
                             senp),
                         false};
             }
-            return {wrapExprWithNullCheck(flp,
-                                          lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}),
-                                          senp),
+            return {wrapExprWithNullCheck(
+                        flp, lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}), senp),
                     false};
         case VEdgeType::ET_EVENT: {
             UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
@@ -416,12 +411,11 @@ private:
             // Static event controls bind to the event object that the expression denotes during
             // elaboration.  A later event-variable assignment changes the variable's handle, but
             // does not retarget an already elaborated always block.
-            AstVarScope* const capturep
-                = v3Global.assignsEvents() && senItemp->staticEvent() ? getEventCapture(senp)
-                                                                     : nullptr;
+            AstVarScope* const capturep = v3Global.assignsEvents() && senItemp->staticEvent()
+                                              ? getEventCapture(senp)
+                                              : nullptr;
             AstNodeExpr* const eventp
-                = capturep ? static_cast<AstNodeExpr*>(
-                                 new AstVarRef{flp, capturep, VAccess::READ})
+                = capturep ? static_cast<AstNodeExpr*>(new AstVarRef{flp, capturep, VAccess::READ})
                            : currp();
 
             // Clear 'fired' state when done (guarded if class member access)
@@ -433,8 +427,7 @@ private:
             AstCMethodHard* const clearp
                 = new AstCMethodHard{flp, clearTargetp, VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
-            AstNodeStmt* const clearStmtp
-                = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
+            AstNodeStmt* const clearStmtp = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
             m_results.m_postUpdates.push_back(clearStmtp);
             m_results.m_postUpdateSources.push_back(senp);
             m_results.m_postUpdateKeys.push_back(nullptr);
@@ -510,9 +503,7 @@ public:
             };
             switch (senItemp->edgeType()) {
             case VEdgeType::ET_CHANGED:
-            case VEdgeType::ET_HYBRID:
-                initialp = new AstConst{flp, AstConst::BitTrue{}};
-                break;
+            case VEdgeType::ET_HYBRID: initialp = new AstConst{flp, AstConst::BitTrue{}}; break;
             case VEdgeType::ET_POSEDGE:
                 initialp = new AstAnd{flp, valueBit(fourp->valuep()),
                                       new AstNot{flp, valueBit(fourp->xzp())}};
@@ -521,9 +512,7 @@ public:
                 initialp = new AstAnd{flp, new AstNot{flp, valueBit(fourp->valuep())},
                                       new AstNot{flp, valueBit(fourp->xzp())}};
                 break;
-            case VEdgeType::ET_BOTHEDGE:
-                initialp = new AstNot{flp, valueBit(fourp->xzp())};
-                break;
+            case VEdgeType::ET_BOTHEDGE: initialp = new AstNot{flp, valueBit(fourp->xzp())}; break;
             default: break;
             }
         } else {

@@ -1179,8 +1179,8 @@ void EmitCSyms::emitSymHdr() {
         puts((v3Global.opt.threads() > 1 ? "std::atomic<uint32_t>* " : "uint32_t* ")
              + EmitCUtil::symsCoverageAccessorName() + "(" + symClassName() + "* vlSymsp);\n");
         if (v3Global.hasEvents()) {
-            puts("uint64_t " + EmitCUtil::symsEventGenerationAccessorName() + "("
-                 + symClassName() + "* vlSymsp);\n");
+            puts("uint64_t " + EmitCUtil::symsEventGenerationAccessorName() + "(" + symClassName()
+                 + "* vlSymsp);\n");
             puts("void " + EmitCUtil::symsFireEventAccessorName() + "(" + symClassName()
                  + "* vlSymsp, " + (v3Global.assignsEvents() ? "VlAssignableEvent&" : "VlEvent&")
                  + " event);\n");

@@ -59,13 +59,20 @@ LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
         AstCFunc* resultp = nullptr;
         while (classp) {
             const auto cached = implementations.find({classp, name});
-            if (cached != implementations.end()) { resultp = cached->second; break; }
+            if (cached != implementations.end()) {
+                resultp = cached->second;
+                break;
+            }
             const auto method = methods.at(classp).find(name);
-            if (method != methods.at(classp).end()) { resultp = method->second; break; }
+            if (method != methods.at(classp).end()) {
+                resultp = method->second;
+                break;
+            }
             path.push_back(classp);
             classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
         }
-        for (const AstClass* const ownerp : path) implementations.emplace(std::make_pair(ownerp, name), resultp);
+        for (const AstClass* const ownerp : path)
+            implementations.emplace(std::make_pair(ownerp, name), resultp);
         return resultp;
     };
     for (const auto& entry : methods) {
@@ -73,10 +80,12 @@ LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
         if (!firstp) continue;
         std::vector<const AstClass*> pending;
         for (const AstClassExtends* extp = VN_CAST(firstp->nextp(), ClassExtends); extp;
-             extp = VN_CAST(extp->nextp(), ClassExtends)) pending.push_back(extp->classp());
+             extp = VN_CAST(extp->nextp(), ClassExtends))
+            pending.push_back(extp->classp());
         std::unordered_set<const AstClass*> seen;
         while (!pending.empty()) {
-            const AstClass* const parentp = pending.back(); pending.pop_back();
+            const AstClass* const parentp = pending.back();
+            pending.pop_back();
             if (!seen.emplace(parentp).second) continue;
             for (const auto& method : methods.at(parentp)) {
                 if (!m_virtualMethods.count(method.second)) continue;
@@ -87,7 +96,8 @@ LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
                 }
             }
             for (const AstClassExtends* extp = parentp->extendsp(); extp;
-                 extp = VN_CAST(extp->nextp(), ClassExtends)) pending.push_back(extp->classp());
+                 extp = VN_CAST(extp->nextp(), ClassExtends))
+                pending.push_back(extp->classp());
         }
     }
     // Maintain nearest visible declarations along primary inheritance paths. The restore
@@ -106,8 +116,10 @@ LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
         stack.pop_back();
         if (frame.leaving) {
             for (const auto& entry : frame.restore) {
-                if (entry.second) active[entry.first] = entry.second;
-                else active.erase(entry.first);
+                if (entry.second)
+                    active[entry.first] = entry.second;
+                else
+                    active.erase(entry.first);
             }
             continue;
         }
@@ -124,8 +136,7 @@ LogicCallTree::LogicCallTree(AstNetlist* netlistp) {
         frame.leaving = true;
         const AstClass* const classp = frame.classp;
         stack.push_back(std::move(frame));
-        for (const AstClass* const childp : children[classp])
-            stack.push_back({childp, false, {}});
+        for (const AstClass* const childp : children[classp]) stack.push_back({childp, false, {}});
     }
 }
 

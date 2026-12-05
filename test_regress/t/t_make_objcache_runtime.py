@@ -28,21 +28,25 @@ with open(fake_ccache, "w", encoding="utf8") as output:
 os.chmod(fake_ccache, 0o755)
 
 detected_log = test.obj_dir + "/objcache_detected.log"
-test.run(cmd=["env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" + os.environ["PATH"],
-              os.environ["MAKE"], "-C", test.obj_dir, "-f", test.vm_prefix + ".mk",
-              "debug-make"],
+test.run(cmd=[
+    "env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" + os.environ["PATH"], os.environ["MAKE"],
+    "-C", test.obj_dir, "-f", test.vm_prefix + ".mk", "debug-make"
+],
          logfile=detected_log)
 test.file_grep(detected_log, r"^OBJCACHE: ccache$")
 
-test.run(cmd=["env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" + os.environ["PATH"],
-              os.environ["MAKE"], "-C", test.obj_dir, "-f", test.vm_prefix + ".mk"])
+test.run(cmd=[
+    "env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" +
+    os.environ["PATH"], os.environ["MAKE"], "-C", test.obj_dir, "-f", test.vm_prefix + ".mk"
+])
 if not os.path.exists(fake_marker):
     test.error("Runtime-detected ccache was not invoked")
 
 disabled_log = test.obj_dir + "/objcache_disabled.log"
-test.run(cmd=["env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" + os.environ["PATH"],
-              os.environ["MAKE"], "-C", test.obj_dir, "-f", test.vm_prefix + ".mk",
-              "debug-make", "OBJCACHE="],
+test.run(cmd=[
+    "env", "-u", "OBJCACHE", "PATH=" + fake_bin + ":" + os.environ["PATH"], os.environ["MAKE"],
+    "-C", test.obj_dir, "-f", test.vm_prefix + ".mk", "debug-make", "OBJCACHE="
+],
          logfile=disabled_log)
 test.file_grep(disabled_log, r"^OBJCACHE:\s*$")
 

@@ -15,9 +15,8 @@ test.scenarios('vlt')
 
 test.top_filename = 't/t_sva_fourstate_trace.v'
 test.golden_filename = 't/t_sva_fourstate_trace.out'
-test.compile(
-    verilator_flags=['-Mdir ' + test.obj_dir, '--debug-check'],
-    verilator_flags2=['--binary --fourstate --timing --trace-fst -Wno-FUTURE'])
+test.compile(verilator_flags=['-Mdir ' + test.obj_dir, '--debug-check'],
+             verilator_flags2=['--binary --fourstate --timing --trace-fst -Wno-FUTURE'])
 test.execute()
 os.environ['WAVEDIFF'] = 'wavediff --no-attrs'
 test.vcd_identical(test.trace_filename, test.golden_filename)

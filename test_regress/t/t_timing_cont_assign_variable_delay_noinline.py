@@ -11,9 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=['--binary', '--timing', '--fourstate', '-fno-inline-funcs',
-                               '--inline-mult', '1', '-Wno-FUTURE', '-Wno-IMPURE',
-                               '-Wno-ZERODLY'])
+test.compile(verilator_flags2=[
+    '--binary', '--timing', '--fourstate', '-fno-inline-funcs', '--inline-mult', '1',
+    '-Wno-FUTURE', '-Wno-IMPURE', '-Wno-ZERODLY'
+])
 
 test.execute()
 

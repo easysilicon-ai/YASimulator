@@ -20,7 +20,11 @@ for name, options, enabled in [
     ('enabled_uncached', ['--output-groups-library', '1'], True),
 ]:
     test.compile(verilator_flags2=[
-        '--timing', '--fourstate', '-Wno-FUTURE', '--output-groups', '4',
+        '--timing',
+        '--fourstate',
+        '-Wno-FUTURE',
+        '--output-groups',
+        '4',
         '+define+ADD_USER_CLASS',
     ] + options,
                  v_flags2=['-v', 't/t_flag_output_groups_library_lib.sv'],

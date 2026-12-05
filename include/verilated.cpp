@@ -1763,17 +1763,15 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     if (!formatAttrValid) formatAttr = va_arg(ap, int);  // char promoted to int
                     formatAttrValid = false;
                 }
-                const bool fourstate
-                    = !inIgnore && (formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED
-                                    || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED);
+                const bool fourstate = !inIgnore
+                                       && (formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED
+                                           || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED);
                 const bool formatSigned = formatAttr == VL_VFORMATATTR_SIGNED
                                           || formatAttr == VL_VFORMATATTR_FOURSTATE_SIGNED;
                 const bool formatUnsigned = formatAttr == VL_VFORMATATTR_UNSIGNED
                                             || formatAttr == VL_VFORMATATTR_FOURSTATE_UNSIGNED;
-                const int obits = (!inIgnore
-                                   && (formatUnsigned || formatSigned))
-                                      ? va_arg(ap, int)
-                                      : 0;
+                const int obits
+                    = (!inIgnore && (formatUnsigned || formatSigned)) ? va_arg(ap, int) : 0;
                 void* const thingp = inIgnore ? nullptr : va_arg(ap, void*);
                 void* const xzThingp = fourstate ? va_arg(ap, void*) : nullptr;
                 double real = 0;
@@ -1784,16 +1782,14 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 VL_SET_WQ(qoxzp, 0ULL);
                 std::vector<EData> fourstateValue;
                 if (fourstate && obits > VL_QUADSIZE) fourstateValue.resize(VL_WORDS_I(obits));
-                WDataOutP owp = WDataOutP::external(
-                    (obits <= VL_QUADSIZE) ? qowp.data()
-                    : fourstate            ? fourstateValue.data()
-                                           : static_cast<EData*>(thingp));
+                WDataOutP owp = WDataOutP::external((obits <= VL_QUADSIZE) ? qowp.data()
+                                                    : fourstate            ? fourstateValue.data()
+                                                                : static_cast<EData*>(thingp));
                 std::vector<EData> fourstateXz;
                 if (fourstate && obits > VL_QUADSIZE) fourstateXz.resize(VL_WORDS_I(obits));
-                WDataOutP oxzp = WDataOutP::external(
-                    !fourstate             ? nullptr
-                    : obits <= VL_QUADSIZE ? qoxzp.data()
-                                           : fourstateXz.data());
+                WDataOutP oxzp = WDataOutP::external(!fourstate             ? nullptr
+                                                     : obits <= VL_QUADSIZE ? qoxzp.data()
+                                                                            : fourstateXz.data());
 
                 for (int i = 0; i < VL_WORDS_I(obits); ++i) owp[i] = 0;
                 t_tmp.clear();
@@ -2681,10 +2677,9 @@ static std::string vlToStringFourstate(WDataInP value, WDataInP xz, int bits) VL
     VL_ASSIGNSEL_WW(packedBits, bits, 0, packedp, value);
     VL_ASSIGNSEL_WW(packedBits, bits, bits, packedp, xz);
     if (packedBits <= VL_QUADSIZE) {
-        const QData packedValue
-            = packed.size() == 1 ? packed[0] : VL_SET_QW(WDataInP{packedp});
-        return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_FOURSTATE_UNSIGNED,
-                                packedBits, packedValue);
+        const QData packedValue = packed.size() == 1 ? packed[0] : VL_SET_QW(WDataInP{packedp});
+        return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_FOURSTATE_UNSIGNED, packedBits,
+                                packedValue);
     }
     return VL_SFORMATF_N_NX("'h%0x", 1, VL_VFORMATATTR_FOURSTATE_UNSIGNED, packedBits,
                             WDataInP{packedp});

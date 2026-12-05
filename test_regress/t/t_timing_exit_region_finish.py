@@ -10,10 +10,18 @@
 import vltest_bootstrap
 
 test.scenarios('simulator')
-test.compile(threads=2 if test.vltmt else 1, make_main=False, verilator_flags2=[
-    '--binary', '--stats', '--output-split-cfuncs', '256',
-    '--comp-limit-blocks', '8', '-fno-inline-cfuncs', '-fno-reloop',
-])
+test.compile(threads=2 if test.vltmt else 1,
+             make_main=False,
+             verilator_flags2=[
+                 '--binary',
+                 '--stats',
+                 '--output-split-cfuncs',
+                 '256',
+                 '--comp-limit-blocks',
+                 '8',
+                 '-fno-inline-cfuncs',
+                 '-fno-reloop',
+             ])
 test.execute()
 if test.vlt_all:
     test.file_grep(test.stats, r'Optimizations, Wide exit regions split\s+(\d+)', 7)

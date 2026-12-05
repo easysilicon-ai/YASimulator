@@ -135,8 +135,7 @@ class EmitCModel final : public EmitCFunc {
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
                 // Class-package instances are internal implementation details in stable mode.
-                if (v3Global.opt.outputGroupsStable()
-                    && VN_IS(cellp->modp(), ClassPackage)) {
+                if (v3Global.opt.outputGroupsStable() && VN_IS(cellp->modp(), ClassPackage)) {
                     continue;
                 }
                 putns(cellp, EmitCUtil::prefixNameProtect(cellp->modp()) + "* const "
@@ -304,8 +303,7 @@ class EmitCModel final : public EmitCFunc {
         // Setup cell pointers
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
             if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
-                if (v3Global.opt.outputGroupsStable()
-                    && VN_IS(cellp->modp(), ClassPackage)) {
+                if (v3Global.opt.outputGroupsStable() && VN_IS(cellp->modp(), ClassPackage)) {
                     continue;
                 }
                 const string protName = cellp->nameProtect();
@@ -429,8 +427,7 @@ class EmitCModel final : public EmitCFunc {
         puts("if (VL_UNLIKELY(!vlSymsp->__Vm_didInit)) {\n");
         puts("VL_DEBUG_IF(VL_DBG_MSGF(\"+ Initial\\n\"););\n");
         puts(topModNameProtected + "__" + protect("_eval_static") + "(&(vlSymsp->TOP));\n");
-        puts(topModNameProtected + "__" + protect("_eval_initial_arm")
-             + "(&(vlSymsp->TOP));\n");
+        puts(topModNameProtected + "__" + protect("_eval_initial_arm") + "(&(vlSymsp->TOP));\n");
         puts(topModNameProtected + "__" + protect("_eval_initial") + "(&(vlSymsp->TOP));\n");
         puts(topModNameProtected + "__" + protect("_eval_settle") + "(&(vlSymsp->TOP));\n");
         puts("vlSymsp->__Vm_didInit = true;\n");

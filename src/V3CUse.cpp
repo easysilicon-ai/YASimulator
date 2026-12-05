@@ -196,7 +196,8 @@ void V3CUse::cUseAll() {
     for (AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
          modp = VN_AS(modp->nextp(), NodeModule)) {
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            if (const AstCFunc* const funcp = VN_CAST(nodep, CFunc)) funcOwners.emplace(funcp, modp);
+            if (const AstCFunc* const funcp = VN_CAST(nodep, CFunc))
+                funcOwners.emplace(funcp, modp);
             if (const AstVar* const varp = VN_CAST(nodep, Var)) varOwners.emplace(varp, modp);
         }
     }

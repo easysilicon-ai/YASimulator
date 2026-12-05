@@ -4669,8 +4669,8 @@ class RandomizeVisitor final : public VNVisitor {
         if (rmode.usesMode && accessp && findRandModeArraySel(accessp, varp)) {
             FileLine* const fl = stmtp->fileline();
             AstCMethodHard* const atp = new AstCMethodHard{
-                fl, new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp,
-                                  VAccess::READ},
+                fl,
+                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
                 VCMethod::ARRAY_AT, randModeIndexp(fl, varp, accessp, rmode.index)};
             atp->dtypeSetUInt32();
             return new AstIf{fl, atp, stmtp};
@@ -5749,22 +5749,20 @@ class RandomizeVisitor final : public VNVisitor {
                 AstVar* const varp = VN_CAST(receiverp, Var);
                 const AstMethodCall* const callp = VN_CAST(ftaskRefp, MethodCall);
                 const AstNodeExpr* const accessp = callp ? callp->fromp() : nullptr;
-                if (const AstArraySel* const selp = varp && accessp
-                                                       ? findRandModeArraySel(accessp, varp)
-                                                       : nullptr) {
-                    AstCMethodHard* const setp = new AstCMethodHard{
-                        fl, lhsp, VCMethod::ARRAY_AT_WRITE,
-                        randModeIndexp(fl, varp, selp, rmode.index)};
+                if (const AstArraySel* const selp
+                    = varp && accessp ? findRandModeArraySel(accessp, varp) : nullptr) {
+                    AstCMethodHard* const setp
+                        = new AstCMethodHard{fl, lhsp, VCMethod::ARRAY_AT_WRITE,
+                                             randModeIndexp(fl, varp, selp, rmode.index)};
                     setp->dtypeSetUInt32();
                     newStmtp = new AstAssign{fl, setp, rhsp};
                 } else if (varp && randModeSlots(varp) > 1) {
-                    newStmtp = makeModeSetLoop(
-                        fl, lhsp, rhsp, m_ftaskp, new AstConst{fl, rmode.index},
-                        new AstConst{fl, rmode.index + randModeSlots(varp)});
+                    newStmtp
+                        = makeModeSetLoop(fl, lhsp, rhsp, m_ftaskp, new AstConst{fl, rmode.index},
+                                          new AstConst{fl, rmode.index + randModeSlots(varp)});
                 } else {
-                    AstCMethodHard* const setp
-                        = new AstCMethodHard{fl, lhsp, VCMethod::ARRAY_AT_WRITE,
-                                             new AstConst{fl, rmode.index}};
+                    AstCMethodHard* const setp = new AstCMethodHard{
+                        fl, lhsp, VCMethod::ARRAY_AT_WRITE, new AstConst{fl, rmode.index}};
                     setp->dtypeSetUInt32();
                     newStmtp = new AstAssign{fl, setp, rhsp};
                 }

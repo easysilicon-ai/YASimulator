@@ -11,9 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(
-    top_filename='t/t_sched_module_dirty.v',
-    verilator_flags2=['--binary', '--stats', '--fourstate', '-Wno-FUTURE', '+define+TEST_REF_WRITER'])
+test.compile(top_filename='t/t_sched_module_dirty.v',
+             verilator_flags2=[
+                 '--binary', '--stats', '--fourstate', '-Wno-FUTURE', '+define+TEST_REF_WRITER'
+             ])
 test.file_grep(test.stats, r"Scheduling, Module snapshot dirty words\s+(\d+)", 0)
 test.file_grep(test.stats, r"Scheduling, Module snapshot dirty sources\s+(\d+)", 0)
 test.execute()

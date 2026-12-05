@@ -15,10 +15,8 @@ test.compile(verilator_flags2=['--binary', '--stats', '--output-split-cfuncs', '
 
 test.file_grep(test.stats, r'Scheduling, before-trigger shared ready functions\s+(\d+)', 1)
 test.file_grep(test.stats, r'Scheduling, before-trigger shared ready calls\s+(\d+)', 10)
-test.file_grep(test.stats,
-               r'Scheduling, before-trigger duplicate ready calls avoided\s+(\d+)', 90)
-test.file_grep(test.stats,
-               r'Scheduling, duplicate before-trigger schedulers removed\s+(\d+)', 18)
+test.file_grep(test.stats, r'Scheduling, before-trigger duplicate ready calls avoided\s+(\d+)', 90)
+test.file_grep(test.stats, r'Scheduling, duplicate before-trigger schedulers removed\s+(\d+)', 18)
 
 test.execute()
 

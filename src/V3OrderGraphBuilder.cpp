@@ -22,9 +22,9 @@
 
 #include "V3AstUserAllocator.h"
 #include "V3Graph.h"
-#include "V3Os.h"
 #include "V3OrderGraph.h"
 #include "V3OrderInternal.h"
+#include "V3Os.h"
 #include "V3Sched.h"
 #include "V3SchedClassMember.h"
 
@@ -201,8 +201,7 @@ class OrderGraphBuilder final : public VNVisitor {
         // Analyze logic underneath
         iterateChildren(nodep);
     }
-    void recordVarAccess(AstNode* const nodep, AstVarScope* const varscp,
-                         const VAccess access) {
+    void recordVarAccess(AstNode* const nodep, AstVarScope* const varscp, const VAccess access) {
         // As we explicitly not visit (see ignored nodes below) any subtree that is not relevant
         // for ordering, we should be able to assert this:
         UASSERT_OBJ(m_scopep, nodep, "AstVarRef not under scope");
@@ -229,8 +228,7 @@ class OrderGraphBuilder final : public VNVisitor {
         const bool prevCon = varscp->user2() & VU_CON;
 
         // Compute whether the variable is produced (written) here
-        const bool gen
-            = !prevGen && access.isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
+        const bool gen = !prevGen && access.isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
 
         // Compute whether the value is consumed (read) here
         bool con = false;
@@ -360,10 +358,10 @@ class OrderGraphBuilder final : public VNVisitor {
         iterateChildren(nodep);
         m_callTree.visitCall(nodep, m_calledFuncs, m_expandedVirtualFuncs,
                              [&](AstCFunc* const funcp) {
-            VL_RESTORER(m_inCalledFunc);
-            m_inCalledFunc = true;
-            iterateChildren(funcp);
-        });
+                                 VL_RESTORER(m_inCalledFunc);
+                                 m_inCalledFunc = true;
+                                 iterateChildren(funcp);
+                             });
     }
 
     //--- Logic akin to SystemVerilog Processes (AstNodeProcedure)

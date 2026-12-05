@@ -24,8 +24,7 @@ for flags in ([], ['--fourstate', '-Wno-FUTURE', '-DTEST_FOURSTATE']):
             test.error('Generated unused virtual-interface trigger in ' + filename)
         for match in re.finditer(
                 r'^void \w+___eval_triggers_vec__(ico|act)(__\d+)?'
-                r'\([^)]*\) \{\n(.*?)^\}',
-                cpp, re.MULTILINE | re.DOTALL):
+                r'\([^)]*\) \{\n(.*?)^\}', cpp, re.MULTILINE | re.DOTALL):
             # Late-added VIF comparisons must move into the split helpers too.
             if '__Vtrigprevvif_' in match[3]:
                 if not match[2]:

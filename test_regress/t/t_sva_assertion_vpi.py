@@ -13,8 +13,10 @@ test.scenarios('vlt')
 
 test.compile(make_top_shell=False,
              make_main=False,
-             verilator_flags2=["--assert --exe --timing --vpi --no-l2name",
-                               test.pli_filename, "t/TestVpiMain.cpp"])
+             verilator_flags2=[
+                 "--assert --exe --timing --vpi --no-l2name", test.pli_filename,
+                 "t/TestVpiMain.cpp"
+             ])
 
 test.execute(expect_filename='t/t_sva_assertion_vpi.out')
 

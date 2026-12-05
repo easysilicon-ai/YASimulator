@@ -30,7 +30,8 @@ test.run(cmd=[
     merged,
     case0,
     case1,
-], verilator_run=True)
+],
+         verilator_run=True)
 
 zero = '\x01h\x02cg.cp.zero'
 one = '\x01h\x02cg.cp.one'

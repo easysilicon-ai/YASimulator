@@ -214,8 +214,7 @@ class EmitCHeader final : public EmitCConstInit {
             putns(modp, "void ctor(" + ctorArgs + ");\n");
             if (scSection(modp, VSystemCSectionType::DTOR).first.empty()) {
                 putns(modp, "void dtor() {\n");
-                putns(modp,
-                      "VL_DO_DANGLING(std::free(const_cast<char*>(vlNamep)), vlNamep);\n");
+                putns(modp, "VL_DO_DANGLING(std::free(const_cast<char*>(vlNamep)), vlNamep);\n");
                 puts("}\n");
             } else {
                 putns(modp, "void dtor();\n");

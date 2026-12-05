@@ -16,12 +16,8 @@ test.scenarios('simulator')
 
 def check_generated():
     helper_defs = 0
-    pattern = re.compile(
-        r'^void\s+\S+__wide\d+\([^;\n]*\)\s*\{',
-        re.MULTILINE)
-    capture_pattern = re.compile(
-        r'^void\s+\S+__wide\d+\([^;\n]*&[^;\n]*\)\s*\{',
-        re.MULTILINE)
+    pattern = re.compile(r'^void\s+\S+__wide\d+\([^;\n]*\)\s*\{', re.MULTILINE)
+    capture_pattern = re.compile(r'^void\s+\S+__wide\d+\([^;\n]*&[^;\n]*\)\s*\{', re.MULTILINE)
     captured_defs = 0
     generated = ''
     for filename in test.glob_some(test.obj_dir + '/' + test.vm_prefix + '*.cpp'):
@@ -35,12 +31,12 @@ def check_generated():
     if captured_defs != 34:
         test.error(f'Expected 34 wide helpers with captured locals, found {captured_defs}')
     test.file_grep(test.stats, r'Optimizations, Wide regions split\s+(\d+)', 35)
-    test.file_grep(test.obj_dir + '/' + test.vm_prefix
-                   + '___024unit__03a__03aWideCls__Vclpkg__0.cpp',
-                   r'ordinary_wide__wide\d+\(')
-    test.file_grep(test.obj_dir + '/' + test.vm_prefix
-                   + '___024unit__03a__03aWideCls__Vclpkg__0.cpp',
-                   r'ordinary_many_deep__wide\d+\(')
+    test.file_grep(
+        test.obj_dir + '/' + test.vm_prefix + '___024unit__03a__03aWideCls__Vclpkg__0.cpp',
+        r'ordinary_wide__wide\d+\(')
+    test.file_grep(
+        test.obj_dir + '/' + test.vm_prefix + '___024unit__03a__03aWideCls__Vclpkg__0.cpp',
+        r'ordinary_many_deep__wide\d+\(')
     if not re.search(r'internal_scope_deep[^\n]*__Vscopep0', generated):
         test.error('Expected internal task with a hidden scope-pointer argument')
     if re.search(r'internal_scope_deep__wide\d+', generated):
@@ -48,8 +44,8 @@ def check_generated():
 
 
 base_flags = [
-    '--binary', '--output-split-cfuncs', '100', '--comp-limit-blocks', '8',
-    '-fno-inline-cfuncs', '-fno-reloop', '--stats'
+    '--binary', '--output-split-cfuncs', '100', '--comp-limit-blocks', '8', '-fno-inline-cfuncs',
+    '-fno-reloop', '--stats'
 ]
 for extra_flags in [[], ['--fourstate', '-Wno-FUTURE']]:
     test.compile(verilator_flags2=base_flags + extra_flags)

@@ -17,10 +17,11 @@ test.top_filename = test.obj_dir + "/" + test.name + ".v"
 test.run(cmd=[
     sys.executable,
     os.environ["VERILATOR_ROOT"] + "/fourstate/tests/generators/random_numeric.py",
-    "--output", test.top_filename,
-], verilator_run=True)
-test.compile(verilator_flags2=[
-    '--binary', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE'
-])
+    "--output",
+    test.top_filename,
+],
+         verilator_run=True)
+test.compile(
+    verilator_flags2=['--binary', '--fourstate', '--timing', '--x-assign', '1', '-Wno-FUTURE'])
 test.execute()
 test.passes()

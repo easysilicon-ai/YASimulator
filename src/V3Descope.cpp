@@ -91,19 +91,16 @@ class DescopeVisitor final : public VNVisitor {
     size_t addContextScope(AstCFunc* const funcp, const AstScope* const scopep) {
         auto& scopes = m_funcContextScopes[funcp];
         const auto it = std::find(scopes.begin(), scopes.end(), scopep);
-        if (it != scopes.end()) {
-            return static_cast<size_t>(std::distance(scopes.begin(), it));
-        }
+        if (it != scopes.end()) { return static_cast<size_t>(std::distance(scopes.begin(), it)); }
         scopes.emplace_back(scopep);
         return scopes.size() - 1;
     }
 
     size_t addScheduler(AstCFunc* const funcp, AstVarScope* const targetp) {
         auto& bindings = m_funcSchedulers[funcp];
-        const auto it = std::find_if(bindings.begin(), bindings.end(),
-                                     [targetp](const SchedulerBinding& binding) {
-                                         return binding.targetp == targetp;
-                                     });
+        const auto it = std::find_if(
+            bindings.begin(), bindings.end(),
+            [targetp](const SchedulerBinding& binding) { return binding.targetp == targetp; });
         if (it != bindings.end()) {
             return static_cast<size_t>(std::distance(bindings.begin(), it));
         }
@@ -126,8 +123,7 @@ class DescopeVisitor final : public VNVisitor {
         return callbacks.size() - 1;
     }
 
-    VSelfPointerText contextSelfPointer(const AstScope* const scopep,
-                                        VSelfPointerText fallback) {
+    VSelfPointerText contextSelfPointer(const AstScope* const scopep, VSelfPointerText fallback) {
         if (!m_funcp || !m_funcp->internalFTask() || !contextScope(scopep)
             || !fallback.isVlSym()) {
             return fallback;
@@ -282,8 +278,8 @@ class DescopeVisitor final : public VNVisitor {
                 for (size_t index = 0; index < callbackIt->second.size(); ++index) {
                     AstCFunc* const targetp = callbackIt->second[index];
                     if (!args.empty()) args += ", ";
-                    args += "void (*" + callbackName(index) + ")(" + EmitCUtil::prefixNameProtect(
-                                targetp->scopep()->modp())
+                    args += "void (*" + callbackName(index) + ")("
+                            + EmitCUtil::prefixNameProtect(targetp->scopep()->modp())
                             + "*, const char*)";
                 }
             }
@@ -297,8 +293,8 @@ class DescopeVisitor final : public VNVisitor {
             for (size_t index = 0; index < pair.second.size(); ++index) {
                 AstCFunc* const targetp = pair.second[index];
                 if (!args.empty()) args += ", ";
-                args += "void (*" + callbackName(index) + ")(" + EmitCUtil::prefixNameProtect(
-                            targetp->scopep()->modp())
+                args += "void (*" + callbackName(index) + ")("
+                        + EmitCUtil::prefixNameProtect(targetp->scopep()->modp())
                         + "*, const char*)";
             }
             pair.first->argTypes(args);
@@ -330,8 +326,7 @@ class DescopeVisitor final : public VNVisitor {
                     } else {
                         VL_RESTORER(m_modp);
                         m_modp = info.callerModp;
-                        expression
-                            = scopeVlSyms(scopep).protect(false, v3Global.opt.protectIds());
+                        expression = scopeVlSyms(scopep).protect(false, v3Global.opt.protectIds());
                     }
                     if (!args.empty()) args += ", ";
                     args += expression;
@@ -349,13 +344,12 @@ class DescopeVisitor final : public VNVisitor {
                             = std::find(callerIt->second.begin(), callerIt->second.end(), targetp);
                         UASSERT_OBJ(targetIt != callerIt->second.end(), info.callp,
                                     "Missing forwarded task callback");
-                        expression = callbackName(
-                            static_cast<size_t>(std::distance(callerIt->second.begin(), targetIt)));
+                        expression = callbackName(static_cast<size_t>(
+                            std::distance(callerIt->second.begin(), targetIt)));
                     } else {
                         const std::string className
                             = EmitCUtil::prefixNameProtect(targetp->scopep()->modp());
-                        const std::string functionName
-                            = className + "__" + targetp->nameProtect();
+                        const std::string functionName = className + "__" + targetp->nameProtect();
                         expression = "&" + functionName;
                         UASSERT_OBJ(info.callerp, info.callp,
                                     "Task callback call outside a CFunc");
@@ -386,11 +380,11 @@ class DescopeVisitor final : public VNVisitor {
                     const auto callerIt = m_funcSchedulers.find(info.callerp);
                     UASSERT_OBJ(callerIt != m_funcSchedulers.end(), info.callp,
                                 "Missing caller task scheduler");
-                    const auto targetIt = std::find_if(
-                        callerIt->second.begin(), callerIt->second.end(),
-                        [&binding](const SchedulerBinding& candidate) {
-                            return candidate.targetp == binding.targetp;
-                        });
+                    const auto targetIt
+                        = std::find_if(callerIt->second.begin(), callerIt->second.end(),
+                                       [&binding](const SchedulerBinding& candidate) {
+                                           return candidate.targetp == binding.targetp;
+                                       });
                     UASSERT_OBJ(targetIt != callerIt->second.end(), info.callp,
                                 "Missing forwarded task scheduler");
                     argp = new AstVarRef{info.callp->fileline(), targetIt->argp, VAccess::READ};
@@ -575,10 +569,9 @@ class DescopeVisitor final : public VNVisitor {
         // Convert the hierch name
         UASSERT_OBJ(m_scopep, nodep, "Node not under scope");
         const AstScope* const scopep = nodep->funcp()->scopep();
-        nodep->selfPointer(
-            nodep->funcp()->isSymsBridge()
-                ? VSelfPointerText{VSelfPointerText::Empty{}}
-                : contextSelfPointer(scopep, descopedSelfPointer(scopep)));
+        nodep->selfPointer(nodep->funcp()->isSymsBridge()
+                               ? VSelfPointerText{VSelfPointerText::Empty{}}
+                               : contextSelfPointer(scopep, descopedSelfPointer(scopep)));
         if (m_funcp && m_funcp->internalFTask() && !nodep->funcp()->isSymsBridge()
             && nodep->funcp()->beforeTrigger()) {
             const size_t index = addCallback(m_funcp, nodep->funcp());

@@ -25,5 +25,6 @@ if test.vlt:
     test.run(cmd=[
         os.environ['VERILATOR_ROOT'] + '/bin/verilator_coverage', '--write-info',
         test.obj_dir + '/coverage.info', test.coverage_filename
-    ], verilator_run=True)
+    ],
+             verilator_run=True)
 test.passes()

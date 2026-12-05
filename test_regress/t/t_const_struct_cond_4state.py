@@ -11,7 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(threads=2 if test.scenario == 'vltmt' else 1, top_filename='t/t_const_struct_cond.v',
+test.compile(threads=2 if test.scenario == 'vltmt' else 1,
+             top_filename='t/t_const_struct_cond.v',
              verilator_flags2=['--binary', '-Wno-FUTURE', '--fourstate', '--protect-ids'])
 test.execute()
 test.passes()

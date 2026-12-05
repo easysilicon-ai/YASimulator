@@ -15,11 +15,13 @@ test.compile(verilator_flags2=[
     '--binary',
     '--fourstate',
     '-Wno-FUTURE',
-    '--output-groups', '4',
+    '--output-groups',
+    '4',
     '--output-groups-stable',
     '--stats',
     '--timing',
-], threads=2 if test.vltmt else 1)
+],
+             threads=2 if test.vltmt else 1)
 
 test.file_grep(test.stats, r'Timing, dynamic triggers\s+(\d+)', 5)
 test.file_grep(test.stats, r'Timing, dynamic direct events\s+(\d+)', 2)

@@ -719,9 +719,8 @@ private:
             const string dotted
                 = varxrefp ? VString::dot(varxrefp->dotted(), ".", varrefp->name() + indexStr)
                            : varrefp->name() + indexStr;
-            AstVarXRef* const newp
-                = new AstVarXRef{parentSelp->fileline(), memberVarp->name(), dotted,
-                                 parentSelp->access()};
+            AstVarXRef* const newp = new AstVarXRef{parentSelp->fileline(), memberVarp->name(),
+                                                    dotted, parentSelp->access()};
             newp->varp(memberVarp);
             newp->dtypep(parentSelp->dtypep());
             newp->classOrPackagep(varrefp->classOrPackagep());
@@ -730,9 +729,8 @@ private:
             return;
         }
         const AstVarXRef* const varxrefp = VN_CAST(varrefp, VarXRef);
-        AstVarXRef* const newp
-            = new AstVarXRef{nodep->fileline(), varrefp->name() + indexStr,
-                             varxrefp ? varxrefp->dotted() : "", VAccess::READ};
+        AstVarXRef* const newp = new AstVarXRef{nodep->fileline(), varrefp->name() + indexStr,
+                                                varxrefp ? varxrefp->dotted() : "", VAccess::READ};
         newp->dtypep(irp);
         newp->classOrPackagep(varrefp->classOrPackagep());
         nodep->addNextHere(newp);

@@ -33,24 +33,27 @@ def check_records(filename, expected):
         test.error(f'{filename}: got {records!r}, expected {expected!r}')
 
 
-check_records('rename1.dat', {
-    'stress': ('stress.renamed', 300000),
-    'kept_shared': ('shared.renamed', 7),
-    'dropped_shared': ('shared.renamed', 7),
-    'kept_late': ('late.renamed', 11),
-    'kept_wide': ('initial', 4294967299),
-})
-check_records('rename2.dat', {
-    'kept_shared': ('shared.kept', 5),
-    'kept_late': ('late.retained', 13),
-    'kept_wide': ('initial', 0),
-})
-check_records('rename3.dat', {
-    'kept_shared': ('shared.alias', 19),
-    'kept_alias': ('shared.alias', 19),
-    'kept_late': ('late.retained', 13),
-    'kept_wide': ('initial', 0),
-})
+check_records(
+    'rename1.dat', {
+        'stress': ('stress.renamed', 300000),
+        'kept_shared': ('shared.renamed', 7),
+        'dropped_shared': ('shared.renamed', 7),
+        'kept_late': ('late.renamed', 11),
+        'kept_wide': ('initial', 4294967299),
+    })
+check_records(
+    'rename2.dat', {
+        'kept_shared': ('shared.kept', 5),
+        'kept_late': ('late.retained', 13),
+        'kept_wide': ('initial', 0),
+    })
+check_records(
+    'rename3.dat', {
+        'kept_shared': ('shared.alias', 19),
+        'kept_alias': ('shared.alias', 19),
+        'kept_late': ('late.retained', 13),
+        'kept_wide': ('initial', 0),
+    })
 check_records('rename4.dat', {'reinserted': ('fresh', 23)})
 
 test.passes()
