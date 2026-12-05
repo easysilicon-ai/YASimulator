@@ -2,31 +2,32 @@
    SPDX-FileCopyrightText: 2003-2026 Wilson Snyder
    SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-Welcome to YVS
+Welcome to YAS
 ==============
 
-YVS is an open-source compiled RTL simulator for Verilog and SystemVerilog.
+YAS (Yi's Agentic Simulator) is an open-source compiled RTL simulator for
+Verilog and SystemVerilog.
 It develops the compiler and simulation runtime needed to run both RTL designs
 and substantial SystemVerilog verification environments, including UVM 1.2,
 SystemVerilog Assertions (SVA), four-state logic, constrained random stimulus,
 and functional coverage.
 
-YVS originated from Verilator and is now developed independently. It retains
+YAS originated from Verilator and is now developed independently. It retains
 the compiled simulation architecture: source code is parsed, elaborated,
 optimized, and translated into C++ for native compilation and execution.
 The project extends that foundation to handle verification workloads such as
 CHI and 100G Ethernet UVM VIP environments.
 
-What YVS Adds Beyond Verilator
+What YAS Adds Beyond Verilator
 ==============================
 
 The following are the main areas of functionality and compatibility work
-beyond YVS's inherited Verilator baseline.
+beyond YAS's inherited Verilator baseline.
 
 UVM 1.2 verification environments
 ---------------------------------
 
-YVS supports running UVM 1.2 testbenches, with compiler and runtime extensions
+YAS supports running UVM 1.2 testbenches, with compiler and runtime extensions
 for the language features exercised by UVM and commercial verification IP:
 
 * Class inheritance, parameterized classes, virtual methods, factory-created
@@ -46,7 +47,7 @@ context that must survive generated-function splitting.
 SystemVerilog Assertions
 ------------------------
 
-YVS extends temporal assertion compilation with an NFA-based lowering pass
+YAS extends temporal assertion compilation with an NFA-based lowering pass
 that turns multi-cycle sequences and properties into executable state and
 match logic. The supported forms include cycle delays and delay ranges,
 repetitions, implication, sequence combinations, ``first_match``, and
@@ -55,7 +56,7 @@ dedicated lowering.
 
 Assertion support covers clock selection, sampled-value functions,
 ``disable iff`` handling, assertion action blocks, and assertion coverage.
-YVS also adds handling for four-state sampled expressions and sequence-event
+YAS also adds handling for four-state sampled expressions and sequence-event
 interactions. Regression tests exercise both successful matches and failing
 assertions, including end-of-simulation behavior for strong properties.
 
@@ -63,7 +64,7 @@ Four-state simulation
 ---------------------
 
 The optional ``--fourstate`` mode carries ``0``, ``1``, ``X``, and ``Z`` through
-the compiler and runtime. YVS adds four-state representations, expression
+the compiler and runtime. YAS adds four-state representations, expression
 lowering, assignment handling, and event dependencies so that unknown and
 high-impedance values can affect simulation behavior.
 
@@ -85,7 +86,7 @@ combinations and current restrictions.
 Constrained random stimulus
 ---------------------------
 
-YVS improves the constraint and randomization paths used by UVM sequences and
+YAS improves the constraint and randomization paths used by UVM sequences and
 VIP configuration objects. This includes finite-domain sampling, inline
 constraints, nested objects and arrays, and interactions with typed and
 four-state data.
@@ -97,7 +98,7 @@ retries randomization or relies on object state established by its callbacks.
 Functional coverage
 -------------------
 
-YVS extends coverage beyond RTL instrumentation with SystemVerilog
+YAS extends coverage beyond RTL instrumentation with SystemVerilog
 ``covergroup``, ``coverpoint``, and ``cross`` compilation and runtime support.
 The implementation includes automatic and explicit bins, supported transition
 bins, wildcard bins, ignored and illegal bins, and coverage options.
@@ -110,7 +111,7 @@ to contribute functional coverage alongside code and assertion coverage.
 Optional UVM library compilation reuse
 --------------------------------------
 
-YVS provides optional reuse of generated C++ library objects, including stable
+YAS provides optional reuse of generated C++ library objects, including stable
 parts of UVM 1.2. ``--output-groups-library <numfiles>`` separates eligible
 library code into reusable compilation groups and a library archive.
 
@@ -128,7 +129,7 @@ generation still run unless the unchanged-input shortcut applies.
 Compilation and simulation engineering
 --------------------------------------
 
-YVS includes improvements to incremental generated builds, four-state lowering
+YAS includes improvements to incremental generated builds, four-state lowering
 scalability, and the scheduling and execution paths exercised by large UVM
 environments. These changes are developed together with focused regression
 tests for the affected language and runtime behavior.
@@ -170,7 +171,7 @@ Build from the source tree:
 For compatibility with existing projects, executable names, generated runtime
 APIs, and many options retain their historical spellings, including
 ``verilator``, ``verilator_bin``, and ``verilated*``. These names are also used
-by YVS's build scripts and documentation.
+by YAS's build scripts and documentation.
 
 For example, compile a SystemVerilog testbench with timing and assertions:
 
@@ -179,7 +180,7 @@ For example, compile a SystemVerilog testbench with timing and assertions:
    bin/verilator --binary --timing --assert --top-module tb tb.sv
    ./obj_dir/Vtb
 
-Add ``--fourstate`` when the testbench requires YVS's experimental four-state
+Add ``--fourstate`` when the testbench requires YAS's experimental four-state
 mode. UVM and VIP projects also need their package files, include paths, DPI
 libraries, and project-specific options; use their integration instructions.
 
@@ -194,19 +195,19 @@ Documentation and Development
 * `Compiler internals <docs/internals.rst>`_
 * `Contribution guidelines <docs/CONTRIBUTING.rst>`_
 
-Some inherited documentation still uses the Verilator name. For YVS-specific
+Some inherited documentation still uses the Verilator name. For YAS-specific
 behavior, use the source and documentation in this repository together.
-Bug reports should include the YVS revision, compiler and runtime options,
+Bug reports should include the YAS revision, compiler and runtime options,
 and a reproducer where possible.
 
 Open License
 ============
 
-YVS retains the copyright and license notices of its Verilator foundation,
+YAS retains the copyright and license notices of its Verilator foundation,
 including Copyright 2003-2026 Wilson Snyder, and the notices accompanying
 individual files.
 
-YVS is free software, distributed under the GNU Lesser General Public License
+YAS is free software, distributed under the GNU Lesser General Public License
 Version 3 or the Perl Artistic License Version 2.0, as specified by the
 applicable file notices. See `LICENSE <LICENSE>`_ and the accompanying license
 documentation for details.
