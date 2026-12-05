@@ -14,8 +14,7 @@ logic, constrained random stimulus, and functional coverage.
 YAS originated from Verilator and is now developed independently. It
 retains the compiled simulation architecture: source code is parsed,
 elaborated, optimized, and translated into C++ for native compilation and
-execution. The project extends that foundation to handle verification
-workloads such as CHI and 100G Ethernet UVM VIP environments.
+execution.
 
 What YAS Adds Beyond Verilator
 ==============================
@@ -149,19 +148,6 @@ Parallel graph execution remains the default.
 Performance depends on the design, verification environment, compiler
 options, and available hardware. Compilation reuse and scheduling options
 should be evaluated against the same workload and simulation configuration.
-
-VIP integration and regression examples
----------------------------------------
-
-The repository contains integration projects for a `CHI UVM VIP environment
-<examples/tb_chi_svt_uvm_intermediate_sys>`_ and a `100G Ethernet UVM VIP
-environment <examples/tb_ethernet_svt_uvm_100g_intermediate_sys>`_. They
-exercise the combined compiler and runtime through protocol traffic,
-concurrent UVM activity, checking, and functional coverage.
-
-These projects require their external VIP and UVM dependencies. Follow the
-project-specific build instructions and configuration; the original vendor
-materials retain their own license terms.
 
 Build and Usage
 ===============
