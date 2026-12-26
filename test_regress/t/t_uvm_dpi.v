@@ -84,7 +84,7 @@ module t;
     begin : t_tool
       s = uvm_dpi_get_tool_name_c();
       $display("uvm_dpi_get_tool_name_c() = %s", s);
-      `checks(s, "Verilator");
+      `checks(s, "YAS");
 
       s = uvm_dpi_get_tool_version_c();
       // - is so doesn't compare in .out file, in case version changes

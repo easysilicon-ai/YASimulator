@@ -2277,6 +2277,7 @@ void V3Options::showVersion(bool verbose) {
     if (!verbose) return;
 
     cout << "\n";
+    cout << PACKAGE_NAME " is based on Verilator. See " PACKAGE_URL "\n";
     cout << "Copyright 2003-2026 by Wilson Snyder.  Verilator is free software; you can\n";
     cout << "redistribute it and/or modify the Verilator internals under the terms of\n";
     cout << "either the GNU Lesser General Public License Version 3 or the Perl Artistic\n";

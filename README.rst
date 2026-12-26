@@ -2,8 +2,8 @@
    SPDX-FileCopyrightText: 2003-2026 Wilson Snyder
    SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-Welcome to YAS
-==============
+Welcome to YAS 1.0
+==================
 
 YAS (Yi's Agentic Simulator) is an open-source compiled RTL simulator for
 Verilog and SystemVerilog. It develops the compiler and simulation runtime
@@ -11,10 +11,11 @@ needed to run both RTL designs and substantial SystemVerilog verification
 environments, including UVM 1.2, SystemVerilog Assertions (SVA), four-state
 logic, constrained random stimulus, and functional coverage.
 
-YAS originated from Verilator and is now developed independently. It
-retains the compiled simulation architecture: source code is parsed,
-elaborated, optimized, and translated into C++ for native compilation and
-execution.
+`ranxi <https://github.com/Ranxi>`_ maintains YAS at EasySilicon. YAS
+builds on `Verilator <https://verilator.org/>`_ and is developed
+independently. Both simulators compile the design into C++ for native
+execution. See the `citation metadata <CITATION.cff>`_ to cite this
+release.
 
 What YAS Adds Beyond Verilator
 ==============================
@@ -159,11 +160,17 @@ Build from the source tree:
    autoconf
    ./configure --enable-ccwarn
    make -j8
+   bin/verilator --version
 
 For compatibility with existing projects, executable names, generated
 runtime APIs, and many options retain their historical spellings, including
 ``verilator``, ``verilator_bin``, and ``verilated*``. These names are also
 used by YAS's build scripts and documentation.
+
+The compiler and simulation runtime report YAS 1.0. The
+``VERILATOR_VERSION_INTEGER`` macro, ``find_package(verilator)``, and
+``pkg-config --modversion verilator`` retain the upstream API level of
+5.051 for existing build scripts.
 
 For example, compile a SystemVerilog testbench with timing and assertions:
 
@@ -186,12 +193,24 @@ Documentation and Development
 - `Language support and restrictions <docs/guide/languages.rst>`_
 - `Coverage processing <docs/guide/exe_verilator_coverage.rst>`_
 - `Compiler internals <docs/internals.rst>`_
+- `OpenNoC simulation <examples/opennoc/README.rst>`_
 - `Contribution guidelines <docs/CONTRIBUTING.rst>`_
 
 Some inherited documentation still uses the Verilator name. For
 YAS-specific behavior, use the source and documentation in this repository
 together. Bug reports should include the YAS revision, compiler and runtime
 options, and a reproducer where possible.
+
+Acknowledgments
+===============
+
+YAS 1.0 (27 December 2026) is a modified version of `Verilator commit
+3dbfa7708
+<https://github.com/verilator/verilator/commit/3dbfa7708f15c5840230bb9176d60a235be4d4d3>`_.
+We thank Wilson Snyder and the `Verilator contributors
+<docs/guide/contributors.rst>`_ for the compiler, runtime, tests, and
+documentation. The `upstream contributor list <docs/CONTRIBUTORS>`_ and
+original copyright notices are preserved.
 
 Open License
 ============
@@ -202,5 +221,5 @@ individual files.
 
 YAS is free software, distributed under the GNU Lesser General Public
 License Version 3 or the Perl Artistic License Version 2.0, as specified by
-the applicable file notices. See LICENSE and the accompanying license
-documentation for details.
+the applicable file notices. See the `LGPL and GPL texts <LICENSE>`_ and
+the `Artistic License 2.0 <LICENSES/Artistic-2.0.txt>`_ for details.

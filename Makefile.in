@@ -935,8 +935,8 @@ distclean maintainer-clean::
 ######################################################################
 # Distributions
 
-DISTTITLE := Verilator $(word 1,$(PACKAGE_VERSION))
-DISTNAME := verilator-$(word 1,$(PACKAGE_VERSION))
+DISTTITLE := @PACKAGE_NAME@ $(word 1,$(PACKAGE_VERSION))
+DISTNAME := yas-$(word 1,$(PACKAGE_VERSION))
 DISTDATEPRE := $(word 2,$(PACKAGE_VERSION))
 DISTDATE := $(subst /,-,$(DISTDATEPRE))
 DISTTAGNAME := $(subst .,_,$(subst -,_,$(DISTNAME)))

@@ -21,9 +21,9 @@ test.execute(all_run_flags=["+verilator+help"], fails=True, logfile=test.obj_dir
 test.file_grep(test.obj_dir + "/vlt_2.log", r"For help, please see 'verilator --help'")
 
 test.execute(all_run_flags=["+verilator+V"], fails=True, logfile=test.obj_dir + "/vlt_3.log")
-test.file_grep(test.obj_dir + "/vlt_3.log", r'Version:')
+test.file_grep(test.obj_dir + "/vlt_3.log", r'Version: YAS \d+\.\d+')
 
 test.execute(all_run_flags=["+verilator+version"], fails=True, logfile=test.obj_dir + "/vlt_4.log")
-test.file_grep(test.obj_dir + "/vlt_4.log", r'Version:')
+test.file_grep(test.obj_dir + "/vlt_4.log", r'Version: YAS \d+\.\d+')
 
 test.passes()

@@ -1,7 +1,7 @@
 -V{t#,#}- Verilated::debug is on. Message prefix indicates {<thread>,<sequence_number>}.
 -V{t#,#}+    Vt_verilated_debug___024root___ctor_var_reset
 internalsDump:
-  Version: Verilator ###
+  Version: YAS ###
   Argv: obj_vlt/t_verilated_debug/Vt_verilated_debug
   scopesDump:
 

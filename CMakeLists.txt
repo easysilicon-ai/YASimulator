@@ -15,11 +15,22 @@
 cmake_minimum_required(VERSION 3.15)
 cmake_policy(SET CMP0091 NEW) # Use MSVC_RUNTIME_LIBRARY to select the runtime
 project(
-    Verilator
-    VERSION 5.051
-    HOMEPAGE_URL https://verilator.org
+    YAS
+    VERSION 1.0
+    HOMEPAGE_URL https://github.com/easysilicon-ai/YASimulator
     LANGUAGES CXX
 )
+
+# Keep compatibility with Verilator package consumers and version guards.
+set(VERILATOR_COMPAT_VERSION 5.051)
+string(
+    REPLACE
+    "."
+    ""
+    VERILATOR_VERSION_INTEGER
+    "${VERILATOR_COMPAT_VERSION}000"
+)
+set(PACKAGE_STRING "${PROJECT_NAME} ${PROJECT_VERSION}")
 
 # Set default build type to Release if not specified
 if(NOT CMAKE_BUILD_TYPE)
@@ -132,6 +143,9 @@ install(
     FILES ${CMAKE_CURRENT_BINARY_DIR}/include/verilated.mk
     DESTINATION include
 )
+
+# Let the installed package probe the same runtime libraries as configure.ac.
+set(CFG_LDFLAGS_THREADS_CMAKE "-mt -pthread -lpthread -latomic")
 
 configure_package_config_file(
     verilator-config.cmake.in

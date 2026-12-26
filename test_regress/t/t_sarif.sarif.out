@@ -5,9 +5,9 @@
         {
             "tool": {
                 "driver": {
-                    "name": "Verilator",
+                    "name": "YAS",
                     "version": "###",
-                    "informationUri": "https://verilator.org",
+                    "informationUri": "https://github.com/easysilicon-ai/YASimulator",
                     "rules": [
                         {
                             "id": "MODDUP",

@@ -30,7 +30,8 @@ private:
 public:
     TestSimulator() {
         vpi_get_vlog_info(&m_info);
-        if (0 == std::strcmp(m_info.product, "Verilator")) {
+        if (0 == std::strcmp(m_info.product, "YAS")
+            || 0 == std::strcmp(m_info.product, "Verilator")) {
             m_simulators.verilator = true;
         } else if (0 == std::strcmp(m_info.product, "Icarus Verilog")) {
             m_simulators.icarus = true;

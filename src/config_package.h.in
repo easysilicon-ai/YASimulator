@@ -13,10 +13,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 
-// Autoconf substitutes this with the strings from AC_INIT.
-#define PACKAGE_STRING ""
-#define PACKAGE_VERSION_NUMBER_STRING "0.000"
-// Otherwise Autoheader generates it (with all the same macros and more)
+// CMake expands the placeholders. Autoconf replaces the entire definitions.
+#define PACKAGE_NAME "@PROJECT_NAME@"
+#define PACKAGE_STRING "@PACKAGE_STRING@"
+#define PACKAGE_URL "@PROJECT_HOMEPAGE_URL@"
+#define PACKAGE_VERSION_NUMBER_STRING "@VERILATOR_COMPAT_VERSION@"
 
 // Force ccache recompilation on PACKAGE_STRING change
 #ifndef VL_CPPCHECK

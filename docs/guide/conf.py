@@ -23,6 +23,9 @@ def get_vlt_version():
     filename = "../../Makefile"
     with open(filename, "r", encoding="utf8") as fh:
         for line in fh:
+            match = re.fullmatch(r"PACKAGE_VERSION *= *([0-9.]+)", line.strip())
+            if match:
+                return match.group(1), ""
             match = re.search(r"PACKAGE_VERSION *= *([a-z0-9.]+) +([-0-9]+)", line)
             if match:
                 return match.group(1), match.group(2)
@@ -43,7 +46,7 @@ def setup(app):
 # ----------------------------------------------------------------------
 # -- Project information
 
-project = 'Verilator'
+project = 'YAS'
 copyright = '2026 by Wilson Snyder, under LGPL-3.0 or Artistic-2.0'
 author = 'Wilson Snyder'
 

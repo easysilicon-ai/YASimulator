@@ -4,10 +4,12 @@ libdir=@libdir@
 datarootdir=@datarootdir@
 includedir=@pkgdatadir@/include
 
+yas_version=@PACKAGE_VERSION@
+
 Name: verilator
-Description: fast free Verilog simulator
-URL: https://verilator.org
-Version: @PACKAGE_VERSION_NUMBER@
+Description: Verilator-compatible runtime headers for YAS
+URL: @PACKAGE_URL@
+Version: @VERILATOR_COMPAT_VERSION@
 Requires:
 Libs:
 Cflags: -I${includedir} -I${includedir}/vltstd

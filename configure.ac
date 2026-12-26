@@ -6,15 +6,10 @@
 # SPDX-FileCopyrightText: 2003-2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-# When releasing, also update header of Changes file, and CMakeLists.txt,
-# and commit using "devel release" or "Version bump" message
-# Then 'make distclean' 'autoconf' './configure' 'make' 'make test'
-# Then 'make maintainer-dist'
-#AC_INIT([Verilator],[#.### YYYY-MM-DD])
-#AC_INIT([Verilator],[#.### devel])
-AC_INIT([Verilator],[5.051 devel],
-        [https://verilator.org],
-        [verilator],[https://verilator.org])
+# Keep the installed Verilator tool names and data directory for existing builds.
+AC_INIT([YAS],[1.0],
+        [https://github.com/easysilicon-ai/YASimulator/issues],
+        [verilator],[https://github.com/easysilicon-ai/YASimulator])
 
 AC_CONFIG_HEADERS(src/config_package.h)
 AC_CONFIG_FILES(Makefile src/Makefile src/Makefile_obj include/verilated.mk include/verilated_config.h verilator.pc verilator-config.cmake verilator-config-version.cmake)
@@ -23,8 +18,10 @@ AC_CONFIG_FILES(Makefile src/Makefile src/Makefile_obj include/verilated.mk incl
 AC_MSG_RESULT([configuring for $PACKAGE_STRING])
 PACKAGE_VERSION_NUMBER=`AS_ECHO("$PACKAGE_VERSION") | sed 's/ .*//g'`
 AC_SUBST(PACKAGE_VERSION_NUMBER)
-AC_DEFINE_UNQUOTED([PACKAGE_VERSION_NUMBER_STRING],["$PACKAGE_VERSION_NUMBER"],[Package version as a number])
-VERILATOR_VERSION_INTEGER=`AS_ECHO("$PACKAGE_VERSION") | [sed 's/\([0-9]\)\.\([0-9][0-9][0-9]\) .*/\1\2000/g']`
+# Existing Verilator package consumers and warning URLs use the upstream API version.
+AC_SUBST([VERILATOR_COMPAT_VERSION],[5.051])
+AC_DEFINE_UNQUOTED([PACKAGE_VERSION_NUMBER_STRING],["$VERILATOR_COMPAT_VERSION"],[Verilator documentation version])
+VERILATOR_VERSION_INTEGER=`AS_ECHO("$VERILATOR_COMPAT_VERSION") | tr -d '.'`000
 AC_SUBST(VERILATOR_VERSION_INTEGER)
 AC_DEFINE_UNQUOTED([PACKAGE_VERSION_STRING_CHAR],
         [static const char* const PACKAGE_STRING_UNUSED = "$PACKAGE_STRING";],

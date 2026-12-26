@@ -157,9 +157,9 @@ public:
 
         of.begin("tool")
             .begin("driver")
-            .put("name", "Verilator")
-            .put("version", VString::replaceSubstr(V3Options::version(), "Verilator ", ""))
-            .put("informationUri", "https://verilator.org");
+            .put("name", PACKAGE_NAME)
+            .put("version", VString::replaceSubstr(V3Options::version(), PACKAGE_NAME " ", ""))
+            .put("informationUri", PACKAGE_URL);
 
         of.begin("rules", '[');
         putRules(of);

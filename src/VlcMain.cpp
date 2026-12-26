@@ -131,6 +131,7 @@ void VlcOptions::showVersion(bool verbose) {
     if (!verbose) return;
 
     std::cout << "\n";
+    std::cout << PACKAGE_NAME " is based on Verilator. See " PACKAGE_URL "\n";
     std::cout << "Copyright 2003-2026 by Wilson Snyder.  Verilator is free software; you can\n";
     std::cout << "redistribute it and/or modify the Verilator internals under the terms of\n";
     std::cout << "either the GNU Lesser General Public License Version 3 or the Perl Artistic\n";

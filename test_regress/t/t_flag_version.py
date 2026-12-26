@@ -28,7 +28,7 @@ for prog in [
              tee=test.verbose,
              logfile=log_filename,
              verilator_run=True)
-    test.file_grep(log_filename, r'Verilator')
+    test.file_grep(log_filename, r'^YAS \d+\.\d+ rev ')
 
     n += 1
     log_filename = test.obj_dir + "/vlt_" + str(n) + ".log"
@@ -37,6 +37,6 @@ for prog in [
              tee=test.verbose,
              logfile=log_filename,
              verilator_run=True)
-    test.file_grep(log_filename, r'Verilator')
+    test.file_grep(log_filename, r'^YAS \d+\.\d+ rev ')
 
 test.passes()
