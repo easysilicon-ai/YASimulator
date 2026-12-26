@@ -83,8 +83,9 @@
 //      LHS = (__Vdly__LHS & __VdlyMask__LHS) | (LHS & ~__VdlyMask__LHS);
 //      __VdlyMask__LHS = '0;
 //
-// "Unique flag" scheme. Used for all variables updated by NBAs
-// in suspendable processees or forks. E.g.:
+// "Unique flag" scheme. Used for NBAs in suspendable processes or forks.
+// Across loop iterations, whole-variable writes share one flag and value.
+// Otherwise each site must capture its own destination and value. E.g.:
 //   #1 LHS <= RHS;
 // is converted to:
 //  - In the original logic, replace the AstAssignDelay with:
@@ -149,11 +150,14 @@ class DelayedVisitor final : public VNVisitor {
     public:
         // First write reference encountered to the VarScope as the target on an NBA
         const AstVarRef* m_firstNbaRefp = nullptr;
-        // Active block 'm_firstNbaRefp' is under
-        const AstActive* m_fistActivep = nullptr;
-        bool m_whole = false;  // Used on LHS of NBA directly via VarRef
+        // Last active block visited for this variable
+        const AstActive* m_lastActivep = nullptr;
+        uint32_t m_nNbas = 0;  // Number of NBA sites
+        uint32_t m_nWhole = 0;  // Number targeting the entire variable via VarRef
         bool m_partial = false;  // Used on LHS of NBA under a Sel
+        bool m_dynamicIndex = false;  // LHS has a variable bit or array index
         bool m_inLoop = false;  // Used on LHS of NBA in a loop
+        bool m_inSuspAlways = false;  // Used in an implicitly repeating coroutine
         bool m_inSuspOrFork = false;  // Used on LHS of NBA in suspendable process or fork
         Scheme m_scheme = Scheme::Undecided;  // Conversion scheme to use for this variable
         uint32_t m_nTmp = 0;  // Temporary number for unique names
@@ -179,6 +183,8 @@ class DelayedVisitor final : public VNVisitor {
             } m_flagSharedKit;
             struct {  // Stuff needed for Scheme::FlagUnique
                 AstAlwaysPost* postp;  // The post block for commiting results
+                AstVarScope* valuep;  // Pending value shared by whole writes, if any
+                AstVarScope* flagp;  // Whether a shared value is pending
             } m_flagUniqueKit;
             struct {  // Stuff needed for Scheme::ValueQueueWhole/Scheme::ValueQueuePartial
                 AstVarScope* vscp;  // The commit queue variable
@@ -212,6 +218,13 @@ class DelayedVisitor final : public VNVisitor {
             UASSERT(m_scheme == Scheme::ValueQueuePartial || m_scheme == Scheme::ValueQueueWhole,
                     "Inconsistent Scheme");
             return m_kitUnion.m_valueQueueKit;
+        }
+
+        // V3Sched wraps a suspendable always body in a loop after this pass.
+        // A conditional wait can let even one site write several different indices.
+        // One site with a fixed destination can keep its usual last-value capture.
+        bool needsLoopOrder() const {
+            return m_inLoop || (m_inSuspAlways && (m_nNbas > 1 || m_dynamicIndex));
         }
 
         // Accessor
@@ -293,6 +306,7 @@ class DelayedVisitor final : public VNVisitor {
     VDouble0 m_nSchemeValueQueuesWhole;  //  Number of variables using Scheme::ValueQueueWhole
     VDouble0 m_nSchemeValueQueuesPartial;  //  Number of variables using Scheme::ValueQueuePartial
     VDouble0 m_nSharedSetFlags;  // "Set" flags actually shared by Scheme::FlagShared variables
+    VDouble0 m_nSharedClockedSens;  // Clocked sensitivities reused within an active block
     VDouble0 m_nInitialNBA;  // Number of procedural blocks with initial NBA
 
     // METHODS
@@ -419,16 +433,19 @@ class DelayedVisitor final : public VNVisitor {
         // Unpacked arrays
         if (const AstUnpackArrayDType* const uaDTypep = VN_CAST(dtypep, UnpackArrayDType)) {
             // If whole array is target of NBA, use ShadowVar
-            if (vscpInfo.m_whole) return Scheme::ShadowVar;
+            if (vscpInfo.m_nWhole) return Scheme::ShadowVar;
             // Basic underlying type of elements, if any.
             const AstBasicDType* const basicp = uaDTypep->basicp();
             // If used in a loop, we must have a dynamic commit queue. (Also works in suspendables)
-            if (vscpInfo.m_inLoop) {
+            if (vscpInfo.needsLoopOrder()) {
                 // Arrays with compound element types are currently not supported in loops
                 if (!basicp
                     || !(basicp->isIntegralOrPacked()  //
                          || basicp->isDouble()  //
                          || basicp->isString())) {
+                    // A suspendable always may still use the existing per-site
+                    // captures for compound members outside an explicit loop.
+                    if (!vscpInfo.m_inLoop) return Scheme::FlagUnique;
                     return Scheme::UnsupportedCompoundArrayInLoop;
                 }
                 if (vscpInfo.m_partial) return Scheme::ValueQueuePartial;
@@ -451,7 +468,7 @@ class DelayedVisitor final : public VNVisitor {
         // only the last loop iteration.  Accumulate packed updates in a shadow value and mask;
         // this also avoids enqueuing a complete wide value for every selected bit.
         if (vscpInfo.m_inSuspOrFork) {
-            if (isIntegralOrPacked && vscpInfo.m_inLoop && vscpInfo.m_partial) {
+            if (isIntegralOrPacked && vscpInfo.m_partial && vscpInfo.needsLoopOrder()) {
                 return Scheme::ShadowVarMasked;
             }
             return Scheme::FlagUnique;
@@ -798,6 +815,16 @@ class DelayedVisitor final : public VNVisitor {
     }
 
     // Scheme::FlagUnique
+    static void addFlagCommit(AstAlwaysPost* const postp, AstVarScope* const flagp,
+                              AstNodeExpr* const lhsp, AstNodeExpr* const rhsp) {
+        FileLine* const flp = lhsp->fileline();
+        flagp->varp()->setIgnorePostWrite();
+        AstIf* const ifp = new AstIf{flp, new AstVarRef{flp, flagp, VAccess::READ}};
+        postp->addStmtsp(ifp);
+        ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
+                                     new AstConst{flp, AstConst::BitFalse{}}});
+        ifp->addThensp(new AstAssign{flp, lhsp, rhsp});
+    }
     void prepareSchemeFlagUnique(AstVarScope* vscp, VarScopeInfo& vscpInfo) {
         UASSERT_OBJ(vscpInfo.m_scheme == Scheme::FlagUnique, vscp, "Inconsistent NBA scheme");
         FileLine* const flp = vscp->fileline();
@@ -809,40 +836,49 @@ class DelayedVisitor final : public VNVisitor {
         // Add 'Post' scheduled process to be populated later
         AstAlwaysPost* const postp = new AstAlwaysPost{flp};
         activep->addStmtsp(postp);
-        vscpInfo.flagUniqueKit().postp = postp;
+        auto& kit = vscpInfo.flagUniqueKit();
+        kit.postp = postp;
+        kit.valuep = nullptr;
+        kit.flagp = nullptr;
+        if (!vscpInfo.needsLoopOrder() || vscpInfo.m_nWhole < 2
+            || vscpInfo.m_nWhole != vscpInfo.m_nNbas) {
+            return;
+        }
+
+        // A timed loop or always block can resume at its tail and immediately restart.
+        // Commit in execution order (IEEE 1800-2023 4.6) by capturing the last whole
+        // write, even when it occurs earlier in the source than the previous write.
+        const std::string suffix = "__" + vscp->varp()->shortName();
+        kit.valuep = createTemp(flp, scopep, "__VdlyVal" + suffix, vscp->dtypep());
+        kit.flagp = createTemp(flp, scopep, "__VdlySet" + suffix, 1);
+        addFlagCommit(postp, kit.flagp, new AstVarRef{flp, vscp, VAccess::WRITE},
+                      new AstVarRef{flp, kit.valuep, VAccess::READ});
     }
     void convertSchemeFlagUnique(AstAssignDly* nodep, AstVarScope* vscp, VarScopeInfo& vscpInfo) {
         UASSERT_OBJ(vscpInfo.m_scheme == Scheme::FlagUnique, vscp, "Inconsistent NBA scheme");
         FileLine* const flp = vscp->fileline();
         AstScope* const scopep = VN_AS(nodep->user2p(), Scope);
 
-        // Base name suffix for signals constructed below
-        const std::string baseName = uniqueTmpName(scopep, vscp, vscpInfo);
-
-        // Unlink and capture the RHS value
-        AstNodeExpr* const capturedRhsp
-            = captureVal(scopep, nodep, nodep->rhsp()->unlinkFrBack(), "__VdlyVal" + baseName);
-
-        // Unlink and capture the LHS reference
-        AstNodeExpr* const capturedLhsp
-            = captureLhs(scopep, nodep, nodep->lhsp()->unlinkFrBack(), baseName);
-
-        // Create new flag
-        AstVarScope* const flagVscp = createTemp(flp, scopep, "__VdlySet" + baseName, 1);
-        flagVscp->varp()->setIgnorePostWrite();
+        const auto& kit = vscpInfo.flagUniqueKit();
+        AstVarScope* flagVscp = nullptr;
+        AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+        if (kit.valuep) {
+            nodep->addHereThisAsNext(
+                new AstAssign{flp, new AstVarRef{flp, kit.valuep, VAccess::WRITE}, rhsp});
+            flagVscp = kit.flagp;
+        } else {
+            const std::string baseName = uniqueTmpName(scopep, vscp, vscpInfo);
+            AstNodeExpr* const capturedRhsp
+                = captureVal(scopep, nodep, rhsp, "__VdlyVal" + baseName);
+            AstNodeExpr* const capturedLhsp
+                = captureLhs(scopep, nodep, nodep->lhsp()->unlinkFrBack(), baseName);
+            flagVscp = createTemp(flp, scopep, "__VdlySet" + baseName, 1);
+            addFlagCommit(kit.postp, flagVscp, capturedLhsp, capturedRhsp);
+        }
         // Set the flag at the original NBA
         nodep->addHereThisAsNext(  //
             new AstAssign{flp, new AstVarRef{flp, flagVscp, VAccess::WRITE},
                           new AstConst{flp, AstConst::BitTrue{}}});
-        // Add the 'Post' scheduled commit
-        AstIf* const ifp = new AstIf{flp, new AstVarRef{flp, flagVscp, VAccess::READ}};
-        vscpInfo.flagUniqueKit().postp->addStmtsp(ifp);
-        // Immediately clear the flag
-        ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, flagVscp, VAccess::WRITE},
-                                     new AstConst{flp, AstConst::BitFalse{}}});
-        // Commit the value
-        ifp->addThensp(new AstAssign{flp, capturedLhsp, capturedRhsp});
-
         // Delete original NBA
         pushDeletep(nodep->unlinkFrBack());
     }
@@ -1266,6 +1302,7 @@ class DelayedVisitor final : public VNVisitor {
         // Grab the reference to the target of the NBA, also lift ExprStmt statements on the LHS
         VL_RESTORER(m_currNbaLhsRefp);
         UASSERT_OBJ(!m_currNbaLhsRefp, nodep, "NBAs should not nest");
+        bool dynamicIndex = false;
         nodep->lhsp()->foreach([&](AstNode* currp) {
             // cppcheck-suppress constVariablePointer
             if (AstExprStmt* const exprp = VN_CAST(currp, ExprStmt)) {
@@ -1275,6 +1312,10 @@ class DelayedVisitor final : public VNVisitor {
                 currp->replaceWith(exprp->resultp()->unlinkFrBack());
                 // Get rid of the AstExprStmt
                 VL_DO_DANGLING2(pushDeletep(currp), currp, exprp);
+            } else if (const AstSel* const selp = VN_CAST(currp, Sel)) {
+                dynamicIndex |= !VN_IS(selp->lsbp(), Const);
+            } else if (const AstArraySel* const arrSelp = VN_CAST(currp, ArraySel)) {
+                dynamicIndex |= !VN_IS(arrSelp->bitp(), Const);
             } else if (AstVarRef* const refp = VN_CAST(currp, VarRef)) {
                 // Ignore reads (e.g.: '_[*here*] <= _')
                 if (refp->access().isReadOnly()) return;
@@ -1296,17 +1337,21 @@ class DelayedVisitor final : public VNVisitor {
         VarScopeInfo& vscpInfo = m_vscpInfo(vscp);
         if (!vscpInfo.m_firstNbaRefp) {
             vscpInfo.m_firstNbaRefp = m_currNbaLhsRefp;
-            vscpInfo.m_fistActivep = m_activep;
             m_vscps.emplace_back(vscp);
         }
         // Note usage context
-        vscpInfo.m_whole |= VN_IS(nodep->lhsp(), VarRef);
+        ++vscpInfo.m_nNbas;
+        if (VN_IS(nodep->lhsp(), VarRef)) ++vscpInfo.m_nWhole;
         vscpInfo.m_partial |= VN_IS(nodep->lhsp(), Sel);
+        vscpInfo.m_dynamicIndex |= dynamicIndex;
         vscpInfo.m_inLoop |= m_inLoop;
+        vscpInfo.m_inSuspAlways |= m_procp->isSuspendable() && VN_IS(m_procp, Always);
         vscpInfo.m_inSuspOrFork |= m_inSuspendableOrFork;
-        // Sensitivity might be non-clocked, in a suspendable process, which are handled elsewhere
+        // Visit each active block once per variable. Repeatedly cloning and simplifying the
+        // same clock/reset list can be quadratic for generated banks of four-state flops.
+        // Suspendable processes also collect their timing domains separately.
         if (m_activep->sentreep()->hasClocked()) {
-            if (vscpInfo.m_fistActivep != m_activep) {
+            if (vscpInfo.m_lastActivep && vscpInfo.m_lastActivep != m_activep) {
                 AstVar* const varp = vscp->varp();
                 if (!varp->user1SetOnce()
                     && !varp->fileline()->warnIsOff(V3ErrorCode::MULTIDRIVEN)) {
@@ -1321,9 +1366,13 @@ class DelayedVisitor final : public VNVisitor {
                                      << m_currNbaLhsRefp->warnContextPrimary() << '\n');
                 }
             }
-            // Add this sensitivity to the variable
-            vscpInfo.addSensitivity(m_activep->sentreep());
+            if (vscpInfo.m_lastActivep == m_activep) {
+                ++m_nSharedClockedSens;
+            } else {
+                vscpInfo.addSensitivity(m_activep->sentreep());
+            }
         }
+        vscpInfo.m_lastActivep = m_activep;
 
         // Record the NBA for later processing
         m_nbas.emplace_back();
@@ -1368,6 +1417,7 @@ public:
         V3Stats::addStat("NBA, variables using ValueQueueWhole scheme", m_nSchemeValueQueuesWhole);
         V3Stats::addStat("NBA, variables using ValueQueuePartial scheme",
                          m_nSchemeValueQueuesPartial);
+        V3Stats::addStat("Optimizations, NBA clocked sensitivities shared", m_nSharedClockedSens);
         V3Stats::addStat("Optimizations, NBA flags shared", m_nSharedSetFlags);
         V3Stats::addStat("Procedures needing initial NBA trigger", m_nInitialNBA);
     }

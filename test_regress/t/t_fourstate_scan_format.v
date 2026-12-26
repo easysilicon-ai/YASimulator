@@ -30,6 +30,7 @@ module t;
   bit enable_scan;
   bit scan_matched;
   bit [31:0] fd;
+  integer scan_fd;
   int unsigned scan_index;
   int result;
 
@@ -124,6 +125,31 @@ module t;
     `checkd(result, 1);
     `checkh(first, 32'haXz5);
     $fclose(fd);
+
+    // Read via a four-state integer descriptor. The last record has just one field.
+    fd = $fopen("t_fourstate_scan_format.tmp", "w");
+    if (fd == 0) `stop;
+    $fwrite(fd, "001 10xz\n111\n");
+    $fclose(fd);
+    scan_fd = $fopen("t_fourstate_scan_format.tmp", "r");
+    if (scan_fd == 0) `stop;
+    // verilator lint_off CASTFOURSTATE
+    result = $fscanf(scan_fd, "%b %b", first, wide);
+    `checkd(result, 2);
+    `checkh(first, 32'd1);
+    `checkh(wide, 96'b10xz);
+    wide = 'z;
+    result = $fscanf(scan_fd, "%b %b", first, wide);
+    `checkd(result, 1);
+    `checkh(first, 32'd7);
+    `checkh(wide, 'z);
+    first = 'x;
+    result = $fscanf(scan_fd, "%b %b", first, wide);
+    `checkd(result, -1);
+    `checkh(first, 'x);
+    `checkh(wide, 'z);
+    $fclose(scan_fd);
+    // verilator lint_on CASTFOURSTATE
 
     fd = $fopen("t_fourstate_scan_format_z.tmp", "wb");
     if (fd == 0) `stop;

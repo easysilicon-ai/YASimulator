@@ -237,7 +237,7 @@ class TraceDeclVisitor final : public VNVisitor {
     std::unordered_map<const AstNodeModule*, std::vector<AstCell*>> m_modCellps;
     AstVarScope* m_traVscp = nullptr;  // Current AstVarScope we are constructing AstTraceDecls for
     AstNodeExpr* m_traValuep = nullptr;  // Value expression for current signal
-    AstNodeExpr* m_traValueXZp = nullptr;  // ValueXZ expression for current signal
+    AstVarScope* m_traXZVscp = nullptr;  // XZ plane of the current signal in this instance
     string m_traName;  // Name component for current signal
 
     VDouble0 m_statSigs;  // Statistic tracking
@@ -340,9 +340,15 @@ class TraceDeclVisitor final : public VNVisitor {
         }
         FileLine* const flp = m_traVscp->fileline();
         AstNodeExpr* valuep = m_traValuep->cloneTree(false);
-        if (m_traValueXZp) {
-            valuep = new AstFourstateExpr{m_traVscp->fileline(), valuep,
-                                          m_traValueXZp->cloneTree(false)};
+        if (m_traXZVscp) {
+            // Apply the same element, member and bit selections to both planes.
+            AstNodeExpr* const xzp = m_traValuep->cloneTree(false);
+            xzp->foreach([&](AstVarRef* const refp) {
+                UASSERT_OBJ(refp->varScopep() == m_traVscp, refp, "Unexpected trace variable");
+                refp->varScopep(m_traXZVscp);
+                refp->varp(m_traXZVscp->varp());
+            });
+            valuep = new AstFourstateExpr{flp, valuep, xzp};
         }
         const bool validOffset = m_offset != std::numeric_limits<uint32_t>::max();
         AstTraceDecl* const newp
@@ -546,8 +552,11 @@ class TraceDeclVisitor final : public VNVisitor {
         addToSubFunc(new AstTracePushPrefix{flp, prefixName, VTracePrefixType::ARRAY_UNPACKED,
                                             nodep->left(), nodep->right(), !newFunc});
 
-        if (VN_IS(nodep->subDTypep()->skipRefToEnump(),
-                  BasicDType)  // Nothing lower than this array
+        // The single-plane array loop advances by widthWords(). Four-state
+        // elements need independent trace codes for both the value and XZ words.
+        if (!m_traXZVscp
+            && VN_IS(nodep->subDTypep()->skipRefToEnump(),
+                     BasicDType)  // Nothing lower than this array
             && m_traVscp->dtypep()->skipRefToEnump() == nodep) {  // Nothing above this array
             // Simple 1-D array, use existing V3EmitC runtime loop rather than unrolling
             // This will put "(index)" at end of signal name for us
@@ -655,6 +664,8 @@ class TraceDeclVisitor final : public VNVisitor {
         VL_RESTORER(m_currScopep);
         m_currScopep = nodep;
 
+        // Instances of the same module share AstVars, but not their AstVarScopes.
+        m_varxzToVscp.clear();
         // Gather signals under this scope
         iterateChildrenConst(nodep);
 
@@ -700,13 +711,16 @@ class TraceDeclVisitor final : public VNVisitor {
                         // traversal.
                         m_traValuep
                             = new AstVarRef{m_traVscp->fileline(), m_traVscp, VAccess::READ};
+                        VL_RESTORER(m_traXZVscp);
+                        VL_RESTORER(m_skipDtypeFunc);
                         if (AstVar* const complementp
                             = m_traVscp->varp()->fourstateComplementp()) {
                             auto it = m_varxzToVscp.find(complementp);
                             UASSERT_OBJ(it != m_varxzToVscp.end(), vscp,
                                         "Variables var scopes shall be visited first");
-                            m_traValueXZp
-                                = new AstVarRef{m_traVscp->fileline(), it->second, VAccess::READ};
+                            m_traXZVscp = it->second;
+                            // Shared type functions have just one data argument.
+                            m_skipDtypeFunc = true;
                         }
                         // Recurse into data type of the signal. The visit methods will add
                         // AstTraceDecls.
@@ -717,10 +731,6 @@ class TraceDeclVisitor final : public VNVisitor {
                             // Note: Sometimes VL_DANGLING is a no-op, but we have assertions
                             // on m_traValuep being nullptr, so make sure it is.
                             m_traValuep = nullptr;
-                            if (m_traValueXZp) {
-                                VL_DO_DANGLING(m_traValueXZp->deleteTree(), m_traValueXZp);
-                                m_traValueXZp = nullptr;
-                            }
                         }
                     }
                 } else {

@@ -14,10 +14,14 @@ import vltest_bootstrap
 test.scenarios('vlt')
 
 test.top_filename = 't/t_sva_fourstate_trace.v'
-test.golden_filename = 't/t_sva_fourstate_trace.out'
 test.compile(verilator_flags=['-Mdir ' + test.obj_dir, '--debug-check'],
              verilator_flags2=['--binary --fourstate --timing --trace-fst -Wno-FUTURE'])
 test.execute()
+# FST has an extra scope for each array dimension. Keep its own text reference.
+if 'HARNESS_UPDATE_GOLDEN' in os.environ:
+    vcd = test.obj_dir + '/reference.vcd'
+    test.run(cmd=['fst2vcd', test.trace_filename], logfile=vcd, tee=False)
+    test.copy_if_golden(vcd, test.golden_filename)
 os.environ['WAVEDIFF'] = 'wavediff --no-attrs'
 test.vcd_identical(test.trace_filename, test.golden_filename)
 

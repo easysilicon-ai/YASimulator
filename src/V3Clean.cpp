@@ -260,7 +260,14 @@ class CleanVisitor final : public VNVisitor {
     void visit(AstTraceDecl* nodep) override {}  // Nothing to do here
     void visit(AstTraceInc* nodep) override {
         iterateChildren(nodep);
-        ensureCleanAndNext(nodep->valuep());
+        if (const AstFourstateExpr* const exprp = VN_CAST(nodep->valuep(), FourstateExpr)) {
+            // The trace buffer receives two separate operands. In particular,
+            // a bit select in either plane must not carry any higher bits.
+            ensureClean(exprp->valuep());
+            ensureClean(exprp->xzp());
+        } else {
+            ensureCleanAndNext(nodep->valuep());
+        }
     }
     void visit(AstTypedef* nodep) override {
         // No cleaning, or would loose pointer to enum

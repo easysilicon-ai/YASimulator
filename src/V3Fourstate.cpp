@@ -5639,37 +5639,28 @@ class FourstateVisitor final : public VNVisitor {
             }
         }
     }
+    void lowerFileDescriptor(AstNodeExpr* const filep) {
+        if (!filep || !isFourstate(filep)) return;
+        castFourstateWarn(filep);
+        filep->replaceWith(getTwoStateCast(filep));
+        pushDeletep(filep);
+    }
     void visit(AstDisplay* const nodep) override {
         VL_RESTORER(m_currentStmtp);
         m_currentStmtp = nodep;
-        if (nodep->filep() && isFourstate(nodep->filep())) {
-            castFourstateWarn(nodep->filep());
-            AstNodeExpr* const newp = getTwoStateCast(nodep->filep());
-            pushDeletep(nodep->filep()->unlinkFrBack());
-            nodep->filep(newp);
-        }
+        lowerFileDescriptor(nodep->filep());
         iterateChildren(nodep);
     }
     void visit(AstFClose* const nodep) override {
         VL_RESTORER(m_currentStmtp);
         m_currentStmtp = nodep;
-        if (isFourstate(nodep->filep())) {
-            castFourstateWarn(nodep->filep());
-            AstNodeExpr* const newp = getTwoStateCast(nodep->filep());
-            pushDeletep(nodep->filep()->unlinkFrBack());
-            nodep->filep(newp);
-        }
+        lowerFileDescriptor(nodep->filep());
         iterateChildren(nodep);
     }
     void visit(AstFFlush* const nodep) override {
         VL_RESTORER(m_currentStmtp);
         m_currentStmtp = nodep;
-        if (nodep->filep() && isFourstate(nodep->filep())) {
-            castFourstateWarn(nodep->filep());
-            AstNodeExpr* const newp = getTwoStateCast(nodep->filep());
-            pushDeletep(nodep->filep()->unlinkFrBack());
-            nodep->filep(newp);
-        }
+        lowerFileDescriptor(nodep->filep());
         iterateChildren(nodep);
     }
     void visit(AstNodeReadWriteMem* const nodep) override {
@@ -6247,10 +6238,11 @@ class FourstateVisitor final : public VNVisitor {
 
             AstAssign* const copyOutp
                 = new AstAssign{flp, exprp, new AstVarRef{flp, outputVarp, VAccess::READ}};
+            // EOF is -1. A signed comparison keeps unmatched destinations unchanged.
             AstIf* const matchedp
                 = new AstIf{flp,
-                            new AstGte{flp, new AstVarRef{flp, resultVarp, VAccess::READ},
-                                       new AstConst{flp, outputIndex}},
+                            new AstGteS{flp, new AstVarRef{flp, resultVarp, VAccess::READ},
+                                        new AstConst{flp, outputIndex}},
                             copyOutp};
             copyOutsp = AstNode::addNextNull(copyOutsp, matchedp);
             exprp = nextp;
@@ -6267,7 +6259,10 @@ class FourstateVisitor final : public VNVisitor {
         relinker.relink(replacementp);
         iterate(replacementp);
     }
-    void visit(AstFScanF* const nodep) override { scanFHandler(nodep); }
+    void visit(AstFScanF* const nodep) override {
+        lowerFileDescriptor(nodep->filep());
+        scanFHandler(nodep);
+    }
     void visit(AstSScanF* const nodep) override { scanFHandler(nodep); }
     void visit(AstLogOr* const nodep) override {
         if (!hasFourstateInSubtree(nodep->rhsp())) {

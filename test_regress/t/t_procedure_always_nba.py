@@ -17,7 +17,8 @@ test.compile(verilator_flags2=["--binary", "--stats", "-DPROCEDURE=always"])
 
 test.file_grep(test.stats, r'Scheduling, \'act\' extra triggers\s+(\d+)', 0)
 test.file_grep(test.stats, r'Scheduling, \'act\' pre triggers\s+(\d+)', 0)
-test.file_grep(test.stats, r'Scheduling, \'act\' sense triggers\s+(\d+)', 3)
+# Static and dynamic posedges are distinct, plus initial NBA and timed delay.
+test.file_grep(test.stats, r'Scheduling, \'act\' sense triggers\s+(\d+)', 4)
 test.file_grep(test.stats, r'Procedures needing initial NBA trigger\s+(\d+)', 100)
 
 test.execute()

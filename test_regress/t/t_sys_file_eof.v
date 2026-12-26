@@ -14,6 +14,7 @@ module t;
   integer f;
   integer i;
   integer j;
+  bit [94:0] wide;
 
   initial begin
     f = $fopen("/does-not-exist", "r");
@@ -28,6 +29,16 @@ module t;
     `checkd(i, -1);
     i = $fseek(f, 0, 0);
     `checkd(i, -1);
+
+    // A trailing record may end after its first field. Keep the unmatched destination.
+    wide = '1;
+    i = $sscanf("17", "%d %b", j, wide);
+    `checkd(i, 1);
+    `checkd(j, 17);
+    `checkd(wide, '1);
+    i = $sscanf("bad", "%b", wide);
+    `checkd(i, 0);
+    `checkd(wide, '1);
 
     $write("*-* All Finished *-*\n");
     $finish;

@@ -1780,18 +1780,19 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 VL_SET_WQ(qowp, 0ULL);
                 VlWide<VL_WQ_WORDS_E> qoxzp;
                 VL_SET_WQ(qoxzp, 0ULL);
-                std::vector<EData> fourstateValue;
-                if (fourstate && obits > VL_QUADSIZE) fourstateValue.resize(VL_WORDS_I(obits));
-                WDataOutP owp = WDataOutP::external((obits <= VL_QUADSIZE) ? qowp.data()
-                                                    : fourstate            ? fourstateValue.data()
-                                                                : static_cast<EData*>(thingp));
-                std::vector<EData> fourstateXz;
-                if (fourstate && obits > VL_QUADSIZE) fourstateXz.resize(VL_WORDS_I(obits));
-                WDataOutP oxzp = WDataOutP::external(!fourstate             ? nullptr
-                                                     : obits <= VL_QUADSIZE ? qoxzp.data()
-                                                                            : fourstateXz.data());
-
-                for (int i = 0; i < VL_WORDS_I(obits); ++i) owp[i] = 0;
+                // Stage wide fields too. A failed or incomplete conversion must not
+                // change the destination. Reuse the storage across fields and calls.
+                EData* valuep = qowp.data();
+                EData* xzp = qoxzp.data();
+                if (obits > VL_QUADSIZE) {
+                    static thread_local std::vector<EData> t_wide;
+                    const int words = VL_WORDS_I(obits);
+                    t_wide.assign(fourstate ? 2 * words : words, 0);
+                    valuep = t_wide.data();
+                    xzp = valuep + words;
+                }
+                WDataOutP owp = WDataOutP::external(valuep);
+                WDataOutP oxzp = WDataOutP::external(fourstate ? xzp : nullptr);
                 t_tmp.clear();
                 switch (fmt) {
                 case 'c': {
@@ -1939,7 +1940,7 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 }  // switch
 
                 if (!inIgnore) ++got;
-                // Reload data if non-wide (if wide, we put it in the right place directly)
+                // Commit the successfully converted field.
                 if (inIgnore) {
                 } else if (formatAttr == VL_VFORMATATTR_DOUBLE) {
                     double* const p = static_cast<double*>(thingp);
@@ -1961,9 +1962,8 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     *p = VL_CLEAN_QQ(obits, obits, VL_SET_QW(owp));
                 } else {
                     _vl_clean_inplace_w(obits, owp);
-                    if (fourstate)
-                        VL_MEMCPY_W(WDataOutP::external(static_cast<EData*>(thingp)), owp,
-                                    VL_WORDS_I(obits));
+                    VL_MEMCPY_W(WDataOutP::external(static_cast<EData*>(thingp)), owp,
+                                VL_WORDS_I(obits));
                 }
                 if (fourstate) {
                     _vl_clean_inplace_w(obits, oxzp);
@@ -1989,8 +1989,8 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
     return got;
 
 done:
-    // Scan stopped early, return parsed or EOF
-    if (_vl_vsss_eof(fp, floc)) return -1;
+    // EOF only takes precedence if no field was assigned (IEEE 1800-2023 21.3.4.3).
+    if (!got && _vl_vsss_eof(fp, floc)) return -1;
     return got;
 }
 
