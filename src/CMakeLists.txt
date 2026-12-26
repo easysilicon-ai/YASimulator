@@ -346,6 +346,7 @@ set(COMMON_SOURCES
     V3Sched.cpp
     V3SchedAcyclic.cpp
     V3SchedPartition.cpp
+    V3SchedRegistry.cpp
     V3SchedReplicate.cpp
     V3SchedTiming.cpp
     V3SchedTrigger.cpp
